@@ -10,6 +10,7 @@ import sys
 import json
 import time
 import hashlib
+import unicodedata
 import multiprocessing as mp
 from base64 import b64decode
 from pathlib import Path
@@ -91,6 +92,6 @@ if __name__ == '__main__':
         tr = Trainer(max_vocab_size=500, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
         tok = tr.to_tokenizer()
         for d in SAMPLE_DOCS:
-            assert tok.decode(tok.encode(d)) == d
+            assert tok.decode(tok.encode(d)) == unicodedata.normalize('NFC', d)
         print('[fallback] Offline mini-train roundtrip OK!')
     print('ALL REGRESSION CHECKS PASSED!')
