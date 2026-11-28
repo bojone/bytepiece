@@ -124,7 +124,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 - 延续状态：`curr[j] = prev[j-1] + nodes[j]`（$`1 \le j < n-1`$）；
 - 截断状态：`curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`。
 
-上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。当 `ensure_unicode=True`（v0.8.1）时，`model.lookup(key, -1000.0)` 为被剪除的 N-gram 提供有限惩罚分，配合后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符；`ensure_unicode=False` 默认仍为 $`-\infty`$，与旧版逐比特一致。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。
+上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $-\infty$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。
 
 ### 4. 并行候选词剪枝（`cpp_prune_pieces`，`_core.cpp`）
 

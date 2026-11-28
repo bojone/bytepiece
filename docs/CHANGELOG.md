@@ -6,6 +6,13 @@
 
 ---
 
+## [0.8.2] - 开发中（Unreleased）
+
+### 优化与简化
+- **统一缺失 N-gram 惩罚值为 `-1000.0`**：取消按 `ensure_unicode` 区分 `-1000.0` 与 $-\infty$ 的分支，无论 `ensure_unicode` 开关如何，查表缺失的 N-gram 统一取 `-1000.0`。当 `ensure_unicode=False` 时，单字节重开始终优于跨缺失延续（即使计入高阶上下文损失，在任何实际语料规模下也远小于 1000），因此训练结果与 `0.8.1` 完全一致；提取为具名常量 `MISSING_NGRAM_PENALTY`，简化了 `ShardedNGramModel::lookup` 与 `bnlm_count_chunk` 的实现。
+
+---
+
 ## [0.8.1] - 2026-11-28
 
 ### 修复（算法）

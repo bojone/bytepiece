@@ -6,6 +6,13 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [0.8.2] - Unreleased
+
+### Changed
+- **Unified the missing N-gram penalty to `-1000.0`**: Removed the conditional split between `-1000.0` and $-\infty$ based on `ensure_unicode`; missing N-gram lookups now uniformly return `-1000.0`. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram (even accounting for higher-order context loss at any realistic corpus scale), so training results are bit-for-bit identical to `0.8.1`. Simplifies `ShardedNGramModel::lookup` and `bnlm_count_chunk` via the named constant `MISSING_NGRAM_PENALTY`.
+
+---
+
 ## [0.8.1] - 2026-11-28
 
 ### Fixed (Algorithm)

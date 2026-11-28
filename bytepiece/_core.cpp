@@ -1614,6 +1614,8 @@ struct ShardedTable {
     }
 };
 
+constexpr double MISSING_NGRAM_PENALTY = -1000.0;
+
 struct ShardedNGramModel {
     int order = 6;
     std::atomic<uint64_t> total_bytes{0};
@@ -1665,9 +1667,9 @@ struct ShardedNGramModel {
         }
     }
 
-    inline double lookup(uint64_t key, double missing = NEG_INF) const {
+    inline double lookup(uint64_t key) const {
         const uint64_t* v = find_global(key);
-        return v ? bits_to_double(*v) : missing;
+        return v ? bits_to_double(*v) : MISSING_NGRAM_PENALTY;
     }
 };
 
@@ -1743,7 +1745,6 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
     double prev[8], curr[8], nodes[8];
     routes.resize((n - 1) * ord);
 
-    const double missing = ensure_unicode ? -1000.0 : NEG_INF;
     uint64_t w = text[0];
     prev[0] = model.lookup(pack_ngram(w, 1));
     for (int j = 1; j < ord; ++j) prev[j] = NEG_INF;
@@ -1754,7 +1755,7 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
         bool bad_start = ensure_unicode && is_utf8_continuation(b);
         nodes[0] = bad_start ? NEG_INF : model.lookup(pack_ngram(w, 1));
         int max_j = std::min<int>(ord - 1, static_cast<int>(i));
-        for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1), missing);
+        for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
         for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;
 
         uint8_t* r = routes.data() + (i - 1) * ord;
