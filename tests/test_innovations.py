@@ -1,0 +1,230 @@
+"""Tests for BytePiece special-token design and native SFT assistant masks.
+Covers ID collision guards with atomic rollback, actionable batch errors, orthogonal
+atomic/special flags, training-time ID reservation, and Jinja2 generation blocks.
+
+Blogs:
+- https://kexue.fm/archives/9752
+"""
+
+import os
+import pickle
+import struct
+import tempfile
+import numpy as np
+import sentencepiece as spm
+
+from bytepiece import Tokenizer, Trainer, AddedToken, TemplateProcessor
+
+
+def make_tok():
+    pieces = {bytes([i]): 1 for i in range(256)}
+    pieces.update({b'hello': 100, b'world': 100, b'assistant': 50, b'user': 50})
+    return Tokenizer(pieces)
+
+
+def test_id_guards():
+    tok = make_tok()
+    hello_id = tok.piece_to_id(b'hello')
+    before = tok.to_bytes()
+
+    for bad in ({'<evil>': hello_id}, {'<evil>': 1}, {'<a>': 300, '<b>': 300}):
+        try:
+            tok.add_special_tokens(bad)
+            raise AssertionError(f'should reject {bad}')
+        except ValueError as e:
+            print('  guard:', e)
+        assert tok.to_bytes() == before, 'failed registration must not mutate state'
+
+    tok.add_special_tokens({'<pad>': 0})
+    assert tok.id_to_piece(0) == '<pad>'
+
+    tok.add_special_tokens({'<old>': 300})
+    assert tok.id_to_piece(300) == '<old>'
+    tok._set_added_tokens([('<new>', 300, False, False, True, True)])
+    assert tok.id_to_piece(300) == '<new>'
+    assert tok.encode('<new>') == [300]
+    print('PASS 1. ID collision guards & atomic rollback & cache invalidation')
+
+
+def test_actionable_errors():
+    tok = make_tok()
+    tok.add_special_tokens(['<a>', '<b>'])
+    try:
+        tok.encode('hi <b> there', disallowed_special={'<b>'})
+        raise AssertionError('should raise')
+    except ValueError as e:
+        msg = str(e)
+        assert "'<b>'" in msg and 'byte offset 3' in msg and 'allowed_special' in msg
+        print('  single:', msg)
+
+    batch = ['clean', 'also clean', 'bad <b> here', 'later <a> here']
+    for _ in range(5):
+        try:
+            tok.encode_batch(batch, num_threads=4, disallowed_special='all')
+            raise AssertionError('should raise')
+        except ValueError as e:
+            assert "'<b>' at batch index 2" in str(e), str(e)
+    print('PASS 2. Actionable error with token, byte offset & deterministic batch index')
+
+
+def test_orthogonal_flags_and_serialization():
+    tok = make_tok()
+    tok.add_special_tokens(['<ctrl>'])
+    tok.add_tokens(['OpenAI o3'])
+    tok.add_special_tokens([AddedToken('<|struct|>', atomic=False)])
+
+    ids = tok.encode('<ctrl> OpenAI o3 <|struct|>')
+    c_id = tok.piece_to_id('<ctrl>')
+    w_id = tok.piece_to_id('OpenAI o3')
+    s_id = tok.piece_to_id('<|struct|>')
+    assert c_id in ids and w_id in ids and s_id not in ids
+
+    only_word = tok.encode('<ctrl> OpenAI o3', allowed_special={'OpenAI o3'})
+    assert w_id in only_word and c_id not in only_word
+    try:
+        tok.encode('<ctrl>', disallowed_special={'<ctrl>'})
+        raise AssertionError('should block <ctrl>')
+    except ValueError as e:
+        assert "'<ctrl>'" in str(e)
+    assert c_id in tok.encode('<ctrl>', disallowed_special={'OpenAI o3'})
+
+    assert tok.decode([c_id, w_id, s_id], skip_special_tokens=True) == 'OpenAI o3'
+    assert tok.decode([c_id, w_id, s_id], skip_special_tokens=False) == '<ctrl>OpenAI o3<|struct|>'
+    assert '<ctrl>' in tok.special_tokens and '<|struct|>' in tok.special_tokens
+    assert 'OpenAI o3' not in tok.special_tokens
+
+    tok.post_processor = TemplateProcessor('<|struct|> $A <ctrl>')
+    out = tok('hello', return_token_type_ids=True)
+    assert out['input_ids'][0] == s_id and out['input_ids'][-1] == c_id
+
+    for restored in (Tokenizer.from_bytes(tok.to_bytes()), pickle.loads(pickle.dumps(tok))):
+        expected = [s_id] + ids + [c_id] if restored.post_processor else ids
+        assert restored.encode('<ctrl> OpenAI o3 <|struct|>') == expected
+        assert restored.decode([c_id, w_id, s_id]) == 'OpenAI o3'
+        assert len(restored.get_added_tokens()) == 3
+        assert len(restored.get_special_tokens()) == 2
+
+    raw = bytearray(tok.to_bytes())
+    hdr = struct.unpack_from('<8sIIIIQIIQQQ', raw, 0)
+    num_pieces, num_special = hdr[3], hdr[4]
+    lens_len = (num_pieces * 4 + 7) & ~7
+    str_len = (num_pieces * 1 + 7) & ~7
+    sc_len = (num_pieces * 8 + 7) & ~7
+    blob_len = (hdr[9] + 7) & ~7
+    off_spec = 64 + lens_len + str_len + sc_len + blob_len
+    for k in range(num_special):
+        raw[off_spec + k * 12 + 10] = 0
+    legacy = Tokenizer.from_bytes(bytes(raw))
+    assert all(at and sp for _, _, _, _, at, sp in legacy.get_added_tokens())
+
+    with tempfile.TemporaryDirectory() as d:
+        tok.save_pretrained(d)
+        loaded = Tokenizer.from_pretrained(d)
+        assert loaded.encode('<ctrl> OpenAI o3 <|struct|>') == [s_id] + ids + [c_id]
+
+        hf = loaded.to_hf_tokenizer()
+        assert hf.decode([c_id, w_id, s_id], skip_special_tokens=True) == 'OpenAI o3'
+        assert w_id in hf.encode('OpenAI o3', add_special_tokens=False).ids
+
+        sp_path = os.path.join(d, 'm.model')
+        loaded.convert_to_sentencepiece(sp_path)
+        sp = spm.SentencePieceProcessor(model_file=sp_path)
+        assert sp.piece_to_id('OpenAI▁o3') in sp.encode('OpenAI o3')
+        assert s_id not in sp.encode('<|struct|>')
+        assert sp.decode([s_id, sp.piece_to_id('hello')]) == 'hello'
+
+    print('PASS 3. Orthogonal atomic x special flags, binary/legacy/pickle/HF/SP roundtrip')
+
+
+def test_trainer_reservation():
+    import random
+    rng = random.Random(42)
+    rand_chr = lambda: chr(0x4e00 + rng.randint(0, 5000))
+    words = sorted({''.join(rand_chr() for _ in range(3)) for _ in range(600)})
+    docs = [' '.join(rng.choice(words) for _ in range(15)) for _ in range(500)]
+    specials = ['<|im_start|>', '<|im_end|>', AddedToken('<|eot|>', atomic=False)]
+    tr = Trainer(max_vocab_size=[500, 300], min_count=2, special_tokens=specials)
+    tr.train(docs, workers=4, verbose=False)
+
+    t400, t200 = tr.to_tokenizer(0), tr.to_tokenizer(1)
+    assert t400.vocab_size == 500 and t200.vocab_size == 300
+    for t in (t400, t200):
+        assert t.special_tokens['<|im_start|>'] == 3
+        assert t.special_tokens['<|im_end|>'] == 4
+        assert t.special_tokens['<|eot|>'] == 5
+        assert t.encode('<|im_start|>')[0] == 3
+        assert 5 not in t.encode('<|eot|>')
+        assert t.decode(t.encode('今天天气不错 hello')) == '今天天气不错 hello'
+
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'model.bpk')
+        tr.save(p, format='binary')
+        b400, b200 = Tokenizer(p + '.500'), Tokenizer(p + '.300')
+        assert b400.vocab_size == 500 and b200.vocab_size == 300
+        assert b400.special_tokens == t400.special_tokens
+        assert b400.encode(docs[0]) == t400.encode(docs[0])
+
+    print('PASS 4. Trainer special token ID reservation (exact vocab_size, stable IDs)')
+
+
+CHATML = ("{% for m in messages %}"
+          "<|im_start|>{{ m['role'] }}\n"
+          "{% if m['role'] == 'assistant' %}{% generation %}{{ m['content'] }}<|im_end|>\n"
+          "{% endgeneration %}{% else %}{{ m['content'] }}<|im_end|>\n{% endif %}"
+          "{% endfor %}"
+          "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+
+
+def test_assistant_masks():
+    tok = make_tok()
+    tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
+    roles = ['system', 'user', 'assistant', 'user', 'assistant']
+    contents = ['You are helpful.', '你好', 'hello world', '再来一次', '今天天气不错']
+    msgs = [dict(role=r, content=c) for r, c in zip(roles, contents)]
+
+    plain = tok.apply_chat_template(msgs, chat_template=CHATML, tokenize=False)
+    out = tok.apply_chat_template(msgs, chat_template=CHATML, return_assistant_tokens_mask=True)
+    ids, mask = out['input_ids'], out['assistant_masks']
+    assert ids == tok.encode(plain)
+    assert len(ids) == len(mask) == len(out['attention_mask'])
+
+    buf = bytearray()
+    for tid, m in zip(ids, mask):
+        if m:
+            piece = tok.id_to_piece(tid)
+            buf.extend(piece.encode() if isinstance(piece, str) else piece)
+    reconstructed = buf.decode()
+    assert reconstructed == 'hello world<|im_end|>\n今天天气不错<|im_end|>\n', repr(reconstructed)
+
+    tok.post_processor = TemplateProcessor('<bos> $A <eos>')
+    out_bos = tok.apply_chat_template(msgs, chat_template=CHATML, return_assistant_tokens_mask=True)
+    assert out_bos['input_ids'][0] == 1 and out_bos['input_ids'][-1] == 2
+    assert out_bos['assistant_masks'][0] == 0 and out_bos['assistant_masks'][-1] == 0
+    assert out_bos['assistant_masks'][1:-1] == mask
+
+    out_np = tok.apply_chat_template(msgs,
+                                     chat_template=CHATML,
+                                     return_assistant_tokens_mask=True,
+                                     max_length=20,
+                                     return_tensors='np')
+    assert isinstance(out_np['assistant_masks'], np.ndarray)
+    assert out_np['assistant_masks'].shape == out_np['input_ids'].shape == (20, )
+
+    try:
+        tok.apply_chat_template(msgs,
+                                chat_template='{{ messages }}',
+                                return_assistant_tokens_mask=True)
+        raise AssertionError('should require {% generation %}')
+    except ValueError:
+        pass
+
+    print('PASS 5. {% generation %} & assistant_masks (BOS/EOS, truncation, tensors)')
+
+
+if __name__ == '__main__':
+    test_id_guards()
+    test_actionable_errors()
+    test_orthogonal_flags_and_serialization()
+    test_trainer_reservation()
+    test_assistant_masks()
+    print('ALL INNOVATION TESTS PASSED!')

@@ -1,11 +1,18 @@
 [[中文](https://github.com/bojone/bytepiece/blob/main/README.md)|English]
 
 # BytePiece
-BytePiece is a Byte-based Unigram tokenizer, implemented purely in Python, making it more readable and expandable. Due to the use of a new training algorithm, its compression rate is often higher than existing Tokenizers, and it also supports multiprocessing acceleration for training. Moreover, it directly operates on the UTF-8 Bytes of the text, with almost no preprocessing, making it more pure and language-independent.
+BytePiece is a Byte-based Unigram tokenizer. Due to the use of a new training algorithm, its compression rate is often higher than existing Tokenizers, and it supports multithreaded training acceleration. Moreover, it directly operates on the UTF-8 Bytes of the text, with almost no preprocessing, making it more pure and language-independent.
 
-Blog: 
-- https://kexue.fm/archives/9752
-- https://kexue.fm/archives/9768
+**`0.8.0` (major upgrade from `0.6.3`)**: Core tokenization and training moved to a built-in C++17 engine (Double-Array Trie + compact flat hash tables + shared-memory multithreading), **completely removing the `pyahocorasick` and `Cython` dependencies**, with substantially faster training/tokenization and much lower memory usage while producing the exact same vocabulary as `0.6.3` under identical settings. It also adds production-ready LLM pipeline features: `pickle` serialization, compact binary models with millisecond `mmap` loading, lossless HuggingFace `tokenizer.json` / `PreTrainedTokenizerFast` export, orthogonal special tokens with matching controls, `TemplateProcessor` / FIM / Chat Templates (including `{% generation %}` assistant masks), character-level offset mapping, built-in truncation & padding, and streaming incremental UTF-8 decoding.
+
+## Documentation
+
+- [User Guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)): training options, tokenization & batching, special tokens, LLM pipelines, model saving & ecosystem export, and API reference.
+- [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)): BNLM training derivation, Viterbi decoding, piece pruning, and perfect sampling proof.
+- [Implementation Walkthrough](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)): data structures and optimizations in `trainer.py`, `tokenizer.py`, and `_core.cpp`.
+- [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)): open-corpus `0.6.3` vs `0.8.0` generational comparison and benchmarks against the latest mainstream libraries, attribution analysis, roadmap, and the one-command script ([`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)).
+- [Test Suite](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/tests/README.md)): full parameter matrix, API roundtrips, fuzzing, regression anchors, and Sanitizer instructions.
+- Blog posts: [BytePiece](https://kexue.fm/archives/9752), [Viterbi Sampling](https://kexue.fm/archives/9768), [Perfect Sampling](https://kexue.fm/archives/9811).
 
 ## Characteristics
 
@@ -18,11 +25,11 @@ An ideal Tokenizer and its training algorithm should have the following characte
 
 The mainstream [SentencePiece](https://github.com/google/sentencepiece) basically has the above characteristics, but there are still some problems. For example, it supports both BPE and Unigram algorithms. BPE often has a higher compression rate, but the training is extremely slow and consumes a lot of memory. Moreover, it does conduct some language-related preprocessing on the text, so it's not purely "language-independent". Besides, it's written in C++, which is a black box for most users, thus not conducive to research and modification.
 
-BytePiece has conceived a new training method based on **Byte-based N-gram Language Model (BNLM)** , which can obtain a higher compression rate vocabulary table, support multiprocessing training, and significantly accelerate compared to SentencePiece's BPE training under the same corpus. The code is pure Python, easy for everyone to read and modify. In addition, BytePiece also provides a more efficient random segmentation algorithm than [Subword Regularization](https://arxiv.org/abs/1804.10959).
+BytePiece has conceived a new training method based on **Byte-based N-gram Language Model (BNLM)** , which can obtain a higher compression rate vocabulary table, support multithreaded training, and significantly accelerate compared to SentencePiece's BPE and Unigram training under the same corpus. In addition, BytePiece also provides a more efficient random segmentation algorithm than [Subword Regularization](https://arxiv.org/abs/1804.10959).
 
 ## Principle
 
-BytePiece is not simply a rewrite of the existing Unigram model based on Byte-based and multiprocessor, but a new training method designed for Unigram, which is one of the key reasons for its higher compression rate.
+BytePiece is not simply a rewrite of the existing Unigram model based on Byte-based and multithreading, but a new training method designed for Unigram, which is one of the key reasons for its higher compression rate.
 
 The new training method is based on the new word discovery algorithm of the N-gram language model, first proposed in the author's blog 7 years ago [《【Chinese Word Segmentation Series】 5. Unsupervised Word Segmentation Based on Language Model》](https://kexue.fm/archives/3956). Please visit the blog for details.
 
@@ -30,102 +37,78 @@ For the new random segmentation algorithm, you can refer to ["A Brief Exploratio
 
 ## Installation
 
-BytePiece can only run on Python3 and uses [pyahocorasick](https://github.com/WojciechMula/pyahocorasick) to accelerate the training process. Since BytePiece is Byte-based, and the pyahocorasick on PyPi is Unicode-based, it cannot be used directly. Please follow the instructions below to install the Byte-based version of pyahocorasick:
+BytePiece runs on Python 3.8+ and only depends on `numpy` and `tqdm` at runtime. Building from source requires only a C++17 compiler (gcc/clang/MSVC):
 ```bash
-# If already installed, please uninstall first
-pip uninstall pyahocorasick
-
-# Compile and install directly from git, note to pass the environment variable AHOCORASICK_BYTES
-AHOCORASICK_BYTES=1 pip install git+https://github.com/WojciechMula/pyahocorasick.git
+pip install bytepiece==0.8.0
+# or from the source directory
+pip install .
 ```
-Then install Cython:
-```bash
-pip install Cython
-```
-After that, you can install BytePiece via pip:
-```bash
-pip install bytepiece==0.6.3
-```
+Optional dependencies: `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, and `transformers` for the `PreTrainedTokenizerFast` adapter.
 
-## Usage
+## Quickstart
 
-All source code of BytePiece is actually in a single file, including `Trainer` and `Tokenizer` two classes, corresponding to training and tokenization respectively.
+BytePiece exposes two main classes, `Trainer` (training) and `Tokenizer` (tokenization). See the [User Guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) for full options.
 
 ### Training
 
-To train Tokenizer, you just need to import the `Trainer` class:
-```python
-from bytepiece import Trainer
-```
-Then prepare the training corpus. BytePiece supports not reading all corpora into memory at once, but since BytePiece training needs to go through the data twice, it does not support Generator input, but needs to be written in the form of Iterator, for example:
+Training reads the corpus twice; pass a `list` or a re-iterable class (one-shot generators are not supported, and the corpus is streamed rather than loaded all at once):
 ```python
 import json
+from bytepiece import Trainer
 
 class corpus:
     def __iter__(self):
-        f = 'data_sample.json'
-        with open(f) as f:
+        with open('data_sample.json') as f:
             for l in f:
-                yield json.loads(l)['text']  # Return a Unicode each time
-```
-Then you can start the actual training:
-```python
+                yield json.loads(l)['text']
+
 trainer = Trainer(order=6, max_vocab_size=100000, min_count=32)
 trainer.train(corpus(), workers=64, batch_size=1000)
-trainer.save('bytepiece.model')
-```
-Here, `order` is the order of the n-gram language model, it is recommended to keep the default `order=6`; `max_vocab_size` is the maximum size of the vocabulary, note that due to redundancy removal, the final vocabulary may not precisely equal max_vocab_size, it might be slightly less; `min_count` is the minimum occurrence frequency of tokens, when the data volume is large, it can be appropriately increased, it generally doesn't significantly affect the training results; `workers` is the number of parallel training processes, which can utilize all cores of the machine; `batch_size` is the batch size, it won't affect the training results, it usually doesn't need to be changed, if you find the CPU utilization is not full, you can appropriately increase it.
-
-In addition, starting from version `0.4.1`, a new parameter `isolate_digits` is added, which defaults to `False`. When set to `True`, it ensures that all Arabic numbers are split into individual characters:
-```python
-trainer = Trainer(order=6, max_vocab_size=100000, min_count=32, isolate_digits=True)
-```
-Starting from version `0.6.0`, a new parameter `ensure_unicode` is added, which can ensure that all multi-byte tokens can be restored to unicode. Since the current results show that enabling `ensure_unicode` often results in a higher compression rate for the trained model, it is set to `True` by default. When set to `False` (equivalent to versions before 0.6.0), multi-byte tokens may need `decode(errors='ignore')` to be restored to unicode:
-```python
-trainer = Trainer(order=6, max_vocab_size=100000, min_count=32, ensure_unicode=True)
+trainer.save('bytepiece.model')          # legacy JSON; use 'bytepiece.bpk' for compact binary
 ```
 
-### Tokenization
+- `order`: N-gram order (`1~7`, default `6`); `max_vocab_size`: target vocabulary cap (may be slightly smaller after pruning; pass a list like `[100000, 50000]` to export multiple sizes in one run); `min_count`: minimum piece count.
+- `workers`: shared-memory C++ threads; results are fully deterministic regardless of thread count.
+- Optional constraints: `isolate_digits=True` splits digits into single characters; `ensure_unicode=True` (default) keeps multi-byte tokens valid standalone Unicode.
+- Reserved control tokens: pass `special_tokens=['<|im_start|>', '<|im_end|>']` to count them within `max_vocab_size` at fixed consecutive IDs `3, 4, ...`; `trainer.to_tokenizer()` returns a tokenizer with them pre-registered.
 
-After the training is completed, refer to the following usage:
+### Tokenization & Batching
+
 ```python
 from bytepiece import Tokenizer
 
-tokenizer = Tokenizer('bytepiece.model')
-text = 'Today's weather is great'
+tokenizer = Tokenizer('bytepiece.model') # loading '.bpk' enables zero-copy mmap automatically
+text = "Today's weather is great"
 
-tokens = tokenizer.tokenize(text)  # Returns a list of bytes
-print(b' '.join(tokens).decode(errors='ignore'))  # Visualize the tokenization result
+tokens = tokenizer.tokenize(text)        # list[bytes]
+ids = tokenizer.encode(text)             # list[int]; alpha=0.2 enables perfect sampling
+assert tokenizer.decode(ids) == text
 
-ids = tokenizer.encode(text)  # Returns the ids corresponding to tokens
-print(tokenizer.decode(ids))  # Decode the ids back to unicode text
-ids = tokenizer.encode(text, iter=True)  # Returns the generator of ids
-
-tokens = tokenizer.tokenize(text, alpha=0.2)  # Random Tokenization
-print(b' '.join(tokens).decode(errors='ignore'))  # Visualize the tokenization result
+texts = ["Today's weather is great", 'Hello world!']
+batch_ids = tokenizer.encode_batch(texts, num_threads=8)
+# Zero-copy NumPy API (recommended for large-scale preprocessing): texts[i] -> ids[offsets[i]:offsets[i+1]]
+ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 ```
 
-## Comparison
+For advanced usage (special-token allow/block lists & anti-injection, `TemplateProcessor` pairs, FIM, chat templates & SFT `{% generation %}` assistant masks, truncation/overflow/padding/offsets, streaming decode, `save_pretrained`, and HF/SP export), see the complete examples in the [User Guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md).
 
-Comparison with small data volume:
+## Performance Summary
 
-|  | Training Time↓ | Maximum Memory Usage↓ | Compression Rate↑ | Tokenization Speed↑ |
-| :----: | :----: | :----: | :----: | :----: |
-| SP-BPE | 55.3 minutes | 5.2GB | 4.80 | 5.47 |
-| SP-Unigram | 1.6 minutes | 2.5GB | 4.73 | 7.84 |
-| BytePiece | 6.5 minutes | 4.3GB | 5.05 | 2.50 |
+Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English Wikipedia & GitHub Python, 32 MB each = 96 MB total, 50k vocab, 32 threads; reproduce with `python docs/run_benchmark.py`):
 
-Comparison with large data volume:
+|  | Training Time↓ | Peak Memory↓ | ZH B/tok↑ | Code B/tok↑ | Mixed B/tok↑ | ZH 1-thread↑ |
+| :----: | :----: | :----: | :----: | :----: | :----: | :----: |
+| **BytePiece 0.8.0** | **3.14s** | **877 MB** | **4.330** | **4.742** | **4.410** | **58.6 MB/s** |
+| BytePiece `0.6.3` (legacy) | 75.38s | 42,387 MB* | 4.330 | 4.742 | 4.410 | 3.9 MB/s |
+| SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 31.9 MB/s |
+| SP-BPE `0.2.3` (default whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 17.6 MB/s |
+| SP-BPE-Raw `0.2.3` (no whitespace split) | 22.77s | 3,577 MB | 4.187 | 3.786 | 4.167 | 17.8 MB/s |
+| HF `tokenizers` BPE `0.23.3` | 28.00s | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.2 MB/s |
+| HF `tokenizers` Unigram `0.23.3` | 44.72s | 2,842 MB | 3.986 | 3.031 | 3.319 | 2.1 MB/s |
 
-|  | Training Time↓ | Maximum Memory Usage↓ | Compression Rate (Homologous)↑ | Compression Rate (Heterologous)↑ | Tokenization Speed↑ |
-| :----: | :----: | :----: | :----: | :----: | :----: |
-| SP-BPE | 19.21 hours | 97GB | 4.52 | 4.46 | 1.27 |
-| SP-Unigram | 2.02 hours | 384GB | 4.51 | 4.48 | 5.55 |
-| BytePiece | 2.24 hours | 51GB | 5.39 | 4.51 | 1.92 |
-
-The unit of compression rate is "bytes/token", i.e., the average number of bytes per token; the unit of speed is "M bytes/second", i.e., the average number of bytes that can be segmented per second (in millions). For other details, please refer to [here](https://kexue.fm/archives/9752#%E6%95%88%E6%9E%9C%E6%B5%8B%E8%AF%95).
-
-In the first table, the dataset has a shorter average length, BytePiece is slower than both SP-BPE and SP-Unigram; in the second table, the average length of the corpus is generally longer, resulting in BytePiece being faster than SP-BPE. This indicates that BPE's tokenization speed is significantly affected by length, and also indicates that BytePiece's tokenization speed, accelerated by Cython, can be compared with SentencePiece in terms of speed.
+> **Generational upgrade (`0.6.3` → `0.8.0`, same open corpus & hyperparameters)**: **20.9× faster** training, **48× lower** process-tree peak memory (*32 `multiprocessing` workers summed 42.4 GB RSS in `0.6.3`; main-process `VmHWM` alone was 2,391 MB), **14.6× faster** single-thread ZH tokenization, and **1.55 ms** `.bpk` model loading (down from 141 ms)—with identical compression across all three domains and zero encoding mismatches when `0.8.0` loads legacy models.
+>
+> Mixed B/tok is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets (EN compression in the full table). Single-thread ZH/EN/Code throughput is **58.6 / 26.6 / 32.2 MB/s** (**79.5 MB/s** on long ZH docs); 32-thread zero-copy `encode_batch_flat` reaches **610 / 346 / 620 MB/s**. For the full three-scale `0.6.3` vs `0.8.0` comparison, 300 MB & 900 MB stress tests, SP 0.1.99 vs 0.2.3 comparisons, latest pretrained vocabulary comparisons, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
 ## Download
 

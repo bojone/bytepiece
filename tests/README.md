@@ -1,0 +1,47 @@
+[中文|[English](README_en.md)]
+
+# BytePiece 测试套件
+
+本目录只存放随源码分发的轻量测试脚本（含 sdist），不包含大体积语料或模型；全部脚本在独立子进程中运行，不依赖系统 `/tmp`。
+
+## 1. 一键运行
+
+先安装当前源码包及可选测试依赖，然后在**仓库根目录**执行：
+
+```bash
+pip install . sentencepiece protobuf tokenizers tiktoken transformers jinja2
+python tests/run_all.py                  # 运行全部 10 套测试
+python tests/run_all.py test_full_api.py # 运行指定测试
+```
+
+## 2. 测试清单
+
+| 脚本 | 覆盖内容 |
+| :--- | :--- |
+| `run_guide_examples.py` | 自动提取并执行 `docs/guide.md` 与 `docs/guide_en.md` 中全部 32 个 Python 示例块 |
+| `test_all_params.py` | **52 组全参数矩阵**（所有公开类/方法的每一个参数、边界值与非法输入校验） |
+| `test_full_api.py` | **36 组 API 测试**（模块函数、Trainer、Tokenizer 加载/序列化、批量/Offset/截断/Padding/张量、生态导出） |
+| `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码 |
+| `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |
+| `test_audit_round2.py` | 批量错误状态跨调用重置、特殊符号移除清理、空/混合/重复词片、`order=1` 训练 |
+| `test_special_fix.py` | 特殊符号白/黑名单、`split_special_tokens` 与 tiktoken 行为对照 |
+| `test_sampling.py` | **完美采样统计检验**（穷举全切分对比 TVD / KL 散度）、跨线程种子确定性、极端 `alpha`（`1e308`/`NaN`/`inf`）防御、残缺/非 UTF-8/重名词表的 SP 导出回归 |
+| `stress_fuzz.py` | **13,000 轮模糊压测**（随机字节/采样/HF 对齐、特殊符号注入、截断填充、损坏二进制头、`order 1..7` 训练确定性） |
+| `test_regression.py` | **开源回归锚点**（1,500 条开源三域样本 `.bpk` SHA256，跨 NumPy 版本一致）；若本机存在悟道语料与旧版基准，额外校验 `0.6.3` 历史 SHA256 与 14,100 训练词表一致性 |
+
+> 测试会自动探测仓库同级的 `../tmp/` 工作区（可用环境变量 `BYTEPIECE_WORK` 指定其他路径）并复用其中的缓存模型与语料；对外发布环境下若无缓存，会自动退化为内置语料迷你训练或跳过外部语料检查，不会报错。
+
+## 3. Sanitizer 压测（Linux + GCC）
+
+在任意目录执行（需要已通过 `pip install .` 安装当前包及上述测试依赖）：
+
+```bash
+bash tests/sanitizers/run_sanitizers.sh
+```
+
+脚本会在临时目录构建带 `-fsanitize=address,undefined` 的扩展模块跑模糊压测与参数矩阵，随后运行纯 C++ LeakSanitizer（`leak_pure_cpp.cpp`，0 泄漏基准）和 16 线程 ThreadSanitizer（`tsan_mt.cpp`；有 `../tmp/models/stats_240k.bpk` 时用大词表压测，否则自动使用内置词表）。
+
+## 4. 性能基准与外部大文件工作区
+
+- 开源可复现训练/分词对比：见 [`docs/benchmarks.md`](../docs/benchmarks.md)（`python docs/run_benchmark.py`）。
+- 本地开发时的大体积语料缓存、预训练对比模型、历史压测结果、隔离依赖环境与微基准诊断脚本统一放在**仓库外层**的 `/data/tokenizer/tmp/`（即仓库同级的 `../tmp/`），完全不进入 `bytepiece/` 发布目录，详见 `../tmp/README.md`。

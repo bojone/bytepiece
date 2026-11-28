@@ -1,0 +1,165 @@
+[[中文](algorithm.md)|English]
+
+# BytePiece: Algorithm & Mathematical Principles
+
+BytePiece is a byte-based Unigram tokenizer built around three core ideas: **UTF-8 bytes as the atomic alphabet**, **maximum-probability path decoding (Viterbi)**, and **unsupervised training with a Byte-based N-gram Language Model (BNLM)**. It also provides a linear-time stochastic tokenization algorithm (perfect sampling) that is mathematically equivalent to Subword Regularization.
+
+This document presents the mathematical derivations and properties of these components. For the corresponding source-code walkthrough, see [implementation_en.md](implementation_en.md).
+
+---
+
+## 1. Atomic Alphabet & Preprocessing
+
+### 1.1 Why Bytes?
+
+Let the UTF-8 encoding of an input text be a byte sequence $`\boldsymbol{c} = (c_1, c_2, \dots, c_l)`$, where $`c_i \in \{0, 1, \dots, 255\}`$. Operating on bytes offers two key advantages:
+
+1. **No OOV & lossless reconstruction**: The vocabulary always includes all 256 single-byte tokens, so any input can be segmented and reconstructed byte-for-byte. Information entropy is also distributed much more evenly across bytes, avoiding the character-level bias where one Chinese character and one ASCII letter count as the same unit length despite carrying 2–3× different amounts of information.
+2. **Language independence**: No whitespace, punctuation, or language-specific regex rules are needed to define a "word"; segmentation is driven purely by corpus statistics.
+
+### 1.2 Normalization & Chunking Constraints
+
+Before training and tokenization, text undergoes two lightweight steps:
+
+- **NFC normalization**: $`x \mapsto \mathrm{NFC}(x)`$, ensuring canonically equivalent strings (e.g., `e` + `\u0301` vs. `é`) share an identical encoding.
+- **Newline & length chunking**: During training, text is split by the regex `.{,10000}\n{1,100}|.{1,10000}` into chunks of at most ~10,000 characters. During inference, `.*\n+|.+` splits by line (attaching consecutive newlines to the preceding line). This keeps N-gram contexts from crossing line boundaries and bounds memory usage on very long inputs.
+
+Two optional training constraints are also available:
+
+- **`ensure_unicode` (default `True`)**: Forbids starting a new token at a UTF-8 continuation byte ($`128 \le c_i < 192`$, binary `10xxxxxx`), guaranteeing that every multi-byte token is a valid standalone Unicode string.
+- **`isolate_digits` (default `False`)**: Treats every decimal digit as its own minimal chunk, preventing tokens that mix multiple digits or digits with letters.
+
+---
+
+## 2. Tokenization: Unigram Model & Viterbi Decoding
+
+### 2.1 Maximum-Likelihood Objective
+
+Given a vocabulary $`\mathcal{V}`$ where each token $`w \in \mathcal{V}`$ has probability $`p(w)`$ (estimated from normalized counts during training), let $`\Omega(\boldsymbol{c})`$ be the set of all valid segmentations of $`\boldsymbol{c} = c_1 c_2 \cdots c_l`$. Unigram tokenization selects the segmentation $`\boldsymbol{w} = (w_1, w_2, \dots, w_k)`$ with the highest joint probability:
+
+$$\boldsymbol{w}^* = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)$$
+
+From an information-theoretic perspective, $`-\log P(\boldsymbol{w}) = \sum_i [-\log p(w_i)]`$ is the minimum description length of the sequence under this segmentation. Maximizing probability is therefore equivalent to **maximizing compression**, aligning naturally with the maximum-likelihood objective of large language models.
+
+### 2.2 Dynamic Programming
+
+In log space, let $`s(w) = \log p(w)`$ (with $`s(w) = -\infty`$ for $`w \notin \mathcal{V}`$). Let $`S^*(e)`$ denote the optimal segmentation score of the prefix $`c_1 c_2 \cdots c_e`$, with $`S^*(0) = 0`$. The Bellman recurrence is:
+
+$$S^*(e) = \max_{0 \le s < e} \Big[ S^*(s) + s(c_{s+1} \cdots c_e) \Big]$$
+
+Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows backtracking from $`e = l`$ to recover the optimal segmentation. If the longest token in the vocabulary has $`m`$ bytes, enumerating all vocabulary prefix matches at each start position via a Trie or Double-Array Trie yields a total time complexity of $`\mathcal{O}(l \cdot m)`$, which is strictly linear in the text length $`l`$.
+
+**Tie-breaking rule**: When two segmentations have exactly equal scores, the **longer** token ending at $`e`$ (i.e., the smaller start index $`s`$) is preferred, implemented by updating the maximum only on strict inequality (`>`).
+
+---
+
+## 3. Training: Byte-based N-gram Language Model (BNLM)
+
+Traditional Unigram trainers (such as SentencePiece) enumerate a large pool of seed substrings and then run multiple rounds of EM iterations and pruning. BytePiece replaces EM with an unsupervised word-discovery algorithm based on an N-gram language model, originally introduced in [*Unsupervised Word Segmentation Based on Language Models*](https://kexue.fm/archives/3956).
+
+### 3.1 From Unigram to N-gram Sequence Labeling
+
+For any token $`w = c_1 c_2 \cdots c_k`$, the chain rule gives:
+
+$$p(w) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
+
+For a full segmentation $`\boldsymbol{w} = (w_1, \dots, w_m)`$, the joint probability factors as:
+
+$$\prod_{i=1}^{m} p(w_i) = \prod_{i=1}^{m} \prod_{j \in w_i} p(c_j \mid c_{\text{intra-token prefix}})$$
+
+In other words, **every possible segmentation corresponds to one way of combining $`l`$ byte-level conditional probabilities**:
+- If byte $`c_j`$ starts a new token, it contributes $`p(c_j)`$;
+- If byte $`c_j`$ is the $`t`$-th byte ($`t \ge 2`$) of the current token, it contributes $`p(c_j \mid c_{j-t+1} \cdots c_{j-1})`$.
+
+Because high-order conditional probabilities become sparse for long tokens, we apply an $`n`$-th order Markov approximation (default $`n = 6`$): whenever the intra-token position $`t > n`$, the context is truncated to the most recent $`n-1`$ bytes:
+
+$$p(c_j \mid c_{j-t+1} \cdots c_{j-1}) \approx p(c_j \mid c_{j-n+1} \cdots c_{j-1}), \quad t > n$$
+
+**Note**: $`n=6`$ limits only the context window of the conditional probability, **not** the length of generated tokens—as long as the path keeps choosing the "continue current token" state, arbitrarily long tokens can be formed.
+
+### 3.2 Viterbi States & Transition Matrix
+
+We formulate this as an $`n`$-state sequence labeling problem. At position $`i`$ (byte $`c_i`$), state $`j \in \{0, 1, \dots, n-1\}`$ means "$`c_i`$ is the $`(j+1)`$-th byte of the current token (or in the truncated-context state $`n-1`$)". The log-emission scores are:
+
+$$E(i, j) = \begin{cases}
+\log p(c_i), & j = 0 \\
+\log p(c_i \mid c_{i-j} \cdots c_{i-1}), & 1 \le j \le \min(i-1, n-1) \\
+-\infty, & \text{otherwise}
+\end{cases}$$
+
+Only two types of transitions are valid:
+1. **End the previous token and start a new one**: from any state $`j_{\text{prev}}`$ to state $`0`$;
+2. **Continue the current token**: from state $`j_{\text{prev}}`$ to $`\min(j_{\text{prev}} + 1, n - 1)`$.
+
+The transition score matrix $`T \in \mathbb{R}^{n \times n}`$ is therefore:
+
+$$T_{u, v} = \begin{cases}
+0, & v = 0 \text{ or } v = \min(u + 1, n - 1) \\
+-\infty, & \text{otherwise}
+\end{cases}$$
+
+The forward recurrence is $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$. When `ensure_unicode` is enabled, $`E(i, 0) = -\infty`$ is enforced whenever $`128 \le c_i < 192`$.
+
+### 3.3 N-gram Counting & Pruning
+
+The first pass over the corpus counts all byte N-grams of orders $`1 \sim n`$, denoted $`N(\cdot)`$:
+- Let $`N_0`$ be the total byte count (missing single bytes are assigned a count of $`1`$, which is also added to $`N_0`$).
+- For orders $`\ge 2`$, entries with count below `min_count` are discarded (since a prefix's count is always at least that of its extensions, all prefixes of retained entries are guaranteed to exist).
+- Conditional log-probabilities are computed in descending order from $`n`$ down to $`1`$:
+
+$$\log p(c_i \mid c_{i-k+1} \cdots c_{i-1}) = \log N(c_{i-k+1} \cdots c_i) - \log N(c_{i-k+1} \cdots c_{i-1})$$
+
+$$\log p(c_i) = \log N(c_i) - \log N_0$$
+
+**Rare-character fallback**: When `ensure_unicode=True`, if every N-gram path covering a multi-byte character is pruned for falling below `min_count`, no valid path exists at that position and subsequent DP states become $`-\infty`$. Backtracking then naturally falls back to emitting single bytes for the remaining text.
+
+### 3.4 Candidate Counting & Multi-Stage Pruning
+
+The second pass segments the corpus using the BNLM Viterbi tagger from Section 3.2 and counts all candidate pieces, followed by three pruning stages:
+
+1. **Count & length filtering**: Keep all 256 single bytes, plus pieces satisfying $`\mathrm{len}(w) \le L_{\max}`$ (`max_piece_length`) and $`\mathrm{count}(w) \ge c_{\min}`$ (`min_count`). Discarded pieces are re-segmented with the currently retained vocabulary, and their counts are redistributed to the resulting sub-pieces.
+2. **Wasted-piece elimination**: Build a Unigram model over the retained vocabulary with $`s(w) = \log \mathrm{count}(w) - \log \sum_{w'} \mathrm{count}(w')`$, and Viterbi-decode each piece $`w`$ itself. If the optimal segmentation of $`w`$ is not $`w`$ (i.e., there exists $`w = w_1 \circ w_2 \circ \cdots`$ with $`\prod_i p(w_i) > p(w)`$), then $`w`$ can never appear in any optimal segmentation and is redundant. Remove it, redistribute its count to its sub-pieces, and repeat until convergence.
+3. **Vocabulary size truncation**: If the vocabulary still exceeds `max_vocab_size - 3` (reserving `<pad>`, `<bos>`, `<eos>`), truncate by the sort key $`(\mathrm{len}(w) > 1,\; -\mathrm{count}(w),\; -\mathrm{len}(w),\; w)`$ (single bytes are always kept first; remaining pieces are ordered by descending count, then descending length). Redistribute counts of truncated pieces and run Stage 2 again. When multiple target sizes are requested, they are pruned sequentially from largest to smallest, producing multiple vocabulary sizes in a single training run.
+
+---
+
+## 4. Stochastic Tokenization: From Viterbi Sampling to Perfect Sampling
+
+Introducing randomized segmentations (Subword Regularization) during LLM training improves robustness. We wish to sample a segmentation $`\boldsymbol{w}`$ from the Boltzmann distribution over all valid segmentations:
+
+$$P(\boldsymbol{w}) = \frac{\exp(\alpha S(\boldsymbol{w}))}{\sum_{\boldsymbol{w}' \in \Omega(\boldsymbol{c})} \exp(\alpha S(\boldsymbol{w}'))}, \qquad S(\boldsymbol{w}) = \sum_{i} s(w_i)$$
+
+where $`\alpha \ge 0`$ is an inverse-temperature parameter ($`\alpha = 0`$ samples uniformly over segmentations; $`\alpha \to \infty`$ recovers deterministic Viterbi decoding).
+
+### 4.1 The Flaw of Naive Pairwise Sampling
+
+A tempting shortcut is to accept a new candidate during the Viterbi update with probability $`\sigma(\alpha(s_{\text{new}} - s_{\text{old}}))`$. However, this subjects early candidates to a series of unfair pairwise duels. For example, if three equal-score candidates arrive in sequence, the first two compete with probability $`1/2`$, and the winner competes with the third with probability $`1/2`$. The resulting probabilities are $`1/4, 1/4, 1/2`$—systematically favoring later-arriving (typically shorter) candidates and distorting the distribution.
+
+### 4.2 Exact Recurrence via Reservoir Sampling
+
+Define the partition function over all segmentations of the prefix $`c_1 \cdots c_e`$:
+
+$$Z(e) = \sum_{\boldsymbol{w} \in \Omega(c_1 \cdots c_e)} \exp(\alpha S(\boldsymbol{w})) = \sum_{0 \le s < e} Z(s) \exp\big(\alpha \cdot s(c_{s+1} \cdots c_e)\big)$$
+
+In log space, replacing $`\max`$ in Viterbi with $`\mathrm{logsumexp}`$ yields the recurrence for $`Z^{\log}(e) = \log Z(e)`$:
+
+$$Z^{\log}(e) = \mathop{\mathrm{logsumexp}}_{0 \le s < e} \Big[ Z^{\log}(s) + \alpha \cdot s(c_{s+1} \cdots c_e) \Big]$$
+
+Since candidate start positions $`s`$ ending at $`e`$ are processed one by one, we maintain a running log-partition $`Z^{\log}_{\text{acc}}`$. When a new candidate with score $`x = Z^{\log}(s) + \alpha s(c_{s+1}\cdots c_e)`$ arrives:
+
+1. Update the accumulator: $`Z^{\log}_{\text{new}} = \mathrm{logsumexp}(Z^{\log}_{\text{acc}}, x)`$;
+2. Replace $`r(e)`$ with the new candidate with probability $`p = \exp(x - Z^{\log}_{\text{new}}) = \dfrac{\exp(x)}{\exp(Z^{\log}_{\text{acc}}) + \exp(x)}`$.
+
+By mathematical induction (reservoir sampling), once all start positions are processed, $`r(e)`$ selects start $`s`$ with probability exactly proportional to $`\exp(Z^{\log}(s) + \alpha s(c_{s+1}\cdots c_e))`$. Because the prefix $`c_1 \cdots c_s`$ was itself sampled independently by the same rule, backtracking from $`e = l`$ produces a full segmentation $`\boldsymbol{w}`$ drawn strictly from $`P(\boldsymbol{w}) \propto \exp(\alpha S(\boldsymbol{w}))`$.
+
+This is **perfect sampling**: it is exactly equivalent to enumerating all segmentations for Subword Regularization, while retaining the same $`\mathcal{O}(l \cdot m)`$ linear complexity as Viterbi decoding.
+
+---
+
+## References
+
+1. Su, J. [BytePiece: A More Pure and Effective Tokenizer](https://kexue.fm/archives/9752), 2023. (in Chinese)
+2. Su, J. [Random Segmentation: From Viterbi Decoding to Viterbi Sampling](https://kexue.fm/archives/9768), 2023. (in Chinese)
+3. Su, J. [Random Segmentation Revisited: From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), 2023. (in Chinese)
+4. Su, J. [Unsupervised Word Segmentation Based on Language Models](https://kexue.fm/archives/3956), 2016. (in Chinese)
+5. Kudo, T. [Subword Regularization: Improving Neural Network Translation Models with Multiple Subword Candidates](https://arxiv.org/abs/1804.10959), 2018.
