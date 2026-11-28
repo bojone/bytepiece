@@ -9,14 +9,12 @@ Blogs:
 import sys
 from setuptools import setup, find_packages, Extension
 
-extra_compile_args = ['-O3', '-std=c++17', '-pthread']
-extra_link_args = ['-pthread']
 if sys.platform == 'win32':
     extra_compile_args = ['/O2', '/std:c++17', '/EHsc']
     extra_link_args = []
-elif sys.platform == 'darwin':
-    extra_compile_args += ['-mmacosx-version-min=10.14']
-    extra_link_args += ['-mmacosx-version-min=10.14', '-stdlib=libc++']
+else:
+    extra_compile_args = ['-O3', '-std=c++17', '-pthread']
+    extra_link_args = ['-pthread']
 
 setup(name='bytepiece',
       version='0.8.0',
