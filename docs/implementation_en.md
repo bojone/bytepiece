@@ -124,7 +124,7 @@ Each row of the mathematical $`n \times n`$ transition matrix has only two non-$
 - Continuation states: `curr[j] = prev[j-1] + nodes[j]` ($`1 \le j < n-1`$);
 - Saturating state: `curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`.
 
-Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. When every candidate in a column is $`-\infty`$, the path index is recorded as `0`, matching NumPy's all-$`-\infty`$ `argmax` behavior bit-for-bit. Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`.
+Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. With `ensure_unicode=True` (v0.8.1), `model.lookup(key, -1000.0)` assigns a finite penalty to pruned N-grams so rare characters never kill the DP path while continuation-byte bans keep all character boundaries intact; `ensure_unicode=False` keeps the $`-\infty`$ default, matching v0.6.3 bit-for-bit. Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`.
 
 ### 4. Parallel Candidate Pruning (`cpp_prune_pieces`, `_core.cpp`)
 

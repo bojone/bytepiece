@@ -3,14 +3,15 @@
 # BytePiece
 BytePiece是一个Byte-based的Unigram分词器，由于采用了新的训练算法，所以压缩率通常比现有Tokenizer更高，同时支持多线程加速训练。此外，它直接操作文本的UTF-8 Bytes，几乎不进行任何的预处理，所以更加纯粹和语言无关。
 
-**`0.8.0`（自 `0.6.3` 全面升级）**：核心分词与训练全面迁移至内置 C++17 引擎（双数组 Trie + 紧凑哈希表 + 共享内存多线程），**彻底移除 `pyahocorasick` 与 `Cython` 依赖**，训练与分词速度大幅提升、内存显著下降，相同语料与参数下训练词表与 `0.6.3` 完全一致。同时补齐大模型生产管线能力：`pickle` 序列化、紧凑二进制模型与 `mmap` 毫秒级加载、无损导出 HuggingFace `tokenizer.json` / `PreTrainedTokenizerFast`、正交双属性特殊 Token 与匹配控制、`TemplateProcessor` / FIM / Chat Template（含 `{% generation %}` 回答掩码）、字符级 Offset Mapping、内置截断与 Padding、UTF-8 流式增量解码。
+**`0.8.1`（自 `0.6.3` 全面升级）**：核心分词与训练已迁移至内置 C++17 引擎（双数组 Trie + 紧凑哈希表 + 共享内存多线程），**彻底移除 `pyahocorasick` 与 `Cython` 依赖**，训练与分词大幅提速、内存显著下降；同时修复了 BNLM 训练中 `ensure_unicode=True` 的低频字断流问题，并补齐 `pickle`、`.bpk` `mmap` 毫秒级加载、HF/Transformers/SP 导出、特殊符号控制、模板/FIM/Chat（含 SFT 掩码）、Offset/截断/填充与流式解码等 LLM 生产管线能力（版本详情见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
 - [使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md)）：训练参数、分词与批处理、特殊 Token、下游 LLM 管线、模型保存与生态导出的完整示例及 API 速查。
 - [算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md)）：BNLM 训练推导、Viterbi 分词、候选词剪枝与完美采样证明。
 - [代码实现解析](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md)）：对照 `trainer.py`、`tokenizer.py` 与 `_core.cpp` 的数据结构与性能优化解析。
-- [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md)）：基于开源语料的 `0.6.3` vs `0.8.0` 代际对比与最新版主流库实测、归因分析、路线图，以及一键复现脚本（[`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)）。
+- [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md)）：`0.6.3` → `0.8.1` 演进对比、主流库确定性与随机分词实测、`ensure_unicode` 修复收益分析、路线图，以及一键复现脚本（[`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)）。
+- [更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)）：`0.8.0`、`0.8.1` 及后续版本的变更记录。
 - [测试套件](https://github.com/bojone/bytepiece/blob/main/tests/README.md)（[English](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md)）：全参数矩阵、API 闭环、模糊压测、回归锚点与 Sanitizer 运行说明。
 - 博客文章：[BytePiece：更纯粹、更高压缩率的Tokenizer](https://kexue.fm/archives/9752)、[随机分词浅探](https://kexue.fm/archives/9768)、[随机分词再探](https://kexue.fm/archives/9811)。
 
@@ -39,7 +40,7 @@ BytePiece并非单纯基于Byte-based和多线程来重写已有的Unigram模型
 
 BytePiece运行在Python 3.8+上，运行时仅依赖 `numpy` 和 `tqdm`。从源码安装只需要支持 C++17 的编译器（gcc/clang/MSVC）：
 ```bash
-pip install bytepiece==0.8.0
+pip install bytepiece==0.8.1
 # 或在源码目录下执行
 pip install .
 ```
@@ -47,7 +48,17 @@ pip install .
 
 ## 快速上手
 
-BytePiece 对外主要包含 `Trainer`（训练）和 `Tokenizer`（分词）两个类。完整参数说明见 [使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)。
+BytePiece 对外主要包含 `Trainer`（训练）和 `Tokenizer`（分词）两个类。几行代码即可完成训练与分词闭环：
+
+```python
+from bytepiece import Trainer
+
+corpus = ['今天天气还行', '今天的天气真好！', '这是一家不错的餐厅', '这个主意不错，大家都觉得可行。']
+tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False).to_tokenizer()
+ids = tokenizer.encode('今天天气不错')
+assert tokenizer.decode(ids) == '今天天气不错'
+print([p.decode() for p in tokenizer.ids_to_pieces(ids)])  # ['今天', '天气', '不错']
+```
 
 ### 训练
 
@@ -78,12 +89,6 @@ trainer.save('bytepiece.model')          # 旧版 JSON；用 'bytepiece.bpk' 则
 from bytepiece import Tokenizer
 
 tokenizer = Tokenizer('bytepiece.model') # 加载 '.bpk' 时自动启用 mmap 零拷贝
-text = '今天天气不错'
-
-tokens = tokenizer.tokenize(text)        # list[bytes]
-ids = tokenizer.encode(text)             # list[int]；alpha=0.2 启用完美采样随机分词
-assert tokenizer.decode(ids) == text
-
 texts = ['今天天气不错', 'Hello world!']
 batch_ids = tokenizer.encode_batch(texts, num_threads=8)
 # 零拷贝 NumPy 接口（大规模语料预处理推荐）：第 i 条文本对应 ids[offsets[i]:offsets[i+1]]
@@ -98,7 +103,7 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 |  | 训练时间↓ | 峰值内存↓ | 中文 B/tok↑ | 代码 B/tok↑ | 混合 B/tok↑ | 中文单线程↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.0** | **3.14 秒** | **877 MB** | **4.330** | **4.742** | **4.410** | **58.6 MB/s** |
+| **BytePiece 0.8.1** | **3.47 秒** | **877 MB** | **4.360** | **4.731** | **4.417** | **61.9 MB/s** |
 | BytePiece `0.6.3`（旧版） | 75.38 秒 | 42,387 MB* | 4.330 | 4.742 | 4.410 | 3.9 MB/s |
 | SP-Unigram `0.2.3`（流式全量） | 60.99 秒 | 1,884 MB | 4.184 | 2.357 | 3.269 | 31.9 MB/s |
 | SP-BPE `0.2.3`（默认空白切分） | 9.24 秒 | 1,683 MB | 4.266 | 2.473 | 3.431 | 17.6 MB/s |
@@ -106,9 +111,9 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 | HF `tokenizers` BPE `0.23.3` | 28.00 秒 | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72 秒 | 2,842 MB | 3.986 | 3.031 | 3.319 | 2.1 MB/s |
 
-> **代际提升（`0.6.3` → `0.8.0`，同开源语料同参数）**：训练提速 **20.9 倍**，进程树峰值内存降至 **1/48**（*旧版 32 个 `multiprocessing` 子进程合计 RSS 42.4 GB，主进程自身 VmHWM 为 2,391 MB），中文单线程分词提速 **14.6 倍**，`.bpk` 模型加载由 141 ms 降至 **1.55 ms**，且三域压缩率完全一致、`0.8.0` 加载旧版模型编码零差异。
+> **代际提升（`0.6.3` → `0.8.1`，同开源语料同参数）**：训练提速 **21.7 倍**，进程树峰值内存降至 **1/48**（*旧版 32 个 `multiprocessing` 子进程合计 RSS 42.4 GB，主进程自身 VmHWM 为 2,391 MB），中文单线程分词提速 **15.9 倍**，`.bpk` 模型加载由 141 ms 降至 **1.55 ms**；`0.8.1` 修复 `ensure_unicode` 低频字断流后，中文压缩率进一步提升，在中小规模语料（如 20 MB / `min_count=32`）上最高提升 **16.1%**，且直接加载旧版模型编码零差异。
 >
-> 混合压缩率为中文、英文、代码三域留出集的总字节数 ÷ 总 token 数（英文压缩率见详表）。中英代码单线程为 **58.6 / 26.6 / 32.2 MB/s**（中文长文 **79.5 MB/s**），32 线程 `encode_batch_flat` 三域达 **610 / 346 / 620 MB/s**。`0.6.3` vs `0.8.0` 三档规模完整对照、300 MB / 900 MB 大规模压测、新旧版 SentencePiece 对照、最新预训练词表对比及复现细节见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
+> 混合压缩率为中文、英文、代码三域留出集的总字节数 ÷ 总 token 数（英文压缩率见详表）。`0.8.1` 中英代码单线程为 **61.9 / 28.0 / 33.8 MB/s**（中文长文 **79.7 MB/s**），32 线程 `encode_batch_flat` 三域达 **580 / 331 / 616 MB/s**；完美采样单线程为 **29.8 / 10.2 / 9.7 MB/s**（SP `0.2.3` 全路径采样的 **4.4～6.0 倍**）。三档规模完整对照、随机分词对比、`ensure_unicode` 开关对比及复现细节见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
 
 ## 下载
 

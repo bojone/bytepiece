@@ -21,7 +21,7 @@ python tests/run_all.py test_full_api.py # run a specific suite
 | `run_guide_examples.py` | Automatically extracts and executes all 32 Python example blocks across `docs/guide.md` (16) and `docs/guide_en.md` (16) |
 | `test_all_params.py` | **52-group full parameter matrix** (every parameter, boundary value, and invalid-input check on all public classes/methods) |
 | `test_full_api.py` | **36 API test groups** (module functions, Trainer, Tokenizer loading/serialization, batching/offsets/truncation/padding/tensors, ecosystem export) |
-| `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks |
+| `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, BNLM rare-char fallback & UTF-8 validity |
 | `test_roadmap.py` | Millisecond binary `mmap` loading, `pickle`, per-document lossless HF export parity, templates/FIM/chat, char & byte offsets, streaming decode |
 | `test_audit_round2.py` | Batch error-state reset across calls, added-token removal cleanup, empty/mixed/duplicate piece inputs, `order=1` training |
 | `test_special_fix.py` | Special-token allow/block lists, `split_special_tokens`, and behavior comparison against `tiktoken` |

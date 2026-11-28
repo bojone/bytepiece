@@ -17,7 +17,6 @@ MODEL_80K = WORK / 'models' / 'bytepiece.eu.plus.80k.model'
 OPEN_50K_BPK = WORK / 'models' / 'open_50k_anchor.bpk'
 OPEN_EVAL_DIR = WORK / 'data' / 'open_bench_data' / 't32_e8'
 WUDAO_00000 = Path('/data/WuDaoCorpus_me_shuf/00000.json')
-LEGACY_TRAIN_10K = WORK / 'data' / 'legacy' / 'orig_train_10000_50000.model'
 
 SAMPLE_DOCS = [
     '今天天气不错，我们一起去公园散步。',

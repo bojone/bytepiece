@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from . import _core, converters
-from .pipeline import (AddedToken, TemplateProcessor, FIMProcessor, IncrementalDecoder, _Encoded,
+from .pipeline import (TemplateProcessor, FIMProcessor, IncrementalDecoder, _Encoded,
                        _added_entries, _assign_ids)
 
 BINARY_MAGIC = b'BPC20002'

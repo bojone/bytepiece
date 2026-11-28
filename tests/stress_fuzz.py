@@ -7,11 +7,9 @@ Blogs:
 - https://kexue.fm/archives/9811
 """
 
-import os
 import random
 import struct
 import unicodedata
-import numpy as np
 
 from bytepiece import Tokenizer, Trainer, AddedToken, TemplateProcessor
 

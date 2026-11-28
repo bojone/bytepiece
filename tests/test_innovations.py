@@ -10,6 +10,7 @@ import os
 import pickle
 import struct
 import tempfile
+import unicodedata
 import numpy as np
 import sentencepiece as spm
 
@@ -221,10 +222,39 @@ def test_assistant_masks():
     print('PASS 5. {% generation %} & assistant_masks (BOS/EOS, truncation, tensors)')
 
 
+def test_bnlm_unicode_rare_chars():
+    corpus = [
+        '今天天气还行',
+        '今天的天气真好！',
+        '这是一家不错的餐厅',
+        '这个主意不错，大家都觉得可行。',
+    ]
+    tr = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
+    tok = tr.to_tokenizer()
+    expected = ['今天'.encode(), '天气'.encode(), '不错'.encode()]
+    assert tok.tokenize('今天天气不错') == expected
+
+    # Rare chars sharing prefixes ('个'/'不'/'一' share E4 B8) + orphan continuation bytes in raw bytes:
+    # no dead paths, and every learned multi-byte piece must be valid standalone UTF-8.
+    raw_docs = [t.encode() for t in corpus] + [b'\x80\x81abc', '今天天气不错'.encode()]
+    tr = Trainer(max_vocab_size=1000, min_count=2, ensure_unicode=True)
+    tr.train(raw_docs, workers=4, verbose=False)
+    for p in tr.pieces[0]:
+        if len(p) > 1:
+            p.decode('utf-8')
+    tk = tr.to_tokenizer()
+    for b in raw_docs:
+        assert b''.join(tk.ids_to_pieces(tk.encode(b))) == b
+    for s in corpus:
+        assert tk.decode(tk.encode(s)) == unicodedata.normalize('NFC', s)
+    print('PASS 6. BNLM ensure_unicode rare-char fallback (no dead paths, valid UTF-8 pieces)')
+
+
 if __name__ == '__main__':
     test_id_guards()
     test_actionable_errors()
     test_orthogonal_flags_and_serialization()
     test_trainer_reservation()
     test_assistant_masks()
+    test_bnlm_unicode_rare_chars()
     print('ALL INNOVATION TESTS PASSED!')

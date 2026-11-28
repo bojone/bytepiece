@@ -103,7 +103,7 @@ Both versions are compared on **identical open data slices and hyperparameters**
 **Why it's faster & fully compatible**:
 - **Training**: `0.6.3` counted N-grams in nested Python dicts, ran BNLM as an $`n \times n`$ NumPy matrix recurrence, and repeatedly re-segmented pieces in Python during pruning. `0.8.0` packs $`1 \sim 7`$ byte N-grams into single `uint64_t` keys in open-addressed flat hash maps, aggregates through 256 shards, runs BNLM as a register-level recurrence, and prunes pieces in parallel over a Double-Array Trie—preserving the exact BNLM objective while eliminating Python object and IPC overhead (see [implementation_en.md](implementation_en.md)).
 - **Tokenization**: `0.6.3`'s AC automaton allocated a Python tuple and boxed a float on every match, then backtracked via repeated `text = text[:s]` slicing and Python dict lookups. `0.8.0` scans forward from each byte offset along the Double-Array Trie with zero Python allocations in the hot loop, emits token IDs directly from Trie nodes during backtracking, and reuses `thread_local` buffers.
-- **Zero quality trade-off**: Compression is identical at every scale (50k vocabularies differ by at most 1 piece due to floating-point ties), and `0.8.0` encodes legacy `0.6.3` models bit-for-bit identically—existing models get the full speedup without retraining.
+- **Zero quality trade-off (in `0.8.0`)**: `0.8.0` matches `0.6.3` compression at every scale (50k vocabularies differ by at most 1 piece due to floating-point ties) and encodes legacy models bit-for-bit identically—existing models get the full speedup without retraining (`0.8.1` goes further by fixing the `ensure_unicode` dead-path issue for higher compression, see [Section 3.4](#34-ensure_unicode-dead-path-fix--compression-comparison-v081)).
 
 ---
 
@@ -160,6 +160,29 @@ We also verified **distributional exactness** on an identical toy vocabulary and
 - **BytePiece perfect sampling**: Covers all **251/251** segmentations at $`\alpha = 0, 0.2, 1.0`$, with TVD **0.015–0.019** and KL **≈ 0.0011**—right at the Monte Carlo noise floor for $`N=10^5`$ samples ($`\mathbb{E}[\mathrm{KL}] \approx (K-1)/(2N) = 0.00125`$). Single-thread speed is **4.4–6.0×** SP's full-lattice sampler, 32-thread zero-copy is **5.6–7.6×**, and per-document seed derivation makes batch sampling **strictly reproducible across thread counts**.
 - **SP-Unigram `0.2.3`**: `nbest=-1` is also exact (KL ≈ 0.0013), but multi-threaded OpenMP sampling **cannot be reproduced** even with `set_random_generator_seed`. Truncated `nbest=16` covers only 16/251 segmentations (KL **0.98–2.75**), while `nbest=64` frequently logs `NBest search exceeded max shrink count` on long inputs and **silently falls back to deterministic Viterbi**, making it the slowest option.
 - **HF-Unigram `0.23.3`**: Requires an `unk_token` to sample without errors. `nbest_size=0` (supposedly full lattice) actually samples from only **16** candidates (identical to `nbest=16`, TVD **0.63–0.90**), and `alpha=0` collapses to a **single deterministic segmentation** (TVD **0.996**).
+
+---
+
+### 3.4 `ensure_unicode` Dead-Path Fix & Compression Comparison (v0.8.1)
+
+In v0.8.0 and earlier, combining `ensure_unicode=True` with `min_count` pruning created all-$`-\infty`$ dead ends inside low-frequency multi-byte characters, degrading the rest of the line into single-byte fallback (~**88.6%** of docs hit dead paths on WuDao 10k at `min_count=32`). v0.8.1 replaces missing N-gram scores with a finite $`-1000`$ penalty (preserving character boundaries with no dead paths). Compression (`B/tok`) before vs. after the fix and with `ensure_unicode=False` under identical settings:
+
+| Training Corpus (Settings) | Version / Config | Actual Vocab | Invalid UTF-8 Multi-Byte Pieces | ZH B/tok↑ | EN B/tok↑ | Code B/tok↑ | Mixed B/tok↑ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Open 96 MB** (50k, `min_count=16`) | `0.8.0` (`ensure_unicode=True`) | 49,971 | 0 | 4.330 | 4.193 | **4.742** | 4.410 |
+| | **`0.8.1` (`ensure_unicode=True`)** | 49,970 | 0 | **4.360** | 4.193 | 4.731 | **4.417** |
+| | `0.8.1` (`ensure_unicode=False`) | 49,972 | 1,478 | 4.298 | **4.194** | 4.733 | 4.396 |
+| **Open 300 MB** (50k, `min_count=16`) | `0.8.0` (`ensure_unicode=True`) | 49,931 | 0 | 4.255 | **4.392** | **4.985** | 4.523 |
+| | **`0.8.1` (`ensure_unicode=True`)** | 49,930 | 0 | **4.285** | 4.391 | 4.980 | **4.532** |
+| | `0.8.1` (`ensure_unicode=False`) | 49,930 | 908 | 4.251 | **4.392** | 4.981 | 4.520 |
+| **WuDao 10k (~20 MB)** (target 50k, `min_count=32`, 5k heldout docs) | `0.8.0` (`ensure_unicode=True`) | 14,103 | 0 | 4.193 | - | - | - |
+| | **`0.8.1` (`ensure_unicode=True`)** | **27,404** | 0 | **4.869 (+16.1%)** | - | - | - |
+| | `0.8.1` (`ensure_unicode=False`) | 26,190 | - | 4.688 | - | - | - |
+
+**Key takeaways**:
+- **Major gains on small/medium corpora**: On WuDao 10k (`min_count=32`), dead paths previously capped the learned vocabulary at just 14,103 pieces (far below the 50k budget). With the fix, 27,404 valid pieces are learned, lifting heldout ZH compression from **4.193 to 4.869 (+16.1%)**. Open 96 MB / 300 MB ZH compression also improves by ~**0.7%**.
+- **`ensure_unicode=True` beats `False`**: Disabling `ensure_unicode` pollutes the vocabulary with ~900–1,500 broken byte fragments, wasting slots and yielding lower ZH compression across all three experiments; EN and Code are virtually tied since ASCII dominates.
+- **No extra training cost**: 96 MB training still takes ~3.5 s at ~877 MB peak RSS, unchanged from `0.8.0`.
 
 ---
 

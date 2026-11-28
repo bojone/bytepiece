@@ -1,0 +1,57 @@
+[中文|[English](CHANGELOG_en.md)]
+
+# 更新日志（Changelog）
+
+本文件记录 BytePiece 自 **`0.8.0`** 起的版本变更（最新版本在最上方）；后续新版本均在此追加，`0.6.3` 及更早版本的历史请查阅 Git 提交记录。
+
+---
+
+## [0.8.1] - 2026-11-28
+
+### 修复（算法）
+- **修复 BNLM 训练中 `ensure_unicode=True` 的低频字 DP 断流问题**：
+  - **问题**：此前若某个多字节字符的内部 N-gram 因 `< min_count` 被剪除，而 `ensure_unicode=True` 又禁止在后续字节开新词，会导致该处 DP 状态全为 $-\infty$，使整行后续文本退化为单字节切分（在悟道 10k / `min_count=32` 上约 88.6% 文档受影响）。
+  - **方案**：当 `ensure_unicode=True` 时，将**查表缺失的 N-gram 得分设为有限惩罚值 `-1000.0`**（结构性 $-\infty$ 如非法状态跳步、句首无上下文、后续字节开新词禁令保持不变），并放开块首字节状态 0 以兼容含孤立后续字节的原始 `bytes` 输入。DP 不再断流，低频字以完整字符进入剪枝阶段并被 `min_count` 自然剔除，词表多字节词片 100% 为合法 Unicode。
+  - **兼容性**：`ensure_unicode=False` 的训练结果与 `0.6.3` / `0.8.0` 逐比特一致；分词推理行为完全不变，直接加载旧模型编码零差异。
+
+### 性能与压缩率
+- **压缩率提升**（相同语料与超参，对比 `0.8.0` 的 `ensure_unicode=True`）：
+  - 悟道 10k（约 20 MB，目标 50k，`min_count=32`）：有效词表由 14,103 增至 27,404，中文留出集压缩率 **4.193 → 4.869 B/tok（+16.1%）**；
+  - 开源 96 MB 混合语料（50k，`min_count=16`）：中文 **4.330 → 4.360**，混合 **4.410 → 4.417 B/tok**；
+  - 开源 300 MB 混合语料（50k，`min_count=16`）：中文 **4.255 → 4.285**，混合 **4.523 → 4.532 B/tok**。
+- **完美采样提速**：采样热路径通过代数恒等变换将每条候选边的 2 次 `exp` + 1 次除法化简为 1 次 `exp` + 乘加，单线程随机分词提速 **13%～25%**（中/英/代码达 **29.8 / 10.2 / 9.7 MB/s**，为 SP `0.2.3` 全路径采样的 **4.4～6.0 倍**）。
+
+### 文档与示例
+- 快速上手示例（`README` 与 `docs/guide.md` / `guide_en.md`）替换为 4 句多样化迷你语料，可直接切出 `['今天', '天气', '不错']`；移除原先具有误导性的 `* 50` 重复句示例，并说明语料多样性对 BNLM 的重要性。
+- 更新 `algorithm`、`implementation`、`benchmarks` 中英文档，新增 `ensure_unicode` 修复前后及开关对比实测数据。
+
+### 构建与发布
+- CI 统一设置 `MACOSX_DEPLOYMENT_TARGET=11.0`（移除 `setup.py` 中硬编码的 `-mmacosx-version-min=10.14`，修复 macOS 15 Intel runner 上 `delocate-wheel` 失败）。
+- Windows 预编译 wheel 聚焦 `AMD64`（移除实验性的 `win_arm64` 交叉编译，规避 `delvewheel repair` 报错）。
+- PyPI 发布支持 `v*` 标签推送自动触发，并开启 `skip-existing: true` 防止重复发布报错。
+
+---
+
+## [0.8.0] - 2026-11-28
+
+### 核心引擎与依赖
+- **全面迁移至内置 C++17 引擎**，**彻底移除 `pyahocorasick` 与 `Cython` 依赖**，运行时仅依赖 `numpy` 与 `tqdm`，源码构建仅需 C++17 编译器（支持 Python 3.8～3.14）。
+- **分词引擎**：以异或寻址的**双数组 Trie（Double-Array Trie）**替代旧版 AC 自动机，采用 L1 根节点直连表、独立 `fwd_score` 数组、主/尾分区扫描与零拷贝回溯直接输出 token ID；确定性 Viterbi 与完美采样共用编译期模板（`SplitMix64` + 水塘采样）。
+- **训练引擎**：单生产者-多消费者有界流水线（释放 GIL）、$1 \sim 7$ 阶 N-gram 打包为单个 `uint64_t` 键的开放寻址 Flat Hash、每线程本地缓冲 + 256 分片合并、寄存器级 BNLM 状态递推、多线程双数组 Trie 重切分剪枝，训练结果与线程数严格无关。
+
+### 性能对比（96 MB 开源混合语料，50k 词表，32 并发，对比 `0.6.3`）
+- **训练**：耗时 **75.38 秒 → 3.14～3.60 秒（约 20.9 倍）**；父子进程树峰值内存 **42.4 GB → 约 890 MB（降至 1/48）**；相同超参下压缩率与 `0.6.3` 完全一致（混合 **4.410 B/tok**）。
+- **分词**：中文单线程 **3.9 → 57.1～60.3 MB/s（约 14.6 倍）**，中文长文 **79.5 MB/s**；32 线程零拷贝 NumPy 接口 `encode_batch_flat` 三域达 **610～657 MB/s**。
+
+### 新增功能
+- **模型存储与序列化**：新增紧凑二进制格式 `.bpk`（`BPC20002`），默认 `mmap` 零拷贝毫秒级加载（50k 模型约 1.55 ms）；原生支持 `pickle`；新增 `save_pretrained` / `from_pretrained`。
+- **特殊符号**：正交双属性 `atomic × special` 控制符（`AddedToken` 支持 `lstrip`/`rstrip`），`allowed_special` / `disallowed_special` / `split_special_tokens` 匹配与防注入控制，ID 冲突校验与原子回滚，训练期 `special_tokens` 预留固定 ID。
+- **下游管线**：`TemplateProcessor` 单/双句模板、`FIMProcessor`（PSM/SPM）、Jinja2 / Callable Chat Template 及原生 `{% generation %}` SFT 回答掩码（`assistant_masks`）。
+- **结构化输出**：字符级 / 字节级 Offset Mapping（自动对齐 NFC）、左/右截断与滑窗溢出（`stride`）、Padding 与 `pad_to_multiple_of`、`attention_mask` / `token_type_ids`、NumPy / PyTorch 张量输出、多线程批量 `encode_batch` / `tokenize_batch` 与零拷贝 `encode_batch_flat`。
+- **流式解码**：`IncrementalDecoder` / `decode_stream` 缓存不完整 UTF-8 字节，适配 LLM 逐 token 生成。
+- **生态导出**：无损导出 HuggingFace `tokenizer.json`（`to_hf_tokenizer` / `convert_to_hf`）、`PreTrainedTokenizerFast`（`to_transformers`）与 SentencePiece 模型（`convert_to_sentencepiece`）。
+
+### 基准、测试与文档
+- 新增基于 HuggingFace 中英维基与 GitHub Python 开源语料的一键复现脚本 `docs/run_benchmark.py`。
+- 建立 10 套正式测试套件（52 组全参数矩阵、13,000 轮模糊压测、完美采样统计分布检验、SHA256 回归锚点）及 ASan + UBSan / LSan / TSan 压测脚本。
+- 全套文档中英双语化：`README`、`guide`、`algorithm`、`implementation`、`benchmarks`、`tests/README`；接入 `cibuildwheel` 跨平台 wheel 构建与 PyPI OIDC 自动发布。

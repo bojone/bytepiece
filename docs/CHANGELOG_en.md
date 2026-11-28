@@ -1,0 +1,57 @@
+[[中文](CHANGELOG.md)|English]
+
+# Changelog
+
+This file records BytePiece releases starting from **`0.8.0`** (newest first). All future releases will be logged here; for `0.6.3` and earlier, please refer to the Git commit history.
+
+---
+
+## [0.8.1] - 2026-11-28
+
+### Fixed (Algorithm)
+- **Fixed BNLM rare-character DP dead paths when `ensure_unicode=True`**:
+  - **Issue**: Previously, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $-\infty$, degrading the rest of the line into single-byte fallback (~88.6% of documents affected on WuDao 10k at `min_count=32`).
+  - **Fix**: With `ensure_unicode=True`, **missing N-gram lookups now receive a finite penalty of `-1000.0`** (structural $-\infty$—illegal state jumps, out-of-context states at chunk starts, and the continuation-byte start ban—remain unchanged), and state 0 is allowed at chunk starts to tolerate raw `bytes` with orphan continuation bytes. DP paths never die; rare characters traverse as whole-character candidates and are pruned naturally by `min_count`, keeping 100% of multi-byte pieces valid Unicode.
+  - **Compatibility**: `ensure_unicode=False` training remains bit-for-bit identical to `0.6.3` / `0.8.0`. Tokenization inference is unchanged—loading older models yields zero encoding mismatches.
+
+### Performance & Compression
+- **Higher compression** (identical corpora & hyperparameters vs. `0.8.0` with `ensure_unicode=True`):
+  - WuDao 10k (~20 MB, target 50k, `min_count=32`): learned vocabulary grows from 14,103 to 27,404 pieces; heldout ZH compression **4.193 → 4.869 B/tok (+16.1%)**;
+  - Open 96 MB mix (50k, `min_count=16`): ZH **4.330 → 4.360**, Mixed **4.410 → 4.417 B/tok**;
+  - Open 300 MB mix (50k, `min_count=16`): ZH **4.255 → 4.285**, Mixed **4.523 → 4.532 B/tok**.
+- **Faster perfect sampling**: Algebraic simplification replaces 2 `exp` calls + 1 division per candidate edge with 1 `exp` + multiply-add, speeding up single-thread sampling by **13%–25%** (reaching **29.8 / 10.2 / 9.7 MB/s** on ZH/EN/Code, **4.4–6.0×** SP `0.2.3` full-lattice sampling).
+
+### Documentation & Examples
+- Replaced the quickstart in `README` and `docs/guide.md` / `guide_en.md` with a 4-sentence diverse mini-corpus that cleanly segments into `['今天', '天气', '不错']`; removed the misleading `* 50` duplicated-sentence example and documented why context diversity matters for BNLM.
+- Updated Chinese and English `algorithm`, `implementation`, and `benchmarks` docs with pre/post-fix and `ensure_unicode` ablation results.
+
+### Build & Release
+- Standardized `MACOSX_DEPLOYMENT_TARGET=11.0` in CI (removed hardcoded `-mmacosx-version-min=10.14` from `setup.py`, fixing `delocate-wheel` failures on macOS 15 Intel runners).
+- Focused Windows prebuilt wheels on `AMD64` (dropped experimental `win_arm64` cross-compilation that failed in `delvewheel repair`).
+- Enabled automatic PyPI publishing on `v*` tag pushes with `skip-existing: true` for safe re-runs.
+
+---
+
+## [0.8.0] - 2026-11-28
+
+### Core Engine & Dependencies
+- **Migrated to a built-in C++17 engine**, **completely removing `pyahocorasick` and `Cython`**. Runtime dependencies are only `numpy` and `tqdm`; building from source requires only a C++17 compiler (supports Python 3.8–3.14).
+- **Tokenization engine**: Replaced the Aho-Corasick automaton with an XOR-addressed **Double-Array Trie**, featuring an L1 root lookup table, a separate `fwd_score` array, main/tail split scanning, and scratch-free backtracking directly emitting token IDs. Deterministic Viterbi and perfect sampling share a compile-time template (`SplitMix64` + reservoir sampling).
+- **Training engine**: Bounded single-producer/multi-consumer thread pipeline (releasing the GIL), $1 \sim 7$-byte N-grams packed into single `uint64_t` keys in open-addressed flat hash maps, thread-local buffers flushed into 256 shards, register-level BNLM recurrence, and parallel Double-Array Trie re-tokenization pruning—fully deterministic regardless of thread count.
+
+### Performance vs. `0.6.3` (96 MB open mix, 50k vocab, 32-way parallelism)
+- **Training**: **75.38 s → 3.14–3.60 s (~20.9× faster)**; process-tree peak RSS **42.4 GB → ~890 MB (1/48)**; identical compression to `0.6.3` under identical settings (**4.410 B/tok** mixed).
+- **Tokenization**: Single-thread ZH **3.9 → 57.1–60.3 MB/s (~14.6× faster)**, **79.5 MB/s** on long ZH docs; 32-thread zero-copy NumPy API `encode_batch_flat` reaches **610–657 MB/s**.
+
+### Added Features
+- **Model storage & serialization**: Compact `.bpk` binary format (`BPC20002`) with zero-copy `mmap` loading in ~1.55 ms (50k vocab); native `pickle` support; `save_pretrained` / `from_pretrained`.
+- **Special tokens**: Orthogonal `atomic × special` flags (`AddedToken` with `lstrip`/`rstrip`), `allowed_special` / `disallowed_special` / `split_special_tokens` matching and injection defense, ID collision guards with atomic rollback, and training-time `special_tokens` ID reservation.
+- **Downstream pipelines**: `TemplateProcessor` for single/pair sequences, `FIMProcessor` (PSM/SPM), Jinja2 / Callable chat templates with native `{% generation %}` SFT assistant masks (`assistant_masks`).
+- **Structured outputs**: Char-level and byte-level offset mapping (NFC-aligned), left/right truncation and sliding-window overflow (`stride`), padding with `pad_to_multiple_of`, `attention_mask` / `token_type_ids`, NumPy / PyTorch tensors, multithreaded `encode_batch` / `tokenize_batch`, and zero-copy `encode_batch_flat`.
+- **Streaming decoding**: `IncrementalDecoder` / `decode_stream` buffering incomplete UTF-8 tails for autoregressive LLM generation.
+- **Ecosystem export**: Lossless export to HuggingFace `tokenizer.json` (`to_hf_tokenizer` / `convert_to_hf`), `PreTrainedTokenizerFast` (`to_transformers`), and SentencePiece (`convert_to_sentencepiece`).
+
+### Benchmarks, Tests & Documentation
+- Added a one-command reproducible benchmark script (`docs/run_benchmark.py`) on HuggingFace Chinese/English Wikipedia and GitHub Python.
+- Established 10 test suites (52-group parameter matrix, 13,000 fuzz iterations, perfect-sampling statistical exactness, SHA256 regression anchors) plus ASan + UBSan / LSan / TSan stress runners.
+- Bilingual Chinese & English documentation across `README`, `guide`, `algorithm`, `implementation`, `benchmarks`, and `tests/README`; `cibuildwheel` cross-platform wheel CI with PyPI OIDC publishing.

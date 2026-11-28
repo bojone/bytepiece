@@ -1,6 +1,6 @@
 """Bit-exact regression anchors guarding against unintended algorithmic drift.
-Checks an open-corpus .bpk SHA256 digest and spawn-pool pickling, and, when legacy WuDao
-fixtures are present, verifies exact v0.6.3 vocabulary and encoding parity.
+Checks an open-corpus .bpk SHA256 digest and spawn-pool pickling, and, when local WuDao
+fixtures are present, verifies v0.8.1 training digests and legacy 80k encoding parity.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -12,18 +12,20 @@ import time
 import hashlib
 import unicodedata
 import multiprocessing as mp
-from base64 import b64decode
 from pathlib import Path
 
 import bytepiece
 from bytepiece import Tokenizer, Trainer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, LEGACY_TRAIN_10K,
-                     SAMPLE_DOCS)
+from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, SAMPLE_DOCS
 
 OPEN_SHA256 = '5178e0d686984fdd248e450acb6fe28bcee24b2b5d8b8032febab002a470df7a'
 LEGACY_SHA256 = '477be14c4e1a2a3667114096750f66b4cea1ac601696ec2d8bb4c99962b8ea98'
+# WuDao 10k training anchors (order=6, max_vocab_size=50000, min_count=32):
+# eu=True reflects v0.8.1's -1000 missing-N-gram fix (no dead-path loss); eu=False is unchanged from v0.6.3.
+TRAIN_EU_TRUE_SHA256 = '92e442bdfc4a2e6cdea992136287f1d0f46a3199a5f018585e4a040e8bdc2a44'
+TRAIN_EU_FALSE_SHA256 = 'fb3708ac419c10e26532e2bc23fffd64cb54427af95a56db4a5c5dab212bb9b1'
 
 
 def worker_encode(tok, text):
@@ -37,8 +39,15 @@ def digest_docs(tok, docs):
     return h.hexdigest()
 
 
+def digest_pieces(pieces):
+    h = hashlib.sha256()
+    for p, c in sorted(pieces.items()):
+        h.update(p + b':' + str(c).encode() + b';')
+    return h.hexdigest()
+
+
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.8.0'
+    assert bytepiece.__version__ == '0.8.1'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():
@@ -59,7 +68,7 @@ if __name__ == '__main__':
     else:
         print('[skip] open anchor cache missing (run docs/run_benchmark.py to regenerate)')
 
-    if MODEL_80K.exists() and WUDAO_00000.exists() and LEGACY_TRAIN_10K.exists():
+    if MODEL_80K.exists() and WUDAO_00000.exists():
         tok = Tokenizer(str(MODEL_80K))
         with open(WUDAO_00000, encoding='utf-8') as f:
             texts = [json.loads(l)['content'] for _, l in zip(range(10000), f)]
@@ -78,12 +87,13 @@ if __name__ == '__main__':
         speed = nb / (time.perf_counter() - t0) / 1e6
         print(f'[legacy] Single-thread encode speed: {speed:.2f} MB/s')
 
-        tr = Trainer(order=6, max_vocab_size=50000, min_count=32)
-        tr.train(texts, workers=32, verbose=False)
-        orig_raw = json.loads(LEGACY_TRAIN_10K.read_text(encoding='utf-8'))
-        orig_pieces = {b64decode(k): v[-1] for k, v in orig_raw.items()}
-        assert tr.pieces[0] == orig_pieces
-        print(f'[legacy] Training 10k docs 100% identical to v0.6.3 ({len(tr.pieces[0])} pieces)!')
+        anchors = ((True, TRAIN_EU_TRUE_SHA256), (False, TRAIN_EU_FALSE_SHA256))
+        for eu, expected in anchors:
+            tr = Trainer(order=6, max_vocab_size=50000, min_count=32, ensure_unicode=eu)
+            tr.train(texts, workers=32, verbose=False)
+            digest = digest_pieces(tr.pieces[0])
+            assert digest == expected, f'training hash mismatch (eu={eu}): {digest}'
+            print(f'[legacy] Training 10k docs (eu={eu}): {len(tr.pieces[0])} pieces, SHA256 OK!')
         ran += 1
     else:
         print('[skip] legacy WuDao corpus/model not present')

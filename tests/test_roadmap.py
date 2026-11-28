@@ -1,4 +1,4 @@
-"""Integration checks for BytePiece v0.8.0 engineering and LLM pipeline capabilities.
+"""Integration checks for BytePiece v0.8.x engineering and LLM pipeline capabilities.
 Validates millisecond mmap loading, pickle, per-document HuggingFace export parity,
 pair/FIM/chat templates, NFC-aligned char/byte offsets, and split-UTF8 streaming decode.
 

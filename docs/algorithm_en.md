@@ -111,7 +111,7 @@ $$\log p(c_i \mid c_{i-k+1} \cdots c_{i-1}) = \log N(c_{i-k+1} \cdots c_i) - \lo
 
 $$\log p(c_i) = \log N(c_i) - \log N_0$$
 
-**Rare-character fallback**: When `ensure_unicode=True`, if every N-gram path covering a multi-byte character is pruned for falling below `min_count`, no valid path exists at that position and subsequent DP states become $`-\infty`$. Backtracking then naturally falls back to emitting single bytes for the remaining text.
+**Rare-character fallback (fixed in v0.8.1)**: In v0.8.0 and earlier, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $`-\infty`$, causing the rest of the line to degrade into single-byte fallback. Starting in **v0.8.1**, with `ensure_unicode=True`, **missing N-gram lookups receive a finite penalty of $`-1000`$** (structural $`-\infty`$—illegal state jumps, out-of-context states at chunk starts, and the ban on starting at continuation bytes—remain unchanged). Because crossing a missing N-gram costs far more than any single-byte token start, the DP always prefers cutting at character boundaries; inside a character, the continuation-byte ban forces the path to traverse the whole character intact. Rare characters are emitted as whole-character candidates and pruned naturally by `min_count` in the next stage, without corrupting the rest of the line. `ensure_unicode=False` behavior is unchanged.
 
 ### 3.4 Candidate Counting & Multi-Stage Pruning
 

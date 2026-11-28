@@ -33,29 +33,30 @@ pip install -U bytepiece
 from bytepiece import Trainer
 
 corpus = [
-    '今天天气不错，我们一起去公园散步。',
-    '明天天气可能会转凉，出门记得多穿一件衣服。',
-    '春天的公园百花齐放，每天早晨都有很多人去散步。',
-    '这个主意真不错，大家都觉得可行。',
-    'BytePiece 是一个基于字节的 Unigram 分词器，不需要任何预切分。',
-    'BytePiece 采用 BNLM 算法进行无监督训练，训练速度快、内存占用低。',
-    'Hello, world! BytePiece is a fast byte-level tokenizer.',
-    'The weather is nice today, so we decided to take a walk in the park.',
+    '今天天气还行',
+    '今天的天气真好！',
+    '这是一家不错的餐厅',
+    '这个主意不错，大家都觉得可行。',
 ]
 trainer = Trainer(max_vocab_size=1000, min_count=2)
 trainer.train(corpus, workers=4, verbose=False)
 
 tokenizer = trainer.to_tokenizer()
 ids = tokenizer.encode('今天天气不错')
-assert tokenizer.decode(ids) == '今天天气不错'
-print(tokenizer.tokenize('今天天气不错'))
+print(ids)
+print(tokenizer.decode(ids))
+print(tokenizer.ids_to_pieces(ids))
 ```
 
-> **注意：这里的迷你语料仅用于演示 API 调用闭环，切勿用 `* 50` 等方式重复相同句子来“凑数据”**。BytePiece 的 BNLM 算法依靠丰富的上下文统计来发现词边界；如果只是把两三句话原样重复几十遍，模型会“背下”整句长串，反而切不出通用词（例如把开头的两句话重复 50 遍时，`今天天气不错` 会退化成 **18 个单字节**）。实际训练请使用**足量、多样化的真实语料**（如几 MB 以上文本，并将 `min_count` 调至 `16~64`）。在足量语料训练的正式 80k 模型上，同一句话会被干净地切分为 **3 个词**：
->
-> ```text
-> [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']  # ['今天', '天气', '不错']
-> ```
+输出（即便只有 4 句话，也能切出 `['今天', '天气', '不错']` 三个完整的词）：
+
+```text
+[264, 265, 263]
+今天天气不错
+[b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
+```
+
+> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本，并将 `min_count` 相应调至 `16~64`）。
 
 ---
 

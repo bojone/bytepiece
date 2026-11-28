@@ -33,29 +33,30 @@ Minimal end-to-end training and tokenization:
 from bytepiece import Trainer
 
 corpus = [
-    '今天天气不错，我们一起去公园散步。',
-    '明天天气可能会转凉，出门记得多穿一件衣服。',
-    '春天的公园百花齐放，每天早晨都有很多人去散步。',
-    '这个主意真不错，大家都觉得可行。',
-    'BytePiece 是一个基于字节的 Unigram 分词器，不需要任何预切分。',
-    'BytePiece 采用 BNLM 算法进行无监督训练，训练速度快、内存占用低。',
-    'Hello, world! BytePiece is a fast byte-level tokenizer.',
-    'The weather is nice today, so we decided to take a walk in the park.',
+    '今天天气还行',
+    '今天的天气真好！',
+    '这是一家不错的餐厅',
+    '这个主意不错，大家都觉得可行。',
 ]
 trainer = Trainer(max_vocab_size=1000, min_count=2)
 trainer.train(corpus, workers=4, verbose=False)
 
 tokenizer = trainer.to_tokenizer()
 ids = tokenizer.encode('今天天气不错')
-assert tokenizer.decode(ids) == '今天天气不错'
-print(tokenizer.tokenize('今天天气不错'))
+print(ids)
+print(tokenizer.decode(ids))
+print(tokenizer.ids_to_pieces(ids))
 ```
 
-> **Note: This tiny corpus only demonstrates the API workflow—never duplicate a few sentences (e.g. `* 50`) to pad training data.** BytePiece's BNLM algorithm discovers word boundaries from diverse context statistics. Repeating the same two sentences 50 times makes the model memorize whole sentence spans instead of reusable words (`今天天气不错` degrades into **18 single-byte tokens**). For real vocabularies, train on **sufficiently large, diverse text** (several MB or more, with `min_count` around `16~64`). On the full 80k pretrained model, the same phrase is segmented cleanly into **3 words**:
->
-> ```text
-> [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']  # ['今天', '天气', '不错']
-> ```
+Output (even with just 4 sentences, it segments the phrase into 3 complete words `['今天', '天气', '不错']`):
+
+```text
+[264, 265, 263]
+今天天气不错
+[b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
+```
+
+> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more, increasing `min_count` to `16~64` accordingly).
 
 ---
 
