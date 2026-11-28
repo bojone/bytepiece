@@ -35,7 +35,7 @@ def raises(exc, fn, name):
 
 def test_module_functions(tmp):
     print('[1] Module functions')
-    assert normalize('abc\n\ndef 123') == [b'abc\n\n', b'def 123']
+    assert normalize('abc\n\ndef 123') == [b'abc\n\ndef 123']
     chunks = normalize('abc12def3', maxlen=2, isolate_digits=True)
     assert chunks == [b'ab', b'c', b'1', b'2', b'de', b'f', b'3']
     assert normalize('e\u0301') == ['é'.encode()]

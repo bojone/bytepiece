@@ -7,8 +7,10 @@ Blogs:
 """
 
 import json
+import math
 import os
 import pickle
+import random
 import sys
 import tempfile
 import unicodedata
@@ -35,12 +37,11 @@ def test_module_and_helpers():
     ok("__version__")
 
     t1 = "abc\ndef\n\n"
-    assert normalize(t1) == [b"abc\n", b"def\n\n"]
+    assert normalize(t1) == [b"abc\ndef\n\n"]
     assert normalize("e\u0301") == ["é".encode()]
-    long_text = "a" * 25 + "\n\nb"
-    assert normalize(long_text, maxlen=10) == [b"a" * 10, b"a" * 10, b"a" * 5 + b"\n\n", b"b"]
+    assert normalize("ab\ncd\nef", maxlen=4) == [b"ab\nc", b"d\nef"]
     digits = normalize("a1２3\nb", isolate_digits=True)
-    assert digits == [b"a", b"1", "２".encode(), b"3", b"\n", b"b"]
+    assert digits == [b"a", b"1", "２".encode(), b"3", b"\nb"]
     assert normalize("x9y", maxlen=5, isolate_digits=True) == [b"x", b"9", b"y"]
     ok("normalize (NFC / maxlen / isolate_digits)")
 
@@ -380,10 +381,79 @@ def test_special_templates_and_export(tok, tmp):
     ok("convert_to_sentencepiece (with added special tokens)")
 
 
+def test_cross_line_chunks():
+    vocab = {
+        b'\n    ': 1000,
+        b'x': 100,
+        b'y': 100,
+        b'xx': 90,
+        b'xxx': 80,
+        b'xy': 70,
+        b'\n\n': 500,
+        '今天'.encode(): 300,
+        '今天天'.encode(): 200,
+        '天天'.encode(): 250,
+        **{
+            bytes([i]): 1
+            for i in range(256)
+        }
+    }
+    tok = Tokenizer(vocab)
+    assert b'\n    ' in tok.ids_to_pieces(tok.encode('x\n    y'))
+
+    logp = {
+        p: tok.piece_score(p)
+        for i in range(3, tok.vocab_size)
+        if not tok.is_special_token_id(i) and (p := tok.id_to_piece(i))
+    }
+    maxlen = max(map(len, logp))
+
+    def unbounded_viterbi(data):
+        dp = [-math.inf] * (len(data) + 1)
+        best = [b''] * (len(data) + 1)
+        dp[0] = 0.0
+        for s in range(len(data)):
+            for e in range(s + 1, min(len(data), s + maxlen) + 1):
+                sc = logp.get(data[s:e])
+                if sc is not None and dp[s] + sc > dp[e]:
+                    dp[e] = dp[s] + sc
+                    best[e] = data[s:e]
+        out, e = [], len(data)
+        while e > 0:
+            out.append(best[e])
+            e -= len(best[e])
+        return out[::-1]
+
+    rng = random.Random(42)
+    texts = [
+        'x' * 8190 + '\n    ' + 'y' * 5000,
+        '今天' * 6000,
+        '\n' * 10000,
+        ''.join(rng.choice(['x', 'y', 'xx', '\n    ', '今天', '天天']) for _ in range(6000)),
+    ]
+    for text in texts:
+        data = text.encode()
+        pieces = tok.ids_to_pieces(tok.encode(text))
+        assert pieces == unbounded_viterbi(data)
+        offsets = tok.encode(text, return_offsets=True, offset_type='byte',
+                             return_dict=True)['offset_mapping']
+        assert b''.join(data[s:e] for s, e in offsets) == data
+
+    long_docs = [texts[0], texts[3]]
+    tok.set_seed(7)
+    s1 = tok.encode_batch(long_docs, alpha=0.2, num_threads=1)
+    tok.set_seed(7)
+    s4 = tok.encode_batch(long_docs, alpha=0.2, num_threads=4)
+    assert s1 == s4
+    assert all(tok.decode(ids) == doc for ids, doc in zip(s1, long_docs))
+    ok('cross-line tokens & exact sliding-window Viterbi (>8KB vs unbounded DP)')
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         print("[Group 1] Module & helpers")
         test_module_and_helpers()
+        test_cross_line_chunks()
         print("[Group 2] Trainer & save")
         test_trainer_and_save(tmp)
         print("[Group 3] Tokenizer loading & lookup")

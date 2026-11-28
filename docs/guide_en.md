@@ -440,7 +440,7 @@ with tempfile.TemporaryDirectory() as d:
 ```
 
 Semantic mapping on export:
-- **HuggingFace**: `special=True` becomes `HFAddedToken(special=True)`; `special=False` becomes a regular added token. The main vocabulary maps losslessly via GPT-2 byte-to-Unicode mapping combined with `\n+` pre-tokenization.
+- **HuggingFace**: `special=True` becomes `HFAddedToken(special=True)`; `special=False` becomes a regular added token. The main vocabulary maps losslessly via GPT-2 byte-to-Unicode mapping with regex-free `ByteLevel` (since v0.8.2, newlines are ordinary bytes and no `\n+` pre-tokenization is needed).
 - **SentencePiece**: `atomic=True` maps to `USER_DEFINED`; `atomic=False` maps to `CONTROL`. Exported models enable `byte_fallback` and `split_by_whitespace=False`, so pieces spanning spaces still match atomically (spaces appear as `▁` in the SP vocabulary). Export automatically fills in any missing `<0xXX>` byte pieces up to all 256; non-UTF-8 pieces or pieces whose names collide with `▁` / `<0xXX>` are written as `<unused_i>` placeholders to preserve ID alignment (valid UTF-8 text still round-trips losslessly; note that SP's own engine replaces invalid UTF-8 input bytes with ``). Added tokens colliding with reserved names (`<unk>`, `<s>`, `</s>`, `<0xXX>`) raise `ValueError`.
 
 ---
@@ -451,7 +451,7 @@ Semantic mapping on export:
 | :--- | :--- |
 | `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | Train vocabularies, reserve special tokens, save models, or build a tokenizer directly |
 | `convert_to_bytepiece(pieces, path)` | Convert an external `{word: count}` dict into a BytePiece model |
-| `normalize(text, maxlen=0, isolate_digits=False)` | NFC-normalize and split by newline/length into `list[bytes]` |
+| `normalize(text, maxlen=0, isolate_digits=False)` | NFC-normalize and split by optional length/digits into `list[bytes]` (no newline splitting) |
 | `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load a tokenizer from a dict, JSON, binary buffer, or directory |
 | `save_binary()` / `to_bytes()` / `save_pretrained()` | Save compact binary models or full config directories |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |

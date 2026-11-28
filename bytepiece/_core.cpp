@@ -354,10 +354,10 @@ struct Segmentation {
 };
 
 template <bool Sample, bool Reverse = true, bool Checked = true, bool WithOffsets = false>
-static bool unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n,
-                           Segmentation& seg, Ids& out, Offsets* offsets = nullptr, int64_t base = 0,
-                           double alpha = -1.0, SplitMix64* rng = nullptr) {
-    if (!seg.prepare(n)) return true;
+static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n, bool last,
+                              Segmentation& seg, Ids& out, Offsets* offsets = nullptr, int64_t base = 0,
+                              double alpha = -1.0, SplitMix64* rng = nullptr) {
+    if (!seg.prepare(n)) return 0;
     if constexpr (Sample) {
         if (trie.min_score < 0.0) alpha = std::min(alpha, 1e300 / -trie.min_score);
     }
@@ -406,9 +406,13 @@ static bool unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int
     const int32_t safe_end = std::max(0, n - max_len + 1);
     scan(0, safe_end, [&](int32_t s) { return text + s + max_len; });
     scan(safe_end, n, [&](int32_t) { return text + n; });
-    if (scores[n] == NEG_INF) return false;
-    seg.backtrack<Reverse, WithOffsets>(trie, n, out, offsets, base);
-    return true;
+    if (scores[n] == NEG_INF) return -1;
+    int32_t e = n;
+    if (!last) {
+        while (e > n - max_len) e -= trie.val[best_node[e]].len;
+    }
+    seg.backtrack<Reverse, WithOffsets>(trie, e, out, offsets, base);
+    return e;
 }
 
 static PyObject* g_nfc_func = nullptr;
@@ -532,6 +536,10 @@ struct BinReader {
 static inline bool is_space_byte(uint8_t c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
+
+static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; }
+
+constexpr size_t kChunkBytes = 8192;
 
 struct TokenizerCore {
     DoubleArrayTrie trie, special_trie;
@@ -764,35 +772,32 @@ struct TokenizerCore {
     }
 
     template <bool WithOffsets>
-    bool decode_chunk(const uint8_t* bytes, int32_t n, int64_t base, const EncodeParams& params,
-                      SplitMix64& rng, Segmentation& seg, Ids& out, Offsets* offs) const {
+    int32_t decode_chunk(const uint8_t* bytes, int32_t n, bool last, int64_t base, const EncodeParams& params,
+                         SplitMix64& rng, Segmentation& seg, Ids& out, Offsets* offs) const {
         if (trie.xor_padded) {
             return params.alpha < 0
-                ? unigram_decode<false, true, false, WithOffsets>(trie, bytes, n, seg, out, offs, base)
-                : unigram_decode<true, true, false, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng);
+                ? unigram_decode<false, true, false, WithOffsets>(trie, bytes, n, last, seg, out, offs, base)
+                : unigram_decode<true, true, false, WithOffsets>(trie, bytes, n, last, seg, out, offs, base, params.alpha, &rng);
         }
         return params.alpha < 0
-            ? unigram_decode<false, true, true, WithOffsets>(trie, bytes, n, seg, out, offs, base)
-            : unigram_decode<true, true, true, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng);
+            ? unigram_decode<false, true, true, WithOffsets>(trie, bytes, n, last, seg, out, offs, base)
+            : unigram_decode<true, true, true, WithOffsets>(trie, bytes, n, last, seg, out, offs, base, params.alpha, &rng);
     }
 
     int segment_range(const char* text, size_t n, size_t byte_base, const EncodeParams& params,
                       SplitMix64& rng, Ids& out, Offsets& offsets) const {
         thread_local Segmentation seg;
-        const char *cur = text, *end_all = text + n;
-        while (cur < end_all) {
-            const char* nl = static_cast<const char*>(std::memchr(cur, '\n', end_all - cur));
-            const char* chunk_end = nl ? nl + 1 : end_all;
-            while (chunk_end < end_all && *chunk_end == '\n') ++chunk_end;
-
-            const auto* bytes = reinterpret_cast<const uint8_t*>(cur);
-            const int32_t chunk_len = int32_t(chunk_end - cur);
-            const int64_t base = int64_t(byte_base + (cur - text));
-            bool ok = params.want_offsets
-                ? decode_chunk<true>(bytes, chunk_len, base, params, rng, seg, out, &offsets)
-                : decode_chunk<false>(bytes, chunk_len, base, params, rng, seg, out, nullptr);
-            if (!ok) return kUnsegmentable;
-            cur = chunk_end;
+        const size_t window = std::max(kChunkBytes, 2 * size_t(trie.max_len) + 1);
+        for (size_t pos = 0; pos < n;) {
+            const int32_t chunk_len = int32_t(std::min(window, n - pos));
+            const bool last = pos + size_t(chunk_len) == n;
+            const auto* bytes = reinterpret_cast<const uint8_t*>(text + pos);
+            const int64_t base = int64_t(byte_base + pos);
+            int32_t used = params.want_offsets
+                ? decode_chunk<true>(bytes, chunk_len, last, base, params, rng, seg, out, &offsets)
+                : decode_chunk<false>(bytes, chunk_len, last, base, params, rng, seg, out, nullptr);
+            if (used < 0) return kUnsegmentable;
+            pos += size_t(used);
         }
         return kOk;
     }
@@ -1727,8 +1732,6 @@ struct FlatStrMap : FlatMap<StrEntry> {
 
 using ShardedPieceCounter = ShardedTable<FlatStrMap>;
 
-static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; }
-
 static uint8_t argmax_state(const double* prev, int ord) {
     uint8_t best = 0;
     for (int j = 1; j < ord; ++j) {
@@ -1740,55 +1743,85 @@ static uint8_t argmax_state(const double* prev, int ord) {
 static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode,
                              const uint8_t* text, size_t n, FlatStrMap& local,
                              ShardedPieceCounter& counter, std::vector<uint8_t>& routes) {
-    if (n == 0) return;
     const int ord = model.order;
-    double prev[8], curr[8], nodes[8];
-    routes.resize((n - 1) * ord);
-
-    uint64_t w = text[0];
-    prev[0] = model.lookup(pack_ngram(w, 1));
-    for (int j = 1; j < ord; ++j) prev[j] = NEG_INF;
-
-    for (size_t i = 1; i < n; ++i) {
-        uint8_t b = text[i];
-        w = (w << 8) | b;
-        bool bad_start = ensure_unicode && is_utf8_continuation(b);
-        nodes[0] = bad_start ? NEG_INF : model.lookup(pack_ngram(w, 1));
-        int max_j = std::min<int>(ord - 1, static_cast<int>(i));
-        for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
-        for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;
-
-        uint8_t* r = routes.data() + (i - 1) * ord;
-        uint8_t best = argmax_state(prev, ord);
-        for (int j = 0; j < ord; ++j) {
-            uint8_t from = (j == 0) ? best : static_cast<uint8_t>(j - 1);
-            if (j > 0 && j == ord - 1 && prev[j] > prev[j - 1]) from = static_cast<uint8_t>(j);
-            curr[j] = prev[from] + nodes[j];
-            r[j] = (curr[j] == NEG_INF) ? 0 : from;
-        }
-        std::copy_n(curr, ord, prev);
-    }
-
     size_t emitted = 0;
-    auto emit = [&](size_t s, size_t e) {
+    auto emit = [&](const uint8_t* s, size_t len) {
         if ((emitted++ & 63) == 0 && local.count + 64 > local.grow_limit) counter.flush_local(local);
-        local.add_fast(reinterpret_cast<const char*>(text + s), uint32_t(e - s));
+        local.add_fast(reinterpret_cast<const char*>(s), uint32_t(len));
     };
-    uint8_t state = argmax_state(prev, ord);
-    size_t end = n;
-    for (size_t i = n - 1; i > 0; --i) {
-        if (state == 0) {
-            emit(i, end);
-            end = i;
-        }
-        state = routes[(i - 1) * ord + state];
-    }
-    emit(0, end);
-}
 
-static inline size_t utf8_next(const char* p, size_t len, size_t i) {
-    while (++i < len && is_utf8_continuation(static_cast<uint8_t>(p[i]))) {}
-    return i;
+    for (size_t pos = 0; pos < n;) {
+        size_t m = std::min(n - pos, kChunkBytes), used = 0;
+        uint8_t state = 0;
+        while (true) {
+            const uint8_t* p = text + pos;
+            double prev[8], curr[8], nodes[8];
+            routes.resize((m - 1) * ord);
+            uint64_t w = p[0];
+            prev[0] = model.lookup(pack_ngram(w, 1));
+            for (int j = 1; j < ord; ++j) prev[j] = NEG_INF;
+            for (size_t i = 1; i < m; ++i) {
+                uint8_t b = p[i];
+                w = (w << 8) | b;
+                bool bad_start = ensure_unicode && is_utf8_continuation(b);
+                nodes[0] = bad_start ? NEG_INF : model.lookup(pack_ngram(w, 1));
+                int max_j = std::min<int>(ord - 1, static_cast<int>(i));
+                for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
+                for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;
+                uint8_t* r = routes.data() + (i - 1) * ord;
+                uint8_t best = argmax_state(prev, ord);
+                for (int j = 0; j < ord; ++j) {
+                    uint8_t from = (j == 0) ? best : static_cast<uint8_t>(j - 1);
+                    if (j > 0 && j == ord - 1 && prev[j] > prev[j - 1]) from = static_cast<uint8_t>(j);
+                    curr[j] = prev[from] + nodes[j];
+                    r[j] = (curr[j] == NEG_INF) ? 0 : from;
+                }
+                std::copy_n(curr, ord, prev);
+            }
+
+            if (pos + m == n) {
+                used = m;
+                state = argmax_state(prev, ord);
+                break;
+            }
+            uint8_t st[8];
+            for (int j = 0; j < ord; ++j) st[j] = static_cast<uint8_t>(j);
+            bool merged = false;
+            size_t k = m - 1;
+            while (k >= 2) {
+                merged = true;
+                for (int j = 1; j < ord; ++j) merged &= (st[j] == st[0]);
+                if (merged) break;
+                for (int j = 0; j < ord; ++j) st[j] = routes[(k - 1) * ord + st[j]];
+                --k;
+            }
+            if (merged) {
+                state = st[0];
+                while (state != 0) {
+                    state = routes[(k - 1) * ord + state];
+                    --k;
+                }
+                if (k > 0) {
+                    used = k;
+                    state = routes[(k - 1) * ord];
+                    break;
+                }
+            }
+            m = std::min(n - pos, m * 2);
+        }
+
+        const uint8_t* p = text + pos;
+        size_t end = used;
+        for (size_t i = used - 1; i > 0; --i) {
+            if (state == 0) {
+                emit(p + i, end - i);
+                end = i;
+            }
+            state = routes[(i - 1) * ord + state];
+        }
+        emit(p, end);
+        pos += used;
+    }
 }
 
 static inline bool utf8_is_decimal(const char* p, size_t len, size_t i) {
@@ -1805,28 +1838,26 @@ static inline bool utf8_is_decimal(const char* p, size_t len, size_t i) {
     return Py_UNICODE_ISDECIMAL(cp) != 0;
 }
 
-static void split_training_chunks(const char* text, size_t len, int maxlen, bool isolate_digits,
+static void split_training_chunks(const char* text, size_t len, bool isolate_digits,
                                   std::vector<std::string>& out) {
-    if (maxlen <= 0) maxlen = 10000;
-    auto emit = [&](size_t s, size_t e) { out.emplace_back(text + s, e - s); };
-    size_t pos = 0;
-    while (pos < len) {
-        size_t end = utf8_next(text, len, pos);
-        if (!(isolate_digits && utf8_is_decimal(text, len, pos))) {
-            size_t cur = pos;
-            int count = 0;
-            while (cur < len && count < maxlen && text[cur] != '\n' &&
-                   !(isolate_digits && utf8_is_decimal(text, len, cur))) {
-                cur = utf8_next(text, len, cur);
-                ++count;
+    if (!isolate_digits) {
+        if (len) out.emplace_back(text, len);
+        return;
+    }
+    for (size_t pos = 0; pos < len;) {
+        size_t end = len;
+        for (size_t cur = pos; cur < len;) {
+            size_t next = cur + 1;
+            while (next < len && is_utf8_continuation(static_cast<uint8_t>(text[next]))) ++next;
+            if (utf8_is_decimal(text, next, cur)) {
+                if (cur > pos) out.emplace_back(text + pos, cur - pos);
+                pos = cur;
+                end = next;
+                break;
             }
-            end = cur;
-            if (cur < len && text[cur] == '\n') {
-                int nlc = 0;
-                while (end < len && text[end] == '\n' && nlc++ < 100) ++end;
-            }
+            cur = next;
         }
-        emit(pos, end);
+        out.emplace_back(text + pos, end - pos);
         pos = end;
     }
 }
@@ -1864,8 +1895,10 @@ struct BatchQueue {
     }
 };
 
+constexpr size_t kBatchBytes = 4 << 20;
+
 template <typename WorkerFn>
-static int feed_texts_pipeline(PyObject* texts, int maxlen, bool isolate_digits, int workers,
+static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers,
                                size_t batch_size, WorkerFn&& worker_fn) {
     PyRef it(PyObject_GetIter(texts));
     if (!it) return -1;
@@ -1881,11 +1914,13 @@ static int feed_texts_pipeline(PyObject* texts, int maxlen, bool isolate_digits,
 
     std::vector<std::string> batch;
     batch.reserve(batch_size);
+    size_t batch_bytes = 0;
     auto flush = [&]() {
         AllowThreads gil;
         queue.push(std::move(batch));
         batch.clear();
         batch.reserve(batch_size);
+        batch_bytes = 0;
     };
     int rc = 0;
     while (true) {
@@ -1899,8 +1934,9 @@ static int feed_texts_pipeline(PyObject* texts, int maxlen, bool isolate_digits,
             rc = -1;
             break;
         }
-        split_training_chunks(text.data, text.len, maxlen, isolate_digits, batch);
-        if (batch.size() >= batch_size) flush();
+        split_training_chunks(text.data, text.len, isolate_digits, batch);
+        batch_bytes += text.len;
+        if (batch.size() >= batch_size || batch_bytes >= kBatchBytes) flush();
     }
     if (!batch.empty() && rc == 0) flush();
     if (rc != 0) failed.store(true);
@@ -1952,7 +1988,7 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
             thread_local Ids ids;
             ids.clear();
             const std::string& s = items[i].first;
-            unigram_decode<false, false>(trie, reinterpret_cast<const uint8_t*>(s.data()), int32_t(s.size()), seg, ids);
+            unigram_decode<false, false>(trie, reinterpret_cast<const uint8_t*>(s.data()), int32_t(s.size()), true, seg, ids);
             for (int32_t id : ids) partial[tid][id] += items[i].second;
         });
         std::vector<uint64_t> counts(vocab.size(), 0);
@@ -2010,11 +2046,10 @@ struct TrainerCore {
     template <typename F>
     bool run_pipeline(const Call& c, int& n_workers, F&& fn) {
         if (!need_args(c.nargs, "missing required argument 'texts'")) return false;
-        long workers = 1, batch_size = 1000, maxlen = 10000;
-        if (!parse_args(c, {{"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'},
-                            {"maxlen", &maxlen, 'i', true}})) return false;
+        long workers = 1, batch_size = 1000;
+        if (!parse_args(c, {{"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}})) return false;
         n_workers = static_cast<int>(std::max(1L, workers));
-        return feed_texts_pipeline(c.args[0], static_cast<int>(maxlen), isolate_digits, n_workers,
+        return feed_texts_pipeline(c.args[0], isolate_digits, n_workers,
                                    size_t(std::max(1L, batch_size)), fn) == 0;
     }
 };

@@ -42,7 +42,7 @@ export LD_PRELOAD="$(g++ -print-file-name=libasan.so)"
 export PYTHONMALLOC=malloc ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
 (
     cd "$BUILD"
-    for suite in stress_fuzz.py test_audit_round2.py test_all_params.py test_sampling.py; do
+    for suite in stress_fuzz.py test_audit_round2.py test_all_params.py test_full_api.py test_sampling.py; do
         PYTHONPATH="$BUILD/asan${ABS_PYTHONPATH:+:$ABS_PYTHONPATH}" \
             $PY "$REPO/tests/$suite" > "$BUILD/asan_$suite.log" 2>&1 || {
                 cat "$BUILD/asan_$suite.log"

@@ -76,7 +76,7 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 ### 3. Text Preprocessing & Special Tokens (`TokenizerCore::encode_text`, `_core.cpp`)
 
 - **NFC fast path (RAII `Utf8Text`)**: Pure-ASCII inputs bypass NFC and read CPython's internal buffer directly. Non-ASCII inputs call a cached `unicodedata.normalize` C function and reuse `PyUnicode`'s cached UTF-8 representation, releasing references automatically on destruction.
-- **Newline chunking (`segment_range`)**: Uses `memchr` to locate `\n` and absorb consecutive newlines, strictly equivalent to the regex `.*\n+|.+`.
+- **Hard-cut-free backtracking windows (`segment_range`)**: Newlines are treated as ordinary bytes; text is processed in 8 KB windows (`kChunkBytes`, at least `2 * max_len + 1`). For non-final windows, `decode_chunk` traces `best_node` back to `e <= n - max_len`, commits only `[0, e)`, and advances `pos += e`—strictly bounding per-thread memory without ever splitting a boundary word.
 - **Orthogonal two-flag added tokens (`set_added_tokens` / `find_special`)**: Unlike SentencePiece's single enum or HuggingFace's dual APIs, BytePiece decomposes added tokens into two orthogonal switches—`atomic` (match atomically in raw text) and `special` (skip during decoding):
   - `atomic=True, special=True`: Chat/FIM control tokens (matched atomically, skipped on decode);
   - `atomic=True, special=False`: Domain atomic words (matched atomically, kept on decode);
@@ -106,7 +106,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # Stage 3: Multi-stage candidate 
 
 The legacy trainer used multiple processes and pickled giant Python dicts through Queues, causing memory to grow linearly with worker count. The new trainer uses a **single-producer, multi-consumer thread model**:
 
-- **Main thread (holds the GIL)**: Reads texts from the Python iterator, normalizes to NFC, and chunks the UTF-8 byte stream via `split_training_chunks` by counting non-continuation bytes (supporting `isolate_digits` via `Py_UNICODE_ISDECIMAL`). Once `batch_size` chunks accumulate, the batch is pushed into a bounded blocking queue `BatchQueue`.
+- **Main thread (holds the GIL)**: Reads texts from the Python iterator and normalizes to NFC. With `isolate_digits=False`, whole documents enter the batch directly; with `True`, `split_training_chunks` isolates Unicode decimal digits (`Py_UNICODE_ISDECIMAL`) on the UTF-8 byte stream. Batches are pushed into the bounded blocking queue `BatchQueue` once they reach `batch_size` items or 4 MB (`kBatchBytes`), preventing queue bloat on large-document corpora.
 - **Worker threads (GIL released)**: Pop batches and compute in parallel. The main thread releases the GIL while waiting on the queue, fully overlapping Python I/O / JSON parsing with C++ computation, while the bounded queue keeps the entire corpus from accumulating in memory.
 
 ### 2. Compact N-gram Hash Tables (`FlatU64Map` & `ShardedNGramModel`, `_core.cpp`)
@@ -124,11 +124,11 @@ Each row of the mathematical $`n \times n`$ transition matrix has only two non-$
 - Continuation states: `curr[j] = prev[j-1] + nodes[j]` ($`1 \le j < n-1`$);
 - Saturating state: `curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`.
 
-Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. Introduced in v0.8.1 and unified in v0.8.2, `model.lookup` returns a finite `-1000.0` penalty for pruned N-grams, working with `ensure_unicode`'s continuation-byte start ban so rare characters never kill the DP path or split mid-character (with `ensure_unicode=False`, results are equivalent to $-\infty$). Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`.
+Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. Introduced in v0.8.1 and unified in v0.8.2 via `MISSING_NGRAM_PENALTY`, `model.lookup` returns a finite `-1000.0` penalty for pruned N-grams, working with `ensure_unicode`'s continuation-byte start ban so rare characters never kill the DP path or split mid-character (with `ensure_unicode=False`, results are equivalent to $`-\infty`$). Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`. Since v0.8.2, BNLM uses **8 KB survivor-coalescing windows** (capping `routes` at ~48 KB per thread): for non-final windows, all `ord` states are traced back along `routes` until they coalesce at a single `(k, state)` and reach a token start (`state == 0`), committing only that finalized prefix; if they fail to coalesce or reach `k == 0` (an ultra-long token spanning the window), the window doubles and recomputes. Dead-state (`NEG_INF`) sentinel backpointers only make coalescence more conservative, never premature.
 
 ### 4. Parallel Candidate Pruning (`cpp_prune_pieces`, `_core.cpp`)
 
-Each pruning round only needs deterministic Viterbi over "short pieces already in the vocabulary" (no `\n` splitting, matching the legacy `split_pieces`): `retokenize_counts` builds one read-only Double-Array Trie (scored by `log(count) - log(sum)`), reuses `unigram_decode<false, false>` (order-independent counting skips the final reverse), and distributes re-tokenization and count accumulation across threads with `parallel_for`. `compact` handles count redistribution and iterates wasted-piece elimination until convergence. The entire process is strictly deterministic regardless of thread count.
+Each pruning round only needs deterministic Viterbi over "short pieces already in the vocabulary" (decoding each piece whole, naturally matching cross-line inference): `retokenize_counts` builds one read-only Double-Array Trie (scored by `log(count) - log(sum)`), reuses `unigram_decode<false, false>` (order-independent counting skips the final reverse), and distributes re-tokenization and count accumulation across threads with `parallel_for`. `compact` handles count redistribution and iterates wasted-piece elimination until convergence. The entire process is strictly deterministic regardless of thread count.
 
 ---
 
@@ -145,4 +145,4 @@ Each pruning round only needs deterministic Viterbi over "short pieces already i
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | PSM/SPM code infilling; streaming decode calls C++ `utf8_valid_prefix_len` (checking at most the last 3 bytes) to buffer incomplete UTF-8 tails |
 | `apply_chat_template` | `tokenizer.py` | Jinja2 sandbox or Python callable rendering; native AST extension `GenerationExtension` parses `{% generation %}` without regex rewriting or sentinel strings, producing `assistant_masks` in one pass from streamed char spans and `_Encoded.offsets` |
 | `Trainer` reserved special tokens | `trainer.py` | `special_tokens` occupy fixed slots `3..3+K-1`, deducting `K` from the pruning budget so final vocab size equals `max_vocab_size` exactly and IDs stay stable across sizes; `to_tokenizer()` builds a ready-to-use tokenizer |
-| Ecosystem export | `converters.py` | `convert_to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + `\n+` pre-tokenization; `to_transformers` wraps `PreTrainedTokenizerFast` |
+| Ecosystem export | `converters.py` | `convert_to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical within 8 KB windows); `to_transformers` wraps `PreTrainedTokenizerFast` |

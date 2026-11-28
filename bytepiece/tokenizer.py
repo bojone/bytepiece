@@ -38,8 +38,8 @@ _DICT_KEYS = frozenset(('padding', 'truncation', 'return_tensors', 'return_dict'
 
 def normalize(text: str, maxlen: int = 0, isolate_digits: bool = False) -> list[bytes]:
     text = unicodedata.normalize('NFC', text)
-    ch = r'[^\n\d]' if isolate_digits else '.'
-    pattern = f'{ch}{{,{maxlen}}}\n{{1,100}}|{ch}{{1,{maxlen}}}' if maxlen > 0 else f'{ch}*\n+|{ch}+'
+    ch = r'[^\d]' if isolate_digits else r'[\s\S]'
+    pattern = f'{ch}{{1,{maxlen}}}' if maxlen > 0 else f'{ch}+'
     return [t.encode() for t in re.findall((r'\d|' if isolate_digits else '') + pattern, text)]
 
 

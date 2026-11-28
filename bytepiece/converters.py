@@ -94,7 +94,7 @@ def to_sentencepiece(tok, path):
 
 def to_hf_tokenizer(tok):
     from tokenizers import (Tokenizer as HFTokenizer, AddedToken as HFAddedToken, models,
-                            pre_tokenizers, normalizers, decoders, Regex)
+                            pre_tokenizers, normalizers, decoders)
     b2u = gpt2_bytes_to_unicode()
     vocab = []
     for i, p, score, atomic in _iter_pieces(tok):
@@ -111,10 +111,7 @@ def to_hf_tokenizer(tok):
         (specials if sp else words).append(item)
     hf = HFTokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=False))
     hf.normalizer = normalizers.NFC()
-    hf.pre_tokenizer = pre_tokenizers.Sequence([
-        pre_tokenizers.Split(Regex(r'\n+'), behavior='merged_with_previous'),
-        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
-    ])
+    hf.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
     hf.decoder = decoders.ByteLevel()
     hf.add_tokens(words)
     hf.add_special_tokens(specials)

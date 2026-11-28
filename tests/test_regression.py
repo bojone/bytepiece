@@ -20,12 +20,11 @@ from bytepiece import Tokenizer, Trainer
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, SAMPLE_DOCS
 
-OPEN_SHA256 = '5178e0d686984fdd248e450acb6fe28bcee24b2b5d8b8032febab002a470df7a'
-LEGACY_SHA256 = '477be14c4e1a2a3667114096750f66b4cea1ac601696ec2d8bb4c99962b8ea98'
-# WuDao 10k training anchors (order=6, max_vocab_size=50000, min_count=32):
-# eu=True reflects v0.8.1's -1000 missing-N-gram fix (no dead-path loss); eu=False is unchanged from v0.6.3.
-TRAIN_EU_TRUE_SHA256 = '92e442bdfc4a2e6cdea992136287f1d0f46a3199a5f018585e4a040e8bdc2a44'
-TRAIN_EU_FALSE_SHA256 = 'fb3708ac419c10e26532e2bc23fffd64cb54427af95a56db4a5c5dab212bb9b1'
+OPEN_SHA256 = '91ac43fe2bbd8818f3d6ad2f871bbdbb4bd85b108ceb8758281d6b827e562af2'
+LEGACY_SHA256 = 'aaa81d89663fba11589aa7e716924ee8359013cb90ad7dc543d35b3f0d1b77de'
+# WuDao 10k training anchors (order=6, max_vocab_size=50000, min_count=32) under survivor-coalescing BNLM windows.
+TRAIN_EU_TRUE_SHA256 = '4758a9d1104d7c5b82b2771e0d7e78b9565073435784ec144994a0d413d27617'
+TRAIN_EU_FALSE_SHA256 = 'f8eba96c78e1e59908f967560fdbffd81aca4f79bc38897489e66bf86c03d225'
 
 
 def worker_encode(tok, text):

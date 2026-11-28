@@ -76,7 +76,7 @@ std::reverse(out.begin() + old_size, out.end());
 ### 3. 文本预处理与特殊 Token（`TokenizerCore::encode_text`，`_core.cpp`）
 
 - **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示，析构时自动释放引用。
-- **换行分块（`segment_range`）**：用 `memchr` 查找 `\n` 并吞并连续换行符，与正则 `.*\n+|.+` 严格等价。
+- **无硬切回溯滑窗（`segment_range`）**：换行符视为普通字节，按 8 KB 窗口（`kChunkBytes`，且不小于 `2 * max_len + 1`）调用 `decode_chunk`；非末窗从末尾沿 `best_node` 回退至 `e <= n - max_len`，仅提交 `[0, e)` 的 token 与偏移并令 `pos += e`，单线程内存严格有界且绝不切碎边界词。
 - **正交双属性 Added Token（`set_added_tokens` / `find_special`）**：不同于 SentencePiece 的单一枚举或 HF 的双 API，BytePiece 将额外符号解构为两个正交开关——`atomic`（是否在原文中原子匹配）与 `special`（解码时是否跳过）：
   - `atomic=True, special=True`：Chat/FIM 控制符（原子匹配，解码跳过）；
   - `atomic=True, special=False`：领域原子词（原子匹配，解码保留）；
@@ -106,7 +106,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 
 旧版采用多进程 + Queue 序列化巨大 Python dict，内存随进程数成倍膨胀。新版采用**单生产者-多消费者线程模型**：
 
-- **主线程（持有 GIL）**：从 Python 迭代器读取文本，执行 NFC，并用 `split_training_chunks` 直接在 UTF-8 字节流上按“非后续字节”统计字符数完成分块（支持 `isolate_digits`，通过 `Py_UNICODE_ISDECIMAL` 识别 Unicode 数字）。攒够 `batch_size` 个块后推入有界阻塞队列 `BatchQueue`。
+- **主线程（持有 GIL）**：从 Python 迭代器读取文本并执行 NFC；`isolate_digits=False` 时整篇直接入批，`True` 时由 `split_training_chunks` 按 Unicode 十进制数字（`Py_UNICODE_ISDECIMAL`）在 UTF-8 字节流上切出独立数字块。批次满 `batch_size` 条或累计满 4 MB（`kBatchBytes`）即推入有界阻塞队列 `BatchQueue`，防止大文档语料导致队列内存膨胀。
 - **工作线程（无 GIL）**：从队列取出批次并行计算。主线程在队列等待时释放 GIL，实现 Python IO/JSON 解析与 C++ 计算的完全重叠，同时有界队列保证语料不会全部堆入内存。
 
 ### 2. 紧凑 N-gram 哈希表（`FlatU64Map` 与 `ShardedNGramModel`，`_core.cpp`）
@@ -124,11 +124,11 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 - 延续状态：`curr[j] = prev[j-1] + nodes[j]`（$`1 \le j < n-1`$）；
 - 截断状态：`curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`。
 
-上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $-\infty$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。
+上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回 `MISSING_NGRAM_PENALTY`），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $`-\infty`$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。自 v0.8.2 起采用 **8 KB 状态汇聚滑窗**（将 `routes` 回溯表锁死在约 48 KB/线程）：非末窗将 `ord` 个状态沿 `routes` 同步回推，直至全部汇聚到同一 `(k, state)` 再退回词首（`state == 0`），仅提交已定型前缀；若未汇聚或回退至窗口起点仍未完成一个词（`k == 0`），则将窗口翻倍重算。死状态（`NEG_INF`）的哨兵指针只会使汇聚更保守，不会造成假汇聚。
 
 ### 4. 并行候选词剪枝（`cpp_prune_pieces`，`_core.cpp`）
 
-每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（不对 `\n` 切分，与旧版 `split_pieces` 一致）：由 `retokenize_counts` 构建一次只读双数组 Trie（分值为 `log(count) - log(sum)`），复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊重切分与频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。整个过程与线程数无关，结果严格确定。
+每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）：由 `retokenize_counts` 构建一次只读双数组 Trie（分值为 `log(count) - log(sum)`），复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊重切分与频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。整个过程与线程数无关，结果严格确定。
 
 ---
 
@@ -145,4 +145,4 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |
 | `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
 | `Trainer` 预留特殊符号 | `trainer.py` | `special_tokens` 固定占用 `3..3+K-1` 槽位，剪枝预算自动扣除 `K`，保证总词表精确等于 `max_vocab_size` 且跨尺寸 ID 稳定；`to_tokenizer()` 一键构建完整分词器 |
-| 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + `\n+` 预切分实现无损 HF Unigram 导出；`to_transformers` 包装为 `PreTrainedTokenizerFast` |
+| 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（8 KB 滑窗内逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |

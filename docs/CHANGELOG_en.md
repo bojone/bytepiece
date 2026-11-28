@@ -8,8 +8,15 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ## [0.8.2] - Unreleased
 
+### Algorithm & Compression
+- **Removed hard newline boundaries with hard-cut-free backtracking windows**:
+  - **Cross-line tokens**: `\n` is no longer a forced chunk boundary and participates like any ordinary byte, allowing cross-line structures such as `:\n    ` and `\n    if ` to merge naturally while eliminating fragmented `line-end + \n` pieces and glued indentation.
+  - **Backtracking sliding windows**: Inference uses 8 KB windows that backtrack along the optimal path to `e <= n - max_len` before committing. Training feeds whole documents without length pre-chunking, while BNLM internally coalesces all `ord` states back to a token start within 8 KB windows (doubling the window if not yet coalesced). Fixed-byte hard cuts are eliminated entirely with strictly bounded memory.
+  - **Measured gains** (96 MB open mix, 50k vocab, `min_count=16`, 32 threads vs. `0.8.1`): training **3.01 s → 2.58 s**; mixed compression **4.417 → 4.467 B/tok (+1.13%)**, code **4.731 → 4.820 (+1.9%)**; single-thread deterministic ZH/EN/Code speed **51.5 / 26.8 / 32.3 → 57.1 / 27.9 / 34.3 MB/s**. Randomized sampling (`alpha=0.2`) sees extra `exp` work from cross-line candidate edges offsetting reduced chunking overhead, keeping throughput on par with `0.8.1` while preserving exact within-window Boltzmann sampling and cross-thread reproducibility.
+
 ### Changed
-- **Unified the missing N-gram penalty to `-1000.0`**: Removed the conditional split between `-1000.0` and $-\infty$ based on `ensure_unicode`; missing N-gram lookups now uniformly return `-1000.0`. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram (even accounting for higher-order context loss at any realistic corpus scale), so training results are bit-for-bit identical to `0.8.1`. Simplifies `ShardedNGramModel::lookup` and `bnlm_count_chunk` via the named constant `MISSING_NGRAM_PENALTY`.
+- **Unified the missing N-gram penalty to `-1000.0`**: Removed the conditional split between `-1000.0` and $`-\infty`$ based on `ensure_unicode`; missing N-gram lookups now uniformly return `-1000.0`. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram (even accounting for higher-order context loss at any realistic corpus scale), so training results are bit-for-bit identical to `0.8.1`. Simplifies `ShardedNGramModel::lookup` and `bnlm_count_chunk` via the named constant `MISSING_NGRAM_PENALTY`.
+- **Pipeline & export simplifications**: Added a 4 MB batch byte cap (`kBatchBytes`) to bound queue memory on large-document corpora; `normalize` no longer splits on newlines; HF export (`to_hf_tokenizer`) drops `\n+` pre-tokenization in favor of plain regex-free `ByteLevel`.
 
 ---
 
@@ -17,8 +24,8 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ### Fixed (Algorithm)
 - **Fixed BNLM rare-character DP dead paths when `ensure_unicode=True`**:
-  - **Issue**: Previously, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $-\infty$, degrading the rest of the line into single-byte fallback (~88.6% of documents affected on WuDao 10k at `min_count=32`).
-  - **Fix**: With `ensure_unicode=True`, **missing N-gram lookups now receive a finite penalty of `-1000.0`** (structural $-\infty$—illegal state jumps, out-of-context states at chunk starts, and the continuation-byte start ban—remain unchanged), and state 0 is allowed at chunk starts to tolerate raw `bytes` with orphan continuation bytes. DP paths never die; rare characters traverse as whole-character candidates and are pruned naturally by `min_count`, keeping 100% of multi-byte pieces valid Unicode.
+  - **Issue**: Previously, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $`-\infty`$, degrading the rest of the line into single-byte fallback (~88.6% of documents affected on WuDao 10k at `min_count=32`).
+  - **Fix**: With `ensure_unicode=True`, **missing N-gram lookups now receive a finite penalty of `-1000.0`** (structural $`-\infty`$—illegal state jumps, out-of-context states at chunk starts, and the continuation-byte start ban—remain unchanged), and state 0 is allowed at chunk starts to tolerate raw `bytes` with orphan continuation bytes. DP paths never die; rare characters traverse as whole-character candidates and are pruned naturally by `min_count`, keeping 100% of multi-byte pieces valid Unicode.
   - **Compatibility**: `ensure_unicode=False` training remains bit-for-bit identical to `0.6.3` / `0.8.0`. Tokenization inference is unchanged—loading older models yields zero encoding mismatches.
 
 ### Performance & Compression
@@ -44,7 +51,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 ### Core Engine & Dependencies
 - **Migrated to a built-in C++17 engine**, **completely removing `pyahocorasick` and `Cython`**. Runtime dependencies are only `numpy` and `tqdm`; building from source requires only a C++17 compiler (supports Python 3.8–3.14).
 - **Tokenization engine**: Replaced the Aho-Corasick automaton with an XOR-addressed **Double-Array Trie**, featuring an L1 root lookup table, a separate `fwd_score` array, main/tail split scanning, and scratch-free backtracking directly emitting token IDs. Deterministic Viterbi and perfect sampling share a compile-time template (`SplitMix64` + reservoir sampling).
-- **Training engine**: Bounded single-producer/multi-consumer thread pipeline (releasing the GIL), $1 \sim 7$-byte N-grams packed into single `uint64_t` keys in open-addressed flat hash maps, thread-local buffers flushed into 256 shards, register-level BNLM recurrence, and parallel Double-Array Trie re-tokenization pruning—fully deterministic regardless of thread count.
+- **Training engine**: Bounded single-producer/multi-consumer thread pipeline (releasing the GIL), $`1 \sim 7`$-byte N-grams packed into single `uint64_t` keys in open-addressed flat hash maps, thread-local buffers flushed into 256 shards, register-level BNLM recurrence, and parallel Double-Array Trie re-tokenization pruning—fully deterministic regardless of thread count.
 
 ### Performance vs. `0.6.3` (96 MB open mix, 50k vocab, 32-way parallelism)
 - **Training**: **75.38 s → 3.14–3.60 s (~20.9× faster)**; process-tree peak RSS **42.4 GB → ~890 MB (1/48)**; identical compression to `0.6.3` under identical settings (**4.410 B/tok** mixed).

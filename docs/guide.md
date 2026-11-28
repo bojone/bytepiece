@@ -440,7 +440,7 @@ with tempfile.TemporaryDirectory() as d:
 ```
 
 导出的语义映射：
-- **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合 `\n+` 预切分实现无损对齐。
+- **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合无正则 `ByteLevel` 预处理器实现无损对齐（v0.8.2 起换行符作为普通字节处理，无需 `\n+` 预切分）。
 - **SentencePiece**：`atomic=True` 映射为 `USER_DEFINED`，`atomic=False` 映射为 `CONTROL`；启用 `byte_fallback` 与 `split_by_whitespace=False`，跨空格词片也能完整原子匹配（SP 词表内空格显示为 `▁`）。导出时会自动补齐全部 256 个 `<0xXX>` 字节词片；若原词表存在非 UTF-8 词片或与 `▁` / `<0xXX>` 重名的词片，对应槽位会写为 `<unused_i>` 占位符以保持 ID 对齐（合法 UTF-8 文本仍可无损编解码；注意 SP 引擎自身会将非法 UTF-8 输入字节替换为 ``）。若注册的 AddedToken 与 `<unk>` / `<s>` / `</s>` / `<0xXX>` 等保留名冲突，会抛出 `ValueError`。
 
 ---
@@ -451,7 +451,7 @@ with tempfile.TemporaryDirectory() as d:
 | :--- | :--- |
 | `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | 训练词表、预留特殊符号、导出模型或直接构建分词器 |
 | `convert_to_bytepiece(pieces, path)` | 将外部 `{词: 频次}` 字典转为 BytePiece 模型 |
-| `normalize(text, maxlen=0, isolate_digits=False)` | NFC 归一化并按换行/长度切分为 `list[bytes]` |
+| `normalize(text, maxlen=0, isolate_digits=False)` | NFC 归一化并按可选长度/数字切分为 `list[bytes]`（不按换行切分） |
 | `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从字典、JSON、二进制缓冲区或目录加载分词器 |
 | `save_binary()` / `to_bytes()` / `save_pretrained()` | 保存紧凑二进制或完整配置目录 |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
