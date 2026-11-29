@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [0.8.2] - Unreleased
+## [0.8.2] - 2026-11-29
 
 ### Algorithm & Compression
 - **Removed hard newline boundaries: coalescing training windows + exact full-segment inference**:

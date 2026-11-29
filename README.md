@@ -30,8 +30,8 @@ BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设�
 
 BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy` 和 `tqdm`；从源码构建仅需支持 C++17 的编译器（gcc/clang/MSVC）：
 ```bash
-pip install -U bytepiece   # 安装 PyPI 最新发布版（当前为 0.8.1）
-pip install .              # 或在源码目录下构建最新开发版（0.8.2-dev）
+pip install -U bytepiece   # 或 pip install bytepiece==0.8.2
+pip install .              # 或在源码目录下从源码构建安装
 ```
 可选依赖：Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`。
 

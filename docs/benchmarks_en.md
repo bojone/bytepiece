@@ -64,20 +64,20 @@ Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (heldo
 
 ## 2. Generational Comparison: BytePiece `0.6.3` vs `0.8.0` (Open Corpora)
 
-Both versions are compared on **identical open data slices and hyperparameters** (`order=6, max_piece_length=36, ensure_unicode=True, min_count=16`, 32-way parallelism). Reproduce with `python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece`.
+This section records the `0.8.0` pure C++ engineering rewrite baseline (behaviorally aligned with `0.6.3`); **see Sections 3–5 for the latest `0.8.2` results**. Both versions are compared on **identical open data slices and hyperparameters** (`order=6, max_piece_length=36, ensure_unicode=True, min_count=16`, 32-way parallelism). Reproduce with `python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece`.
 
 ### 2.1 Training Time, Peak Memory & Compression
 
 | Train Size (Vocab) | Version | Actual Vocab | Train Time↓ | Main-Process Peak RSS↓ | Process-Tree Peak RSS↓ | ZH B/tok↑ | EN B/tok↑ | Code B/tok↑ | Mixed B/tok↑ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **96 MB** (50k) | `0.6.3` (legacy) | 49,972 | 75.38 s | 2,391 MB | 42,387 MB | 4.330 | 4.193 | 4.742 | 4.410 |
-| | **`0.8.0` (current)** | 49,971 | **3.60 s** | **890 MB** | **890 MB** | **4.330** | **4.193** | **4.742** | **4.410** |
+| | **`0.8.0` (C++ baseline)** | 49,971 | **3.60 s** | **890 MB** | **890 MB** | **4.330** | **4.193** | **4.742** | **4.410** |
 | | **Improvement** | - | **20.9×** | **2.7×** | **47.6×** | Equal | Equal | Equal | Equal |
 | **300 MB** (50k) | `0.6.3` (legacy) | 49,931 | 197.10 s | 3,243 MB | 88,489 MB | 4.255 | 4.392 | 4.985 | 4.523 |
-| | **`0.8.0` (current)** | 49,931 | **10.22 s** | **1,466 MB** | **1,466 MB** | **4.255** | **4.392** | **4.985** | **4.523** |
+| | **`0.8.0` (C++ baseline)** | 49,931 | **10.22 s** | **1,466 MB** | **1,466 MB** | **4.255** | **4.392** | **4.985** | **4.523** |
 | | **Improvement** | - | **19.3×** | **2.2×** | **60.4×** | Equal | Equal | Equal | Equal |
 | **900 MB** (100k, `min_count=32`) | `0.6.3` (legacy) | 99,867 | 585.18 s | 8,661 MB | 168,091 MB | 4.894 | 4.664 | 5.389 | 4.964 |
-| | **`0.8.0` (current)** | 99,867 | **29.59 s** | **3,441 MB** | **3,441 MB** | **4.894** | **4.664** | **5.389** | **4.964** |
+| | **`0.8.0` (C++ baseline)** | 99,867 | **29.59 s** | **3,441 MB** | **3,441 MB** | **4.894** | **4.664** | **5.389** | **4.964** |
 | | **Improvement** | - | **19.8×** | **2.5×** | **48.8×** | Equal | Equal | Equal | Equal |
 
 > **Memory methodology note**: `0.6.3` shards Python dicts across 32 `multiprocessing` workers and pickles them back through Queues for merging in the parent. Its main-process `VmHWM` is ~2.4–8.7 GB, but **total parent + child physical RSS** reaches **41.4 GiB / 86.4 GiB / 164.2 GiB** at 96 MB / 300 MB / 900 MB. `0.8.0` uses shared-memory C++ worker threads in a single process with a bounded streaming queue, so all threads share the same compact hash tables and process-tree RSS equals main-process RSS (just **0.87 / 1.43 / 3.36 GiB** across the three scales).
@@ -103,7 +103,7 @@ Both versions are compared on **identical open data slices and hyperparameters**
 **Why it's faster & fully compatible**:
 - **Training**: `0.6.3` counted N-grams in nested Python dicts, ran BNLM as an $`n \times n`$ NumPy matrix recurrence, and repeatedly re-segmented pieces in Python during pruning. `0.8.0` packs $`1 \sim 7`$ byte N-grams into single `uint64_t` keys in open-addressed flat hash maps, aggregates through 256 shards, runs BNLM as a register-level recurrence, and prunes pieces in parallel over a Double-Array Trie—preserving the exact BNLM objective while eliminating Python object and IPC overhead (see [implementation_en.md](implementation_en.md)).
 - **Tokenization**: `0.6.3`'s AC automaton allocated a Python tuple and boxed a float on every match, then backtracked via repeated `text = text[:s]` slicing and Python dict lookups. `0.8.0` scans forward from each byte offset along the Double-Array Trie with zero Python allocations in the hot loop, emits token IDs directly from Trie nodes during backtracking, and reuses `thread_local` buffers.
-- **Zero quality trade-off (in `0.8.0`)**: `0.8.0` matches `0.6.3` compression at every scale (50k vocabularies differ by at most 1 piece due to floating-point ties) and encodes legacy models bit-for-bit identically—existing models get the full speedup without retraining (`0.8.1` goes further by fixing the `ensure_unicode` dead-path issue for higher compression, see [Section 3.4](#34-ensure_unicode-dead-path-fix--compression-comparison-v081)).
+- **Zero quality trade-off (in `0.8.0`)**: `0.8.0` matches `0.6.3` compression at every scale (50k vocabularies differ by at most 1 piece due to floating-point ties) and encodes legacy models bit-for-bit identically—existing models get the full speedup without retraining (`0.8.1` and `0.8.2` go further by fixing the `ensure_unicode` dead-path issue and removing newline boundaries for higher compression, see [Section 3.4](#34-algorithm-evolution--compression-comparison-080--081--082)).
 
 ---
 

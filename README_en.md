@@ -30,8 +30,8 @@ BytePiece's compression advantage comes from its **BNLM training algorithm** (or
 
 BytePiece supports Python 3.8+ and only requires `numpy` and `tqdm` at runtime; building from source needs only a C++17 compiler (gcc/clang/MSVC):
 ```bash
-pip install -U bytepiece   # latest PyPI release (currently 0.8.1)
-pip install .              # or build the latest dev version (0.8.2-dev) from source
+pip install -U bytepiece   # or pip install bytepiece==0.8.2
+pip install .              # or build and install from source
 ```
 Optional dependencies: `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, and `transformers` for the `PreTrainedTokenizerFast` adapter.
 

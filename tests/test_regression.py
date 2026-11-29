@@ -1,6 +1,6 @@
 """Bit-exact regression anchors guarding against unintended algorithmic drift.
 Checks an open-corpus .bpk SHA256 digest and spawn-pool pickling, and, when local WuDao
-fixtures are present, verifies v0.8.1 training digests and legacy 80k encoding parity.
+fixtures are present, verifies v0.8.2 training digests and legacy 80k encoding parity.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -46,7 +46,7 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.8.1'
+    assert bytepiece.__version__ == '0.8.2'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():
