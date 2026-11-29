@@ -451,7 +451,6 @@ Semantic mapping on export:
 | :--- | :--- |
 | `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | Train vocabularies, reserve special tokens, save models, or build a tokenizer directly |
 | `convert_to_bytepiece(pieces, path)` | Convert an external `{word: count}` dict into a BytePiece model |
-| `normalize(text, maxlen=0, isolate_digits=False)` | NFC-normalize and split by optional length/digits into `list[bytes]` (no newline splitting) |
 | `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load a tokenizer from a dict, JSON, binary buffer, or directory |
 | `save_binary()` / `to_bytes()` / `save_pretrained()` | Save compact binary models or full config directories |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |

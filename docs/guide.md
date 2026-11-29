@@ -451,7 +451,6 @@ with tempfile.TemporaryDirectory() as d:
 | :--- | :--- |
 | `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | 训练词表、预留特殊符号、导出模型或直接构建分词器 |
 | `convert_to_bytepiece(pieces, path)` | 将外部 `{词: 频次}` 字典转为 BytePiece 模型 |
-| `normalize(text, maxlen=0, isolate_digits=False)` | NFC 归一化并按可选长度/数字切分为 `list[bytes]`（不按换行切分） |
 | `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从字典、JSON、二进制缓冲区或目录加载分词器 |
 | `save_binary()` / `to_bytes()` / `save_pretrained()` | 保存紧凑二进制或完整配置目录 |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |

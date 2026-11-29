@@ -11,7 +11,6 @@ Blogs:
 from __future__ import annotations
 
 import os
-import re
 import json
 import time
 import mmap as _mmap
@@ -34,13 +33,6 @@ FIRST_PIECE_ID = 3
 NUM_BYTES = 256
 _DICT_KEYS = frozenset(('padding', 'truncation', 'return_tensors', 'return_dict',
                         'return_attention_mask', 'return_token_type_ids'))
-
-
-def normalize(text: str, maxlen: int = 0, isolate_digits: bool = False) -> list[bytes]:
-    text = unicodedata.normalize('NFC', text)
-    ch = r'[^\d]' if isolate_digits else r'[\s\S]'
-    pattern = f'{ch}{{1,{maxlen}}}' if maxlen > 0 else f'{ch}+'
-    return [t.encode() for t in re.findall((r'\d|' if isolate_digits else '') + pattern, text)]
 
 
 @dataclass

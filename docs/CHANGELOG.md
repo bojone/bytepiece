@@ -17,7 +17,7 @@
 
 ### 优化与简化
 - **统一缺失 N-gram 惩罚值为 `-1000.0`**：取消按 `ensure_unicode` 区分 `-1000.0` 与 $`-\infty`$ 的分支，无论 `ensure_unicode` 开关如何，查表缺失的 N-gram 统一取 `-1000.0`。当 `ensure_unicode=False` 时，单字节重开始终优于跨缺失延续（即使计入高阶上下文损失，在任何实际语料规模下也远小于 1000），因此训练结果与 `0.8.1` 完全一致；提取为具名常量 `MISSING_NGRAM_PENALTY`，简化了 `ShardedNGramModel::lookup` 与 `bnlm_count_chunk` 的实现。
-- **流水线与导出精简**：训练批次增加 4 MB 字节上限（`kBatchBytes`），防止大文档语料下队列内存膨胀；`normalize` 不再按换行切分；HF 导出（`to_hf_tokenizer`）移除 `\n+` 预切分，仅保留无正则 `ByteLevel`。
+- **流水线与导出精简**：训练批次增加 4 MB 字节上限（`kBatchBytes`），防止大文档语料下队列内存膨胀；移除未在内部使用的遗留辅助函数 `normalize`；HF 导出（`to_hf_tokenizer`）移除 `\n+` 预切分，仅保留无正则 `ByteLevel`。
 
 ---
 

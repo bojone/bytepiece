@@ -7,11 +7,11 @@ Blogs:
 """
 
 from .trainer import Trainer, convert_to_bytepiece
-from .tokenizer import Tokenizer, normalize
+from .tokenizer import Tokenizer
 from .pipeline import AddedToken, TemplateProcessor, FIMProcessor, IncrementalDecoder
 
 __version__ = '0.8.1'
 __all__ = [
     'Trainer', 'Tokenizer', 'AddedToken', 'TemplateProcessor', 'FIMProcessor', 'IncrementalDecoder',
-    'normalize', 'convert_to_bytepiece', '__version__'
+    'convert_to_bytepiece', '__version__'
 ]

@@ -12,7 +12,7 @@ import pickle
 import tempfile
 import numpy as np
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
-                       IncrementalDecoder, normalize, convert_to_bytepiece)
+                       IncrementalDecoder, convert_to_bytepiece)
 from bytepiece.pipeline import _Encoded
 
 VOCAB = {b'hello': 100, b' world': 80, b'\n\n': 50, **{bytes([i]): 1 for i in range(256)}}
@@ -35,12 +35,6 @@ def raises(exc, fn, name):
 
 def test_module_functions(tmp):
     print('[1] Module functions')
-    assert normalize('abc\n\ndef 123') == [b'abc\n\ndef 123']
-    chunks = normalize('abc12def3', maxlen=2, isolate_digits=True)
-    assert chunks == [b'ab', b'c', b'1', b'2', b'de', b'f', b'3']
-    assert normalize('e\u0301') == ['é'.encode()]
-    ok('normalize(maxlen=0/>0, isolate_digits=True/False, NFC)')
-
     p = os.path.join(tmp, 'ext.model')
     convert_to_bytepiece({'你好': 10, b'hello': 20}, p)
     t = Tokenizer(p)

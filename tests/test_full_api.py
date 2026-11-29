@@ -19,7 +19,7 @@ import numpy as np
 
 import bytepiece
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
-                       IncrementalDecoder, normalize, convert_to_bytepiece)
+                       IncrementalDecoder, convert_to_bytepiece)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import write_sample_json_model
@@ -35,15 +35,6 @@ def ok(name):
 def test_module_and_helpers():
     assert isinstance(bytepiece.__version__, str)
     ok("__version__")
-
-    t1 = "abc\ndef\n\n"
-    assert normalize(t1) == [b"abc\ndef\n\n"]
-    assert normalize("e\u0301") == ["é".encode()]
-    assert normalize("ab\ncd\nef", maxlen=4) == [b"ab\nc", b"d\nef"]
-    digits = normalize("a1２3\nb", isolate_digits=True)
-    assert digits == [b"a", b"1", "２".encode(), b"3", b"\nb"]
-    assert normalize("x9y", maxlen=5, isolate_digits=True) == [b"x", b"9", b"y"]
-    ok("normalize (NFC / maxlen / isolate_digits)")
 
     at = AddedToken("<s>", lstrip=True, rstrip=True)
     assert str(at) == "<s>" and at.special and at.lstrip and at.rstrip

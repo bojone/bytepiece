@@ -17,7 +17,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ### Changed
 - **Unified the missing N-gram penalty to `-1000.0`**: Removed the conditional split between `-1000.0` and $`-\infty`$ based on `ensure_unicode`; missing N-gram lookups now uniformly return `-1000.0`. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram (even accounting for higher-order context loss at any realistic corpus scale), so training results are bit-for-bit identical to `0.8.1`. Simplifies `ShardedNGramModel::lookup` and `bnlm_count_chunk` via the named constant `MISSING_NGRAM_PENALTY`.
-- **Pipeline & export simplifications**: Added a 4 MB batch byte cap (`kBatchBytes`) to bound queue memory on large-document corpora; `normalize` no longer splits on newlines; HF export (`to_hf_tokenizer`) drops `\n+` pre-tokenization in favor of plain regex-free `ByteLevel`.
+- **Pipeline & export simplifications**: Added a 4 MB batch byte cap (`kBatchBytes`) to bound queue memory on large-document corpora; removed the unused legacy `normalize` helper; HF export (`to_hf_tokenizer`) drops `\n+` pre-tokenization in favor of plain regex-free `ByteLevel`.
 
 ---
 
