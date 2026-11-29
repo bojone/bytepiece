@@ -1,48 +1,37 @@
 [[中文](https://github.com/bojone/bytepiece/blob/main/README.md)|English]
 
 # BytePiece
-BytePiece is a Byte-based Unigram tokenizer. Due to the use of a new training algorithm, its compression rate is often higher than existing Tokenizers, and it supports multithreaded training acceleration. Moreover, it directly operates on the UTF-8 Bytes of the text, with almost no preprocessing, making it more pure and language-independent.
+BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 bytes without whitespace, punctuation, or newline pre-tokenization, learns high-compression vocabularies via an unsupervised **Byte-based N-gram Language Model (BNLM)**, and natively supports linear-time **perfect randomized tokenization (Perfect Sampling)**.
 
-**`0.8.1` (major upgrade from `0.6.3`)**: Core tokenization and training moved to a built-in C++17 engine (Double-Array Trie + compact flat hash tables + shared-memory multithreading), **completely removing the `pyahocorasick` and `Cython` dependencies** for substantially faster training/tokenization and much lower memory usage. It also fixes a BNLM rare-character dead-path issue when `ensure_unicode=True`, and adds production-ready LLM pipeline features: `pickle`, compact `.bpk` models with millisecond `mmap` loading, lossless HF/Transformers/SP export, special-token controls, `TemplateProcessor`/FIM/chat templates (with SFT assistant masks), offset mapping, truncation/padding, and streaming UTF-8 decoding (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
+**What's new (`0.8.2`, vs. previous `0.8.1`)**: Removes hard newline boundaries so cross-line structures like `:\n    ` merge naturally; training adopts 8 KB survivor-coalescing windows, while inference upgrades to full-segment exact decoding via a score ring buffer and 1-byte length backpointers—further improving compression, training speed, and long-text throughput while keeping legacy-model encodings bit-identical (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
 
 ## Documentation
 
 - [User Guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)): training options, tokenization & batching, special tokens, LLM pipelines, model saving & ecosystem export, and API reference.
-- [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)): BNLM training derivation, Viterbi decoding, piece pruning, and perfect sampling proof.
+- [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)): BNLM training derivation, full-segment Viterbi decoding, piece pruning, and perfect sampling proof.
 - [Implementation Walkthrough](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)): data structures and optimizations in `trainer.py`, `tokenizer.py`, and `_core.cpp`.
-- [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)): `0.6.3` → `0.8.1` evolution, deterministic & randomized tokenization comparisons against mainstream libraries, `ensure_unicode` fix analysis, roadmap, and the one-command script ([`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)).
-- [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)): release notes for `0.8.0`, `0.8.1`, and future versions.
+- [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)): open-corpus comparisons of the latest release against mainstream libraries on training, deterministic/randomized tokenization, and compression, plus the one-command script ([`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)).
+- [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)): release notes since `0.8.0`.
 - [Test Suite](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/tests/README.md)): full parameter matrix, API roundtrips, fuzzing, regression anchors, and Sanitizer instructions.
 - Blog posts: [BytePiece](https://kexue.fm/archives/9752), [Viterbi Sampling](https://kexue.fm/archives/9768), [Perfect Sampling](https://kexue.fm/archives/9811).
 
-## Characteristics
+## Key Features
 
-An ideal Tokenizer and its training algorithm should have the following characteristics:
-- Lossless reconstruction
-- High compression rate
-- Language-independent
-- Data-driven
-- Training-friendly
+- **High compression & language-agnostic**: Pure UTF-8 byte-stream modeling with no regex, whitespace, or newline pre-tokenization; BNLM discovers words and cross-line structures (e.g., code indentation `\n    `) directly from corpus statistics without predefined word boundaries or multi-round EM.
+- **Fast training & low memory**: Built-in C++17 engine (Double-Array Trie + open-addressed flat hash maps + shared-memory multithreaded pipeline) with only `numpy` and `tqdm` as runtime dependencies; training is strictly deterministic regardless of thread count.
+- **Full-segment exact decoding & perfect sampling**: Ring-buffer scores + 1-byte length backpointers, with single-thread and 32-thread zero-copy NumPy batching; perfect sampling strictly follows the full-length Boltzmann distribution and is token-for-token reproducible across thread counts under the same seed.
+- **Production-ready LLM pipeline**: Compact `.bpk` binary models (millisecond `mmap` loading) and native `pickle`, orthogonal `atomic × special` token controls, pair/FIM/chat templates (including `{% generation %}` SFT assistant masks), offset mapping/truncation/padding, streaming UTF-8 decoding, and HuggingFace / Transformers / SentencePiece export.
 
-The mainstream [SentencePiece](https://github.com/google/sentencepiece) basically has the above characteristics, but there are still some problems. For example, it supports both BPE and Unigram algorithms. BPE often has a higher compression rate, but the training is extremely slow and consumes a lot of memory. Moreover, it does conduct some language-related preprocessing on the text, so it's not purely "language-independent". Besides, it's written in C++, which is a black box for most users, thus not conducive to research and modification.
+## Algorithm Principles
 
-BytePiece has conceived a new training method based on **Byte-based N-gram Language Model (BNLM)** , which can obtain a higher compression rate vocabulary table, support multithreaded training, and significantly accelerate compared to SentencePiece's BPE and Unigram training under the same corpus. In addition, BytePiece also provides a more efficient random segmentation algorithm than [Subword Regularization](https://arxiv.org/abs/1804.10959).
-
-## Principle
-
-BytePiece is not simply a rewrite of the existing Unigram model based on Byte-based and multithreading, but a new training method designed for Unigram, which is one of the key reasons for its higher compression rate.
-
-The new training method is based on the new word discovery algorithm of the N-gram language model, first proposed in the author's blog 7 years ago [《【Chinese Word Segmentation Series】 5. Unsupervised Word Segmentation Based on Language Model》](https://kexue.fm/archives/3956). Please visit the blog for details.
-
-For the new random segmentation algorithm, you can refer to ["A Brief Exploration of Random Segmentation: From Viterbi Decoding to Viterbi Sampling"](https://kexue.fm/archives/9768) and ["Further Exploration of Random Segmentation: From Viterbi Sampling to Perfect Sampling Algorithm"](https://kexue.fm/archives/9811).
+BytePiece's compression advantage comes from its **BNLM training algorithm** (originally introduced in [Unsupervised Word Segmentation Based on Language Models](https://kexue.fm/archives/3956)): it maps every segmentation to a combination of byte-level N-gram conditional probabilities, discovers words over boundary-free byte streams via dynamic programming, and applies frequency filtering and wasted-piece elimination. Randomized tokenization builds on [From Viterbi Decoding to Viterbi Sampling](https://kexue.fm/archives/9768) and [From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), achieving exact posterior sampling in linear time. See [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) for full derivations.
 
 ## Installation
 
-BytePiece runs on Python 3.8+ and only depends on `numpy` and `tqdm` at runtime. Building from source requires only a C++17 compiler (gcc/clang/MSVC):
+BytePiece supports Python 3.8+ and only requires `numpy` and `tqdm` at runtime; building from source needs only a C++17 compiler (gcc/clang/MSVC):
 ```bash
-pip install bytepiece==0.8.1
-# or from the source directory
-pip install .
+pip install -U bytepiece   # latest PyPI release (currently 0.8.1)
+pip install .              # or build the latest dev version (0.8.2-dev) from source
 ```
 Optional dependencies: `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, and `transformers` for the `PreTrainedTokenizerFast` adapter.
 
@@ -75,7 +64,7 @@ class corpus:
 
 trainer = Trainer(order=6, max_vocab_size=100000, min_count=32)
 trainer.train(corpus(), workers=64, batch_size=1000)
-trainer.save('bytepiece.model')          # legacy JSON; use 'bytepiece.bpk' for compact binary
+trainer.save('bytepiece.bpk')            # compact binary (recommended); use 'bytepiece.model' for JSON
 ```
 
 - `order`: N-gram order (`1~7`, default `6`); `max_vocab_size`: target vocabulary cap (may be slightly smaller after pruning; pass a list like `[100000, 50000]` to export multiple sizes in one run); `min_count`: minimum piece count.
@@ -88,7 +77,7 @@ trainer.save('bytepiece.model')          # legacy JSON; use 'bytepiece.bpk' for 
 ```python
 from bytepiece import Tokenizer
 
-tokenizer = Tokenizer('bytepiece.model') # loading '.bpk' enables zero-copy mmap automatically
+tokenizer = Tokenizer('bytepiece.bpk')   # enables zero-copy mmap loading automatically
 texts = ["Today's weather is great", 'Hello world!']
 batch_ids = tokenizer.encode_batch(texts, num_threads=8)
 # Zero-copy NumPy API (recommended for large-scale preprocessing): texts[i] -> ids[offsets[i]:offsets[i+1]]
@@ -103,17 +92,14 @@ Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English W
 
 |  | Training Time↓ | Peak Memory↓ | ZH B/tok↑ | Code B/tok↑ | Mixed B/tok↑ | ZH 1-thread↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.1** | **3.47s** | **877 MB** | **4.360** | **4.731** | **4.417** | **61.9 MB/s** |
-| BytePiece `0.6.3` (legacy) | 75.38s | 42,387 MB* | 4.330 | 4.742 | 4.410 | 3.9 MB/s |
+| **BytePiece 0.8.2 (latest)** | **3.77s** | **930 MB** | **4.398** | **4.820** | **4.467** | **53.6 MB/s*** |
 | SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 31.9 MB/s |
-| SP-BPE `0.2.3` (default whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 17.6 MB/s |
+| SP-BPE `0.2.3` (whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 17.6 MB/s |
 | SP-BPE-Raw `0.2.3` (no whitespace split) | 22.77s | 3,577 MB | 4.187 | 3.786 | 4.167 | 17.8 MB/s |
 | HF `tokenizers` BPE `0.23.3` | 28.00s | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72s | 2,842 MB | 3.986 | 3.031 | 3.319 | 2.1 MB/s |
 
-> **Generational upgrade (`0.6.3` → `0.8.1`, same open corpus & hyperparameters)**: **21.7× faster** training, **48× lower** process-tree peak memory (*32 `multiprocessing` workers summed 42.4 GB RSS in `0.6.3`; main-process `VmHWM` alone was 2,391 MB), **15.9× faster** single-thread ZH tokenization, and **1.55 ms** `.bpk` model loading (down from 141 ms). With v0.8.1's `ensure_unicode` dead-path fix, ZH compression improves further—by up to **16.1%** on small-to-medium corpora (e.g. 20 MB at `min_count=32`)—while loading legacy models still yields zero encoding mismatches.
->
-> Mixed B/tok is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets (EN compression in the full table). Single-thread ZH/EN/Code throughput is **61.9 / 28.0 / 33.8 MB/s** (**79.7 MB/s** on long ZH docs); 32-thread zero-copy `encode_batch_flat` reaches **580 / 331 / 616 MB/s**; single-thread perfect sampling reaches **29.8 / 10.2 / 9.7 MB/s** (**4.4–6.0×** SP `0.2.3` full-lattice sampling). For multi-scale comparisons, randomized-tokenization benchmarks, `ensure_unicode` ablations, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
+> Mixed B/tok is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets (EN compression in the full table). Single-thread ZH/EN/Code throughput is **53.6 / 26.5 / 33.8 MB/s** (**76.4 MB/s** on long ZH docs; *measured under ~50% background load on the shared host, reaching ~60 MB/s on ZH when idle); 32-thread zero-copy `encode_batch_flat` reaches **523 / 293 / 554 MB/s**; single-thread perfect sampling reaches **28.8 / 9.6 / 8.9 MB/s** (**4–6×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes just **8.20 / 24.36 s**, reaching **4.618 / 5.019** mixed B/tok. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
 ## Download
 
