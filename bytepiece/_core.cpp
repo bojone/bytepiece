@@ -323,68 +323,71 @@ public:
 };
 
 struct Segmentation {
-    std::vector<double> scores;
+    std::vector<double> ring;
     std::vector<int32_t> best_node;
+    std::vector<uint8_t> best_len;
+    size_t mask = 0;
 
-    bool prepare(int32_t n) {
-        if (n <= 0) return false;
-        if (scores.size() < size_t(n + 1)) scores.resize(n + 1);
-        if (best_node.size() < size_t(n + 1)) best_node.resize(n + 1);
-        std::fill_n(scores.begin() + 1, n, NEG_INF);
-        scores[0] = 0.0;
-        return true;
-    }
-
-    template <bool Reverse, bool WithOffsets = false>
-    void backtrack(const DoubleArrayTrie& trie, int32_t n, Ids& out, Offsets* offsets = nullptr,
-                   int64_t base = 0) {
-        size_t old_size = out.size();
-        for (int32_t e = n; e > 0;) {
-            int32_t node = best_node[e];
-            int32_t s = e - trie.val[node].len;
-            out.push_back(trie.val[node].id);
-            if constexpr (WithOffsets) offsets->emplace_back(base + s, base + e);
-            e = s;
+    void prepare(int32_t n, int32_t max_len, bool compact) {
+        size_t r = 1;
+        while (r < size_t(max_len) + 1) r <<= 1;
+        if (ring.size() != r) {
+            ring.resize(r);
+            mask = r - 1;
         }
-        if constexpr (Reverse) {
-            std::reverse(out.begin() + old_size, out.end());
-            if constexpr (WithOffsets) std::reverse(offsets->end() - (out.size() - old_size), offsets->end());
+        std::fill_n(ring.begin(), r, NEG_INF);
+        ring[0] = 0.0;
+        if (compact) {
+            if (best_len.size() < size_t(n + 1)) best_len.resize(n + 1);
+        } else if (best_node.size() < size_t(n + 1)) {
+            best_node.resize(n + 1);
         }
     }
 };
 
 template <bool Sample, bool Reverse = true, bool Checked = true, bool WithOffsets = false>
-static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n, bool last,
+static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n,
                               Segmentation& seg, Ids& out, Offsets* offsets = nullptr, int64_t base = 0,
-                              double alpha = -1.0, SplitMix64* rng = nullptr) {
-    if (!seg.prepare(n)) return 0;
+                              double alpha = -1.0, SplitMix64* rng = nullptr, bool last = true) {
+    if (n <= 0) return 0;
+    const bool compact = trie.max_len <= 255;
+    seg.prepare(n, trie.max_len, compact);
     if constexpr (Sample) {
         if (trie.min_score < 0.0) alpha = std::min(alpha, 1e300 / -trie.min_score);
     }
-    double* __restrict scores = seg.scores.data();
-    int32_t* __restrict best_node = seg.best_node.data();
+    double* __restrict ring = seg.ring.data();
+    const size_t mask = seg.mask;
+    uint8_t* __restrict best_len = compact ? seg.best_len.data() : nullptr;
+    int32_t* __restrict best_node = compact ? nullptr : seg.best_node.data();
     const double* __restrict fwd_score = trie.fwd_score.get();
     const int32_t max_len = trie.max_len;
 
     auto scan = [&](int32_t begin, int32_t end, auto limit_of) {
         for (int32_t s = begin; s < end; ++s) {
-            const double prefix_score = scores[s];
+            const size_t cur = size_t(s) & mask;
+            const double prefix_score = ring[cur];
+            ring[cur] = NEG_INF;
+            auto set_best = [&](int32_t e, int32_t node) {
+                if (best_len) best_len[e] = uint8_t(e - s);
+                else best_node[e] = node;
+            };
             auto relax = [&](int32_t e, int32_t node, double piece_score) {
                 const double sc = prefix_score + (Sample ? alpha : 1.0) * piece_score;
+                double& dst = ring[size_t(e) & mask];
                 if constexpr (Sample) {
-                    const double old = scores[e];
+                    const double old = dst;
                     if (old == NEG_INF) {
-                        scores[e] = sc;
-                        best_node[e] = node;
+                        dst = sc;
+                        set_best(e, node);
                     } else {
                         const double hi = std::max(old, sc);
                         const double r = std::exp(std::min(old, sc) - hi);
-                        scores[e] = hi + std::log1p(r);
-                        if (rng->uniform() * (1.0 + r) < (sc > old ? 1.0 : r)) best_node[e] = node;
+                        dst = hi + std::log1p(r);
+                        if (rng->uniform() * (1.0 + r) < (sc > old ? 1.0 : r)) set_best(e, node);
                     }
-                } else if (sc > scores[e]) {
-                    scores[e] = sc;
-                    best_node[e] = node;
+                } else if (sc > dst) {
+                    dst = sc;
+                    set_best(e, node);
                 }
             };
             const RootEntry& r = trie.root[text[s]];
@@ -406,13 +409,42 @@ static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, 
     const int32_t safe_end = std::max(0, n - max_len + 1);
     scan(0, safe_end, [&](int32_t s) { return text + s + max_len; });
     scan(safe_end, n, [&](int32_t) { return text + n; });
-    if (scores[n] == NEG_INF) return -1;
-    int32_t e = n;
+    if (ring[size_t(n) & mask] == NEG_INF) return -1;
+    auto len_at = [&](int32_t e) {
+        return best_len ? int32_t(best_len[e]) : int32_t(trie.val[best_node[e]].len);
+    };
+    int32_t end_pos = n;
     if (!last) {
-        while (e > n - max_len) e -= trie.val[best_node[e]].len;
+        while (end_pos > n - max_len) end_pos -= len_at(end_pos);
     }
-    seg.backtrack<Reverse, WithOffsets>(trie, e, out, offsets, base);
-    return e;
+
+    size_t old_size = out.size();
+    for (int32_t e = end_pos; e > 0;) {
+        int32_t s, id;
+        if (best_len) {
+            s = e - best_len[e];
+            const RootEntry& r = trie.root[text[s]];
+            if (s + 1 == e) {
+                id = r.id;
+            } else {
+                int32_t node = int32_t(uint32_t(r.base) ^ text[s + 1]);
+                for (int32_t i = s + 2; i < e; ++i) node = trie.step<false>(node, text[i]);
+                id = trie.val[node].id;
+            }
+        } else {
+            int32_t node = best_node[e];
+            s = e - trie.val[node].len;
+            id = trie.val[node].id;
+        }
+        out.push_back(id);
+        if constexpr (WithOffsets) offsets->emplace_back(base + s, base + e);
+        e = s;
+    }
+    if constexpr (Reverse) {
+        std::reverse(out.begin() + old_size, out.end());
+        if constexpr (WithOffsets) std::reverse(offsets->end() - (out.size() - old_size), offsets->end());
+    }
+    return end_pos;
 }
 
 static PyObject* g_nfc_func = nullptr;
@@ -536,10 +568,6 @@ struct BinReader {
 static inline bool is_space_byte(uint8_t c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
-
-static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; }
-
-constexpr size_t kChunkBytes = 8192;
 
 struct TokenizerCore {
     DoubleArrayTrie trie, special_trie;
@@ -776,27 +804,27 @@ struct TokenizerCore {
                          SplitMix64& rng, Segmentation& seg, Ids& out, Offsets* offs) const {
         if (trie.xor_padded) {
             return params.alpha < 0
-                ? unigram_decode<false, true, false, WithOffsets>(trie, bytes, n, last, seg, out, offs, base)
-                : unigram_decode<true, true, false, WithOffsets>(trie, bytes, n, last, seg, out, offs, base, params.alpha, &rng);
+                ? unigram_decode<false, true, false, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng, last)
+                : unigram_decode<true, true, false, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng, last);
         }
         return params.alpha < 0
-            ? unigram_decode<false, true, true, WithOffsets>(trie, bytes, n, last, seg, out, offs, base)
-            : unigram_decode<true, true, true, WithOffsets>(trie, bytes, n, last, seg, out, offs, base, params.alpha, &rng);
+            ? unigram_decode<false, true, true, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng, last)
+            : unigram_decode<true, true, true, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng, last);
     }
 
     int segment_range(const char* text, size_t n, size_t byte_base, const EncodeParams& params,
                       SplitMix64& rng, Ids& out, Offsets& offsets) const {
+        constexpr size_t kMaxSegmentBytes = 1 << 30;
         thread_local Segmentation seg;
-        const size_t window = std::max(kChunkBytes, 2 * size_t(trie.max_len) + 1);
         for (size_t pos = 0; pos < n;) {
-            const int32_t chunk_len = int32_t(std::min(window, n - pos));
+            const int32_t chunk_len = int32_t(std::min(kMaxSegmentBytes, n - pos));
             const bool last = pos + size_t(chunk_len) == n;
             const auto* bytes = reinterpret_cast<const uint8_t*>(text + pos);
             const int64_t base = int64_t(byte_base + pos);
             int32_t used = params.want_offsets
                 ? decode_chunk<true>(bytes, chunk_len, last, base, params, rng, seg, out, &offsets)
                 : decode_chunk<false>(bytes, chunk_len, last, base, params, rng, seg, out, nullptr);
-            if (used < 0) return kUnsegmentable;
+            if (used <= 0) return kUnsegmentable;
             pos += size_t(used);
         }
         return kOk;
@@ -1732,6 +1760,8 @@ struct FlatStrMap : FlatMap<StrEntry> {
 
 using ShardedPieceCounter = ShardedTable<FlatStrMap>;
 
+static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; }
+
 static uint8_t argmax_state(const double* prev, int ord) {
     uint8_t best = 0;
     for (int j = 1; j < ord; ++j) {
@@ -1739,6 +1769,8 @@ static uint8_t argmax_state(const double* prev, int ord) {
     }
     return best;
 }
+
+constexpr size_t kChunkBytes = 8192;
 
 static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode,
                              const uint8_t* text, size_t n, FlatStrMap& local,
@@ -1824,6 +1856,11 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
     }
 }
 
+static inline size_t utf8_next(const char* p, size_t len, size_t i) {
+    while (++i < len && is_utf8_continuation(static_cast<uint8_t>(p[i]))) {}
+    return i;
+}
+
 static inline bool utf8_is_decimal(const char* p, size_t len, size_t i) {
     uint8_t b = static_cast<uint8_t>(p[i]);
     if (b < 0x80) return b >= '0' && b <= '9';
@@ -1847,8 +1884,7 @@ static void split_training_chunks(const char* text, size_t len, bool isolate_dig
     for (size_t pos = 0; pos < len;) {
         size_t end = len;
         for (size_t cur = pos; cur < len;) {
-            size_t next = cur + 1;
-            while (next < len && is_utf8_continuation(static_cast<uint8_t>(text[next]))) ++next;
+            size_t next = utf8_next(text, len, cur);
             if (utf8_is_decimal(text, next, cur)) {
                 if (cur > pos) out.emplace_back(text + pos, cur - pos);
                 pos = cur;
@@ -1988,7 +2024,7 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
             thread_local Ids ids;
             ids.clear();
             const std::string& s = items[i].first;
-            unigram_decode<false, false>(trie, reinterpret_cast<const uint8_t*>(s.data()), int32_t(s.size()), true, seg, ids);
+            unigram_decode<false, false>(trie, reinterpret_cast<const uint8_t*>(s.data()), int32_t(s.size()), seg, ids);
             for (int32_t id : ids) partial[tid][id] += items[i].second;
         });
         std::vector<uint64_t> counts(vocab.size(), 0);

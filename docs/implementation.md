@@ -51,17 +51,21 @@ Unigram Viterbi 需要在每个起点快速枚举所有词表前缀匹配。我�
 - **编译期双模式**：Viterbi 与完美采样共用同一个模板函数 `unigram_decode<Sample>`，通过 `if constexpr` 在编译期消除分支，零运行时开销。
 - **Python 边界缓存**：`get_py_id` 按 ID 惰性缓存 `PyLong` 对象（仅用 `Py_INCREF` 兼容 Python 3.8+），单条编码复用 `thread_local` 的 `Ids/Offsets/Segmentation` 缓冲区，消除重复堆分配。
 
-#### 2.2 无暂存回溯与直接输出 ID
+#### 2.2 环形分数缓冲与 1 字节回溯
 
-分词暂存区 `Segmentation` 仅持有 DP 数组 `scores` 与最优节点 `best_node`。回溯（`Segmentation::backtrack`）时，`best_node[e]` 直接记录**最优匹配所在的 Trie 节点编号**，将逆序 token 直接追加到输出向量末尾，再用 `std::reverse` 原地翻转新增区间（纯指针交换，可自动向量化，无中间暂存数组与二次拷贝）：
+分词暂存区 `Segmentation` 利用“终点 $`e`$ 最远只到 $`s + M`$”的有限视野性质，将前向 DP 分数数组压缩为 $`M + 1`$ 大小的**环形缓冲 `ring`**（按 2 的幂对齐，默认 64 个 `double` 仅 512 字节，常驻 L1 缓存）：每步读出 `ring[s & mask]` 后立即置为 `NEG_INF` 供下一轮复用，无需按文本长度分配和清零分数数组。回溯指针按词表最大长度自动选择：
+- 当 $`M \le 255`$ 时，仅记录 **1 字节的 `best_len[e]`**（最优词长度），前向写带宽降为 1/4；回溯时由 $`s = e - \text{best\_len}[e]`$ 回退，并沿原文 `text[s:e]` 走已知必存在的 Trie 路径直接取 token ID（单字节直接读 `root`）；
+- 当 $`M > 255`$（如手工构造的超长词表）时，自动回退为 4 字节的 `best_node[e]`（Trie 节点编号）。
+
+逆序 token 直接追加到输出向量末尾，再用 `std::reverse` 原地翻转新增区间（纯指针交换，无中间暂存数组与二次拷贝）：
 
 ```cpp
 size_t old_size = out.size();
-for (int32_t e = n; e > 0;) {
-    int32_t node = best_node[e];
-    int32_t s = e - trie.val[node].len;   // O(1) 回退到前一个位置
-    out.push_back(trie.val[node].id);     // 直接拿到 token ID
-    if (offsets) offsets->emplace_back(base + s, base + e);
+for (int32_t e = end_pos; e > 0;) {
+    int32_t s = e - best_len[e];          // 1 字节长度回退（M > 255 时读 best_node）
+    // 单字节读 root[text[s]].id；多字节沿 text[s:e] 走 Trie 取 val[node].id
+    out.push_back(id);
+    if constexpr (WithOffsets) offsets->emplace_back(base + s, base + e);
     e = s;
 }
 std::reverse(out.begin() + old_size, out.end());
@@ -76,7 +80,7 @@ std::reverse(out.begin() + old_size, out.end());
 ### 3. 文本预处理与特殊 Token（`TokenizerCore::encode_text`，`_core.cpp`）
 
 - **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示，析构时自动释放引用。
-- **无硬切回溯滑窗（`segment_range`）**：换行符视为普通字节，按 8 KB 窗口（`kChunkBytes`，且不小于 `2 * max_len + 1`）调用 `decode_chunk`；非末窗从末尾沿 `best_node` 回退至 `e <= n - max_len`，仅提交 `[0, e)` 的 token 与偏移并令 `pos += e`，单线程内存严格有界且绝不切碎边界词。
+- **整段解码与 1 GB 安全上限（`segment_range`）**：换行符视为普通字节，对特殊符号之间的整段纯文本一次性调用 `decode_chunk`（确定性与完美采样均为全长精确解）；仅当单段超过 1 GB（`kMaxSegmentBytes`）时，才沿最优路径回退 `max_len` 分块推进，防止 `int32_t` 索引溢出并锁死极端输入下的回溯内存。
 - **正交双属性 Added Token（`set_added_tokens` / `find_special`）**：不同于 SentencePiece 的单一枚举或 HF 的双 API，BytePiece 将额外符号解构为两个正交开关——`atomic`（是否在原文中原子匹配）与 `special`（解码时是否跳过）：
   - `atomic=True, special=True`：Chat/FIM 控制符（原子匹配，解码跳过）；
   - `atomic=True, special=False`：领域原子词（原子匹配，解码保留）；
@@ -145,4 +149,4 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |
 | `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
 | `Trainer` 预留特殊符号 | `trainer.py` | `special_tokens` 固定占用 `3..3+K-1` 槽位，剪枝预算自动扣除 `K`，保证总词表精确等于 `max_vocab_size` 且跨尺寸 ID 稳定；`to_tokenizer()` 一键构建完整分词器 |
-| 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（8 KB 滑窗内逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |
+| 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（整段逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |

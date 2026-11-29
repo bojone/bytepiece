@@ -51,17 +51,21 @@ The legacy Aho-Corasick decoder scanned by end position $`e`$ and walked failure
 - **Compile-time dual mode**: Deterministic Viterbi and perfect sampling share one template `unigram_decode<Sample>`, using `if constexpr` to eliminate branches at compile time.
 - **Python boundary caches**: `get_py_id` lazily caches `PyLong` objects per token ID (using `Py_INCREF` for Python 3.8+ compatibility), and single-text encoding reuses `thread_local` `Ids/Offsets/Segmentation` buffers to avoid repeated heap allocations.
 
-#### 2.2 Scratch-Free Backtracking & Direct ID Output
+#### 2.2 Ring-Buffer Scores & 1-Byte Backpointers
 
-The `Segmentation` scratchpad holds only the DP `scores` array and `best_node`. During backtracking (`Segmentation::backtrack`), `best_node[e]` stores the **Trie node index of the winning match**, so token IDs are appended directly to the output vector in reverse order and then reversed in place with `std::reverse` (pure pointer swaps, auto-vectorizable, no intermediate arrays or second copy):
+Exploiting the bounded horizon ($`e \le s + M`$), the `Segmentation` scratchpad compresses forward DP scores into a **ring buffer `ring`** of size $`M + 1`$ (power-of-two aligned; 64 `double`s = 512 bytes for typical models, L1-resident). Each step reads `ring[s & mask]` and immediately resets it to `NEG_INF` for reuse, eliminating full-length score allocation and clearing. Backpointers adapt to `max_len`:
+- For $`M \le 255`$, only **1-byte `best_len[e]`** (winning piece length) is written during the forward pass, cutting write bandwidth by 4×. During backtracking, $`s = e - \text{best\_len}[e]`$ locates the start and walks the guaranteed-valid Trie path over `text[s:e]` to fetch the token ID (single bytes read `root` directly);
+- For $`M > 255`$ (e.g., custom vocabularies with ultra-long pieces), it automatically falls back to 4-byte `best_node[e]` Trie node indices.
+
+Reverse-order token IDs are appended directly to the output vector and reversed in place via `std::reverse` (pure pointer swaps, no intermediate arrays or second copy):
 
 ```cpp
 size_t old_size = out.size();
-for (int32_t e = n; e > 0;) {
-    int32_t node = best_node[e];
-    int32_t s = e - trie.val[node].len;   // O(1) jump to the previous boundary
-    out.push_back(trie.val[node].id);     // direct token ID lookup
-    if (offsets) offsets->emplace_back(base + s, base + e);
+for (int32_t e = end_pos; e > 0;) {
+    int32_t s = e - best_len[e];          // 1-byte length jump (best_node if M > 255)
+    // single byte: root[text[s]].id; multi-byte: walk Trie on text[s:e] for val[node].id
+    out.push_back(id);
+    if constexpr (WithOffsets) offsets->emplace_back(base + s, base + e);
     e = s;
 }
 std::reverse(out.begin() + old_size, out.end());
@@ -76,7 +80,7 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 ### 3. Text Preprocessing & Special Tokens (`TokenizerCore::encode_text`, `_core.cpp`)
 
 - **NFC fast path (RAII `Utf8Text`)**: Pure-ASCII inputs bypass NFC and read CPython's internal buffer directly. Non-ASCII inputs call a cached `unicodedata.normalize` C function and reuse `PyUnicode`'s cached UTF-8 representation, releasing references automatically on destruction.
-- **Hard-cut-free backtracking windows (`segment_range`)**: Newlines are treated as ordinary bytes; text is processed in 8 KB windows (`kChunkBytes`, at least `2 * max_len + 1`). For non-final windows, `decode_chunk` traces `best_node` back to `e <= n - max_len`, commits only `[0, e)`, and advances `pos += e`—strictly bounding per-thread memory without ever splitting a boundary word.
+- **Full-segment decoding with a 1 GB safety cap (`segment_range`)**: Newlines are treated as ordinary bytes, and each plain-text segment between special tokens is decoded in a single `decode_chunk` call (full-length exact for both Viterbi and perfect sampling). Only segments exceeding 1 GB (`kMaxSegmentBytes`) are split by backtracking `max_len` along the optimal path, preventing `int32_t` index overflow and bounding backpointer memory on extreme inputs.
 - **Orthogonal two-flag added tokens (`set_added_tokens` / `find_special`)**: Unlike SentencePiece's single enum or HuggingFace's dual APIs, BytePiece decomposes added tokens into two orthogonal switches—`atomic` (match atomically in raw text) and `special` (skip during decoding):
   - `atomic=True, special=True`: Chat/FIM control tokens (matched atomically, skipped on decode);
   - `atomic=True, special=False`: Domain atomic words (matched atomically, kept on decode);
@@ -145,4 +149,4 @@ Each pruning round only needs deterministic Viterbi over "short pieces already i
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | PSM/SPM code infilling; streaming decode calls C++ `utf8_valid_prefix_len` (checking at most the last 3 bytes) to buffer incomplete UTF-8 tails |
 | `apply_chat_template` | `tokenizer.py` | Jinja2 sandbox or Python callable rendering; native AST extension `GenerationExtension` parses `{% generation %}` without regex rewriting or sentinel strings, producing `assistant_masks` in one pass from streamed char spans and `_Encoded.offsets` |
 | `Trainer` reserved special tokens | `trainer.py` | `special_tokens` occupy fixed slots `3..3+K-1`, deducting `K` from the pruning budget so final vocab size equals `max_vocab_size` exactly and IDs stay stable across sizes; `to_tokenizer()` builds a ready-to-use tokenizer |
-| Ecosystem export | `converters.py` | `convert_to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical within 8 KB windows); `to_transformers` wraps `PreTrainedTokenizerFast` |
+| Ecosystem export | `converters.py` | `convert_to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical across full segments); `to_transformers` wraps `PreTrainedTokenizerFast` |

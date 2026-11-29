@@ -20,7 +20,7 @@ int main() {
         Segmentation seg; Ids ids; Offsets offs;
         std::string s;
         for (int i = 0; i < 800; ++i) s += "hello 今天天气\n    ";
-        unigram_decode<false, true, false, true>(trie, (const uint8_t*)s.data(), int32_t(s.size()), true, seg, ids, &offs);
+        unigram_decode<false, true, false, true>(trie, (const uint8_t*)s.data(), int32_t(s.size()), seg, ids, &offs);
 
         ShardedNGramModel ng(6);
         FlatU64Map local(LOCAL_NGRAM_CAP);

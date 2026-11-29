@@ -446,7 +446,14 @@ def test_cross_line_chunks():
     s4 = tok.encode_batch(long_docs, alpha=0.2, num_threads=4)
     assert s1 == s4
     assert all(tok.decode(ids) == doc for ids, doc in zip(s1, long_docs))
-    ok('cross-line tokens & exact sliding-window Viterbi (>8KB vs unbounded DP)')
+
+    huge_piece = '超长'.encode() * 150  # 900 bytes > 255: falls back to int32 node backpointers
+    base = [(bytes([i]), 1) for i in range(256)]
+    htok = Tokenizer([(huge_piece, 1000), ('超长', 50), ('尾', 50)] + base)
+    hids = htok.encode(huge_piece.decode() * 3 + '尾')
+    assert htok.ids_to_pieces(hids) == [huge_piece] * 3 + ['尾'.encode()]
+    assert htok.decode(hids) == huge_piece.decode() * 3 + '尾'
+    ok('cross-line tokens, ring-buffer full-length Viterbi & >255B piece fallback')
 
 
 if __name__ == "__main__":

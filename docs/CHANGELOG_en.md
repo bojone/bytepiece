@@ -9,9 +9,10 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 ## [0.8.2] - Unreleased
 
 ### Algorithm & Compression
-- **Removed hard newline boundaries with hard-cut-free backtracking windows**:
+- **Removed hard newline boundaries: coalescing training windows + exact full-segment inference**:
   - **Cross-line tokens**: `\n` is no longer a forced chunk boundary and participates like any ordinary byte, allowing cross-line structures such as `:\n    ` and `\n    if ` to merge naturally while eliminating fragmented `line-end + \n` pieces and glued indentation.
-  - **Backtracking sliding windows**: Inference uses 8 KB windows that backtrack along the optimal path to `e <= n - max_len` before committing. Training feeds whole documents without length pre-chunking, while BNLM internally coalesces all `ord` states back to a token start within 8 KB windows (doubling the window if not yet coalesced). Fixed-byte hard cuts are eliminated entirely with strictly bounded memory.
+  - **Training windows**: Whole documents are streamed without length pre-chunking, while BNLM internally coalesces all `ord` states back to a token start within 8 KB windows (doubling if not yet coalesced). Markov memorylessness guarantees mathematical equivalence to unwindowed BNLM while capping `routes` at ~48 KB per thread.
+  - **Full-segment exact inference**: A 512 B score ring buffer + 1-byte length backpointers (auto-fallback to 4-byte nodes when `max_len > 255`) decode entire segments at once (falling back to windows only beyond 1 GB to prevent `int32_t` overflow). Both deterministic and randomized decoding are strictly equal to full-length unbounded solutions, and legacy vocabularies encode bit-for-bit identically to `0.6.3`. On a 64 MB newline-free string, DP workspace drops 12× vs. naive unbounded decoding (768 MB → 64 MB) and throughput rises ~30% over the 8 KB window (96 → 126 MB/s).
   - **Measured gains** (96 MB open mix, 50k vocab, `min_count=16`, 32 threads vs. `0.8.1`): training **3.01 s → 2.58 s**; mixed compression **4.417 → 4.467 B/tok (+1.13%)**, code **4.731 → 4.820 (+1.9%)**; single-thread deterministic ZH/EN/Code speed **51.5 / 26.8 / 32.3 → 57.1 / 27.9 / 34.3 MB/s**. Randomized sampling (`alpha=0.2`) sees extra `exp` work from cross-line candidate edges offsetting reduced chunking overhead, keeping throughput on par with `0.8.1` while preserving exact within-window Boltzmann sampling and cross-thread reproducibility.
 
 ### Changed
