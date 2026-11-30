@@ -90,7 +90,7 @@ For advanced usage (special-token allow/block lists & anti-injection, `TemplateP
 
 Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English Wikipedia & GitHub Python, 32 MB each = 96 MB total, 50k vocab, 32 threads; reproduce with `python docs/run_benchmark.py`):
 
-|  | Training Time↓ | Peak Memory↓ | ZH BPT↑ | Code BPT↑ | Mixed BPT↑ | Mixed BPB↓ | ZH 1-thread↑ |
+|  | Training Time↓ | Peak Memory↓ | ZH B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ | ZH 1-thread↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
 | **BytePiece 0.8.2 (latest)** | **3.77s** | **930 MB** | **4.398** | **4.820** | **4.467** | **2.9798** | **53.6 MB/s*** |
 | SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
@@ -99,7 +99,7 @@ Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English W
 | HF `tokenizers` BPE `0.23.3` | 28.00s | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72s | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
-> **Dual metrics**: `BPT` (bytes/token, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (bits/byte, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). Single-thread ZH/EN/Code throughput is **53.6 / 26.5 / 33.8 MB/s** (**76.4 MB/s** on long ZH docs; *measured under ~50% background load on the shared host, reaching ~60 MB/s on ZH when idle); 32-thread zero-copy `encode_batch_flat` reaches **523 / 293 / 554 MB/s**; single-thread perfect sampling reaches **28.8 / 9.6 / 8.9 MB/s** (**4–6×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes just **8.20 / 24.36 s**, reaching **4.618 / 5.019** Mixed BPT and **2.9311 / 2.8069** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
+> **Dual metrics**: Compression (`B/Tok`, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (`Bit/B`, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). Single-thread ZH/EN/Code throughput is **53.6 / 26.5 / 33.8 MB/s** (**76.4 MB/s** on long ZH docs; *measured under ~50% background load on the shared host, reaching ~60 MB/s on ZH when idle); 32-thread zero-copy `encode_batch_flat` reaches **523 / 293 / 554 MB/s**; single-thread perfect sampling reaches **28.8 / 9.6 / 8.9 MB/s** (**4–6×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes just **8.20 / 24.36 s**, reaching **4.618 / 5.019** mixed compression and **2.9311 / 2.8069** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
 ## Download
 

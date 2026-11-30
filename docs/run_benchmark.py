@@ -655,10 +655,10 @@ def evaluate(args, slice_dir: Path, train_stats: dict):
 
 def print_report(results: dict) -> str:
     lines = [
-        '### Training, BPT & BPB',
+        '### Training, Compression & BPB',
         '',
         '| Library | Vocab | Train (s) | Peak RSS (MB) | Tree RSS (MB) | Load (ms) | '
-        'ZH BPT↑ | EN BPT↑ | Code BPT↑ | Mixed BPT↑ | Mixed BPB↓ |',
+        'ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |',
         '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ]
     for lib, r in results.items():
