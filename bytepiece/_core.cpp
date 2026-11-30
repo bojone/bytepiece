@@ -322,6 +322,13 @@ public:
     }
 };
 
+// One-byte backpointers can store piece lengths up to 255 bytes.
+constexpr int32_t kMaxCompactPieceLength = std::numeric_limits<uint8_t>::max();
+// Bound the scratch space used by the faster, four-byte backpointers.
+constexpr int32_t kMaxPackedBacktrackInputBytes = 64 * 1024;
+// Packed backpointers store an 8-bit length and a 24-bit trie node index.
+constexpr uint32_t kBacktrackNodeMask = (1u << 24) - 1;
+
 struct Segmentation {
     std::vector<double> ring;
     std::vector<int32_t> best_node;
@@ -344,10 +351,6 @@ struct Segmentation {
         }
     }
 };
-
-constexpr int32_t kMaxCompactPieceLength = 255;
-constexpr int32_t kMaxNodeBacktrackBytes = 64 * 1024;
-constexpr uint32_t kBacktrackNodeMask = (1u << 24) - 1;
 
 struct ReverseNode {
     double score;
@@ -481,7 +484,7 @@ static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, 
                               Segmentation& seg, Ids& out, Offsets* offsets = nullptr, int64_t base = 0,
                               double alpha = -1.0, SplitMix64* rng = nullptr, bool last = true) {
     if (n <= 0) return 0;
-    const bool compact = trie.max_len <= 255;
+    const bool compact = trie.max_len <= kMaxCompactPieceLength;
     seg.prepare(n, trie.max_len, compact);
     if constexpr (Sample) {
         if (trie.min_score < 0.0) alpha = std::min(alpha, 1e300 / -trie.min_score);
@@ -857,6 +860,7 @@ struct TokenizerCore {
             if (pieces[i].len > 1 && !pieces[i].is_str)
                 trie.root[uint8_t(pieces[i].ptr[0])].has_long = 1;
         }
+        // Models with longer pieces use forward Viterbi with full-width node backpointers.
         if (trie.max_len > 1 && trie.max_len <= kMaxCompactPieceLength) {
             TrieEntries reversed;
             reversed.reserve(pieces.size() - kNumMetaTokens);
@@ -948,9 +952,9 @@ struct TokenizerCore {
     int32_t decode_chunk(const uint8_t* bytes, int32_t n, bool last, int64_t base, const EncodeParams& params,
                          SplitMix64& rng, Segmentation& seg, Ids& out, Offsets* offs) const {
         if (params.alpha < 0 && !reversed_trie.empty()) {
-            // A 32-bit backpointer skips a second trie walk on short inputs.
-            // Long inputs keep the existing one-byte-per-position bound.
-            if (n <= kMaxNodeBacktrackBytes && reversed_trie.nodes.size() <= size_t(kBacktrackNodeMask) + 1)
+            // Both layouts decode the whole segment. The length-only layout also
+            // handles trie node indices too large for the packed representation.
+            if (n <= kMaxPackedBacktrackInputBytes && reversed_trie.nodes.size() <= size_t(kBacktrackNodeMask) + 1)
                 return viterbi_decode<false, WithOffsets>(reversed_trie, bytes, n, seg, out, offs, base, last);
             return viterbi_decode<true, WithOffsets>(reversed_trie, bytes, n, seg, out, offs, base, last);
         }
