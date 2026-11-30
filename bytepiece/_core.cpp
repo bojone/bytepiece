@@ -19,6 +19,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -579,7 +580,7 @@ struct TokenizerCore {
     std::unordered_map<std::string_view, int32_t> piece2id;
     bool piece2id_ready = false;
     std::vector<AddedToken> added_tokens;
-    std::unordered_map<std::string, int32_t> added_str2idx;
+    std::map<std::string, int32_t, std::less<>> added_str2idx;
     std::vector<uint8_t> is_special_id;
     bool special_first_byte[256] = {false};
     int special_first_count = 0;
@@ -710,7 +711,6 @@ struct TokenizerCore {
             scores[val.id] = val.score;
         }
         trie.build(std::move(entries));
-        build_accelerators();
         return true;
     }
 
@@ -1160,7 +1160,7 @@ static bool fill_special_mask(const TokenizerCore* core, PyObject* obj, std::vec
         Py_ssize_t slen;
         const char* s = PyUnicode_AsUTF8AndSize(item.p, &slen);
         if (!s) return false;
-        auto found = core->added_str2idx.find(std::string(s, size_t(slen)));
+        auto found = core->added_str2idx.find(std::string_view(s, size_t(slen)));
         if (found != core->added_str2idx.end()) mask[found->second] = 1;
     }
     return !PyErr_Occurred();
@@ -1376,7 +1376,7 @@ static int32_t lookup_piece(TokenizerCore* core, PyObject* p) {
         for (size_t i = 0; i < kNumMetaTokens; ++i) {
             if (sv == kMetaPieces[i]) return int32_t(i);
         }
-        auto it = core->added_str2idx.find(std::string(s, slen));
+        auto it = core->added_str2idx.find(std::string_view(s, size_t(slen)));
         if (it != core->added_str2idx.end()) return core->added_tokens[it->second].id;
     } else if (PyBytes_Check(p)) {
         core->ensure_piece2id();
@@ -1434,18 +1434,6 @@ static PyObject* PyTokenizer_get_added_tokens(PyTokenizer* self, PyObject*) {
     });
 }
 
-static PyObject* PyTokenizer_get_special_tokens(PyTokenizer* self, PyObject*) {
-    PyRef out(PyList_New(0));
-    if (!out) return nullptr;
-    for (const auto& st : self->core->added_tokens) {
-        if (!st.special) continue;
-        PyRef item(Py_BuildValue("(s#iOO)", st.content.data(), Py_ssize_t(st.content.size()), st.id,
-                                 st.lstrip ? Py_True : Py_False, st.rstrip ? Py_True : Py_False));
-        if (!item || PyList_Append(out.p, item.p) < 0) return nullptr;
-    }
-    return out.release();
-}
-
 static PyObject* PyTokenizer_set_added_tokens(PyTokenizer* self, PyObject* specs) {
     if (!self->core->set_added_tokens(specs)) return nullptr;
     Py_RETURN_NONE;
@@ -1500,7 +1488,6 @@ static PyMethodDef PyTokenizer_methods[] = {
     {"set_seed", BP_CFUNC_CAST(PyTokenizer_set_seed), METH_O, nullptr},
     {"_set_added_tokens", BP_CFUNC_CAST(PyTokenizer_set_added_tokens), METH_O, nullptr},
     {"get_added_tokens", BP_CFUNC_CAST(PyTokenizer_get_added_tokens), METH_NOARGS, nullptr},
-    {"get_special_tokens", BP_CFUNC_CAST(PyTokenizer_get_special_tokens), METH_NOARGS, nullptr},
     {"is_special_token_id", BP_CFUNC_CAST(PyTokenizer_is_special_token_id), METH_O, nullptr},
     {"to_bytes", BP_CFUNC_CAST(PyTokenizer_to_bytes), METH_NOARGS, nullptr},
     {"_load_buffer", BP_CFUNC_CAST(PyTokenizer_load_buffer), METH_O, nullptr},

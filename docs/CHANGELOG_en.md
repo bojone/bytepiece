@@ -15,6 +15,10 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
   - **Metric trade-off**: Prioritizing BPB shifts a small fraction of slots from short symbol pairs with very cheap subtokens (e.g., `'= '`) toward longer words with costlier subtokens, slightly trimming uniform compression (`B/Tok`) versus `0.8.2` (96 MB mixed 4.467 → 4.365; 900 MB 5.019 → 4.984) while remaining well ahead of all baselines;
   - **Regression anchor fix**: Restored `LEGACY_SHA256` in `test_regression.py` to `477be14c...` (the `np.log` JSON-loading path; an intermediate commit had mistakenly recorded the `std::log` hash, which differs only on a 1-ULP `ppp` tie).
 
+### Optimizations & Simplifications
+- **Faster, leaner pruning & loading**: `retokenize_counts` and `deletion_costs` share `build_unigram_trie`; the miniature DP uses a uniform Trie-stepping loop with leaner backpointer buffers and guards against no-op rounds at `target+1`. `TokenizerCore::init` drops redundant Trie re-initialization (~14% faster 200k JSON loading); special-token lookup uses a transparent-comparator `std::map` with zero-allocation `string_view` queries; removed the Python-shadowed C++ `get_special_tokens`.
+- **Self-contained tests & cross-validation**: Removed the assertion-free `tiktoken` demo from `test_special_fix.py`; added a pure-Python mathematical reference cross-check for exact deletion-NLL pruning in `test_audit_round2.py` (duplicate subwords, `target+1` boundary, >255-byte pieces, multi-size export).
+
 ### Evaluation & Documentation
 - **Established dual evaluation metrics: compression + `BPB`**: Uniform-cost compression is labeled **`B/Tok` (Bytes-Per-Token, higher is better)** in tables, joined by cross-entropy code length **`BPB` (Bits-Per-Byte, labeled `Bit/B`, $`-\frac{1}{L}\sum_i \log_2 p(w_i)`$, lower is better)**. `docs/run_benchmark.py` reports heldout compression and BPB for all trainable models—both Unigram and BPE (BPB is skipped in randomized-sampling mode; pretrained `tiktoken` without public training data reports compression only):
   - **Unigram models**: Use native generative log-probabilities, excluding sentinel-`0.0` special tokens and SP `<0xXX>` placeholders, renormalized by $`\ln Z`$ (removing SP/HF's post-pruning truncation penalty), and matching SentencePiece's internal per-character `<unk>` lattice cost exactly;
@@ -85,5 +89,5 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ### Benchmarks, Tests & Documentation
 - Added a one-command reproducible benchmark script (`docs/run_benchmark.py`) on HuggingFace Chinese/English Wikipedia and GitHub Python.
-- Established 10 test suites (52-group parameter matrix, 13,000 fuzz iterations, perfect-sampling statistical exactness, SHA256 regression anchors) plus ASan + UBSan / LSan / TSan stress runners.
+- Established 10 test suites (51-group parameter matrix, 13,000 fuzz iterations, perfect-sampling statistical exactness, SHA256 regression anchors) plus ASan + UBSan / LSan / TSan stress runners.
 - Bilingual Chinese & English documentation across `README`, `guide`, `algorithm`, `implementation`, `benchmarks`, and `tests/README`; `cibuildwheel` cross-platform wheel CI with PyPI OIDC publishing.

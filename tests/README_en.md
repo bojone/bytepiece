@@ -9,7 +9,7 @@ This directory contains only the lightweight test scripts shipped with the sourc
 Install the current package and optional test dependencies, then run from the **repository root**:
 
 ```bash
-pip install . sentencepiece protobuf tokenizers tiktoken transformers jinja2
+pip install . sentencepiece protobuf tokenizers transformers jinja2
 python tests/run_all.py                  # run all 10 test suites
 python tests/run_all.py test_full_api.py # run a specific suite
 ```
@@ -19,15 +19,15 @@ python tests/run_all.py test_full_api.py # run a specific suite
 | Script | Coverage |
 | :--- | :--- |
 | `run_guide_examples.py` | Automatically extracts and executes all 32 Python example blocks across `docs/guide.md` (16) and `docs/guide_en.md` (16) |
-| `test_all_params.py` | **52-group full parameter matrix** (every parameter, boundary value, and invalid-input check on all public classes/methods) |
+| `test_all_params.py` | **51-group full parameter matrix** (every parameter, boundary value, and invalid-input check on all public classes/methods) |
 | `test_full_api.py` | **36 API test groups** (module functions, Trainer, Tokenizer loading/serialization, batching/offsets/truncation/padding/tensors, ecosystem export) |
 | `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, BNLM rare-char fallback & UTF-8 validity |
 | `test_roadmap.py` | Millisecond binary `mmap` loading, `pickle`, per-document lossless HF export parity, templates/FIM/chat, char & byte offsets, streaming decode |
-| `test_audit_round2.py` | Batch error-state reset across calls, added-token removal cleanup, empty/mixed/duplicate piece inputs, `order=1` training |
-| `test_special_fix.py` | Special-token allow/block lists, `split_special_tokens`, and behavior comparison against `tiktoken` |
+| `test_audit_round2.py` | Batch error-state reset across calls, added-token removal cleanup, empty/mixed/duplicate piece inputs, `order=1` training, and exact deletion-NLL pruning cross-checked against a pure-Python reference |
+| `test_special_fix.py` | Special-token allow/block lists and `split_special_tokens` matching controls |
 | `test_sampling.py` | **Perfect-sampling statistical check** (exhaustive segmentation enumeration vs. TVD / KL divergence), cross-thread seed determinism, extreme `alpha` (`1e308`/`NaN`/`inf`) guards, and SP export regression on partial / non-UTF-8 / colliding vocabularies |
 | `stress_fuzz.py` | **13,000 fuzz iterations** (random bytes/sampling/HF parity, special-token injection, truncation/padding, corrupted binary headers, `order 1..7` training determinism) |
-| `test_regression.py` | **Open-corpus regression anchor** (SHA256 over 1,500 open ZH/EN/Code samples using a `.bpk` model, consistent across NumPy versions); when the WuDao corpus and legacy baseline exist locally, additionally verifies the `0.6.3` historical SHA256 and exact 14,100-piece training match |
+| `test_regression.py` | **Open-corpus regression anchor** (SHA256 over 1,500 open ZH/EN/Code samples using a `.bpk` model, consistent across NumPy versions); when the WuDao corpus and legacy 80k model exist locally, additionally verifies legacy-model inference SHA256 and WuDao 10k training SHA256 (`ensure_unicode` on/off) |
 
 > Tests automatically detect a sibling `../tmp/` workspace (override with the `BYTEPIECE_WORK` environment variable) and reuse cached models/corpora when available. In a fresh external checkout without caches, tests fall back to tiny built-in corpus training or skip external-corpus checks gracefully.
 

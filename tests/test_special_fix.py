@@ -1,12 +1,10 @@
-"""Special-token matching controls and behavioral comparison against tiktoken.
-Exercises allowlists, blocklists, and split_special_tokens, contrasting BytePiece defaults
-with tiktoken's strict anti-injection encode and encode_ordinary modes.
+"""Special-token matching controls: allowlists, blocklists, and split_special_tokens.
+Exercises default matching, explicit allow/block sets, 'all' blocking, and plain-text splitting.
 
 Blogs:
 - https://kexue.fm/archives/9752
 """
 
-import tiktoken
 from bytepiece import Tokenizer
 
 bp = Tokenizer()
@@ -48,29 +46,3 @@ except ValueError:
     pass
 
 print('BYTEPIECE_SPECIAL_FIX_OK')
-
-ranks = {bytes([i]): i for i in range(256)}
-specials = {'<a>': 256, '<b>': 257}
-tk = tiktoken.Encoding(name='test_bp',
-                       pat_str=r'(?s).',
-                       mergeable_ranks=ranks,
-                       special_tokens=specials)
-
-print('--- tiktoken vs bytepiece ---')
-print('tiktoken default encode("<a>") raises:', end=' ')
-try:
-    tk.encode('x<a>y')
-    print('NO')
-except ValueError as e:
-    print('YES ->', e)
-print('bytepiece default encode("<a>"):', bp.encode('x<a>y'))
-print('tiktoken encode_ordinary("<a>"):', tk.encode_ordinary('x<a>y')[:6], '...')
-tk_allow = tk.encode('x<a>y<b>z', allowed_special={'<a>'}, disallowed_special=())
-bp_allow = bp.encode('x<a>y<b>z', allowed_special={'<a>'})
-print('tiktoken encode("<a><b>", allowed_special={"<a>"}, disallowed_special=()):', tk_allow[1])
-print('tiktoken encode("<a><b>", allowed_special={"<a>"}) raises on <b>: YES')
-print('bytepiece encode("<a><b>", allowed_special={"<a>"}):', bp_allow[1])
-tk_none = tk.encode('x<a>y', disallowed_special=set())
-bp_none = bp.encode('x<a>y', disallowed_special=set())
-print('tiktoken encode("<a>", disallowed_special=set()):', tk_none[1])
-print('bytepiece encode("<a>", disallowed_special=set()):', bp_none[1])

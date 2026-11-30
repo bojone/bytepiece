@@ -15,6 +15,10 @@
   - **指标权衡说明**：该准则以最小化 BPB 为最高优先级，会让少量名额从“子词极便宜的短符号对”（如 `'= '`）转向“子词较贵的长词”，因此等权压缩率（`B/Tok`）较 `0.8.2` 略有回调（96 MB 混合 4.467 → 4.365，900 MB 5.019 → 4.984），仍显著高于所有对比基线；
   - **回归锚点修正**：更正 `test_regression.py` 旧词表推理锚点 `LEGACY_SHA256`（`0.8.2` 中间提交误记为 `std::log` 路径哈希，现恢复为 JSON 加载 `np.log` 路径的 `477be14c...`，仅差 `ppp` 1 ULP 平局）。
 
+### 优化与简化
+- **剪枝与加载精简提速**：`retokenize_counts` 与 `deletion_costs` 共用 `build_unigram_trie`，微型 DP 统一 Trie 步进循环并精简回溯缓冲，修复 `target+1` 近目标空转；`TokenizerCore::init` 去除重复 Trie 初始化（200k JSON 加载提速约 14%）；特殊符号索引改用透明比较器 `std::map`，按 `string_view` 零堆分配查找；移除被 Python 遮蔽的 C++ `get_special_tokens`。
+- **测试自包含与交叉验证**：`test_special_fix.py` 移除无断言的 `tiktoken` 打印对照；`test_audit_round2.py` 新增精确删除熵损的纯 Python 数学参考实现逐位对照（覆盖重复子词、`target+1` 边界、超长词与多档导出）。
+
 ### 评测体系与文档
 - **确立压缩率 + `BPB` 双指标评测标准**：等权压缩率统一以 **`B/Tok`（Bytes-Per-Token，越高越好）** 为表头单位，并新增交叉熵码长 **`BPB`（Bits-Per-Byte，表头单位 `Bit/B`，$`-\frac{1}{L}\sum_i \log_2 p(w_i)`$，越低越好）**。`docs/run_benchmark.py` 对所有可训练模型（Unigram 与 BPE）自动输出留出集压缩率与 BPB（随机采样模式不计 BPB；无公开训练语料的 `tiktoken` 仅评压缩率）：
   - **Unigram 模型**：读取生成对数概率，剔除哨兵分数为 `0.0` 的特殊 token 与 SP `<0xXX>` 占位符后统一做 $`\ln Z`$ 重归一化（消除 SP/HF 剪枝截断后的未归一化惩罚），并严格对齐 SP 内部 `<unk>` 逐字符代价；
@@ -85,5 +89,5 @@
 
 ### 基准、测试与文档
 - 新增基于 HuggingFace 中英维基与 GitHub Python 开源语料的一键复现脚本 `docs/run_benchmark.py`。
-- 建立 10 套正式测试套件（52 组全参数矩阵、13,000 轮模糊压测、完美采样统计分布检验、SHA256 回归锚点）及 ASan + UBSan / LSan / TSan 压测脚本。
+- 建立 10 套正式测试套件（51 组全参数矩阵、13,000 轮模糊压测、完美采样统计分布检验、SHA256 回归锚点）及 ASan + UBSan / LSan / TSan 压测脚本。
 - 全套文档中英双语化：`README`、`guide`、`algorithm`、`implementation`、`benchmarks`、`tests/README`；接入 `cibuildwheel` 跨平台 wheel 构建与 PyPI OIDC 自动发布。
