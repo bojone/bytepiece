@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过 **Byte-based N-gram Language Model（BNLM）** 无监督训练获得高压缩率词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`0.8.3` 开发中，相对上一版 `0.8.2`）**：词表截断升级为**精确删除熵损（$`\Delta\mathrm{NLL}`$）**准则，分 4 轮几何步长最小化交叉熵损失，96 MB～10 GB 各档词表的 `BPB` 全面下降（10 GB 50k 降幅 **2.21%**）；同时确立压缩率（`B/Tok`）与交叉熵码长（`BPB`）双指标评测体系（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`0.8.3`，相对上一版 `0.8.2`）**：词表截断升级为**精确删除熵损（$`\Delta\mathrm{NLL}`$）**准则，分 4 轮几何步长最小化交叉熵损失，96 MB～10 GB 各档词表的 `BPB` 全面下降（10 GB 50k 降幅 **2.21%**）；同时确立压缩率（`B/Tok`）与交叉熵码长（`BPB`）双指标评测体系（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
@@ -30,7 +30,7 @@ BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设�
 
 BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy` 和 `tqdm`；从源码构建仅需支持 C++17 的编译器（gcc/clang/MSVC）：
 ```bash
-pip install -U bytepiece   # 或 pip install bytepiece==0.8.2
+pip install -U bytepiece   # 或 pip install bytepiece==0.8.3
 pip install .              # 或在源码目录下从源码构建安装
 ```
 可选依赖：Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`。
@@ -92,7 +92,7 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 |  | 训练时间↓ | 峰值内存↓ | 中文 B/Tok↑ | 代码 B/Tok↑ | 混合 B/Tok↑ | 混合 Bit/B↓ | 中文单线程↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.3（开发中）** | **3.14 秒** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
+| **BytePiece 0.8.3（最新版）** | **3.14 秒** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
 | SP-Unigram `0.2.3`（流式全量） | 60.99 秒 | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
 | SP-BPE `0.2.3`（默认空白切分） | 9.24 秒 | 1,683 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 17.6 MB/s |
 | SP-BPE-Raw `0.2.3`（关空白切分） | 22.77 秒 | 3,577 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 17.8 MB/s |

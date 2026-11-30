@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [0.8.3] - Unreleased
+## [0.8.3] - 2026-11-30
 
 ### Algorithm & Training
 - **Vocabulary truncation upgraded to the exact deletion-NLL criterion ($`\Delta\mathrm{NLL}`$)**: Truncation beyond `max_vocab_size` no longer cuts by raw frequency in one shot. For each candidate piece, the best alternative segmentation is found with its whole-piece edge forbidden, and the exact total NLL increase $`\Delta\mathrm{NLL}(w)`$ from deleting it (including subword count transfer and global renormalization) is evaluated. Pieces are kept in descending $`\Delta\mathrm{NLL}`$ over 4 geometric rounds with per-round count redistribution:

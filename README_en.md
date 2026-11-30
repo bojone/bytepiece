@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 bytes without whitespace, punctuation, or newline pre-tokenization, learns high-compression vocabularies via an unsupervised **Byte-based N-gram Language Model (BNLM)**, and natively supports linear-time **perfect randomized tokenization (Perfect Sampling)**.
 
-**What's new (`0.8.3` in development, vs. previous `0.8.2`)**: Vocabulary truncation upgrades to the **exact deletion-NLL ($`\Delta\mathrm{NLL}`$)** criterion with 4 geometric rounds to directly minimize cross-entropy loss, lowering `BPB` across every corpus scale from 96 MB to 10 GB (up to **2.21%** at 10 GB / 50k); also establishes the dual compression (`B/Tok`) + cross-entropy (`BPB`) evaluation standard (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
+**What's new (`0.8.3`, vs. previous `0.8.2`)**: Vocabulary truncation upgrades to the **exact deletion-NLL ($`\Delta\mathrm{NLL}`$)** criterion with 4 geometric rounds to directly minimize cross-entropy loss, lowering `BPB` across every corpus scale from 96 MB to 10 GB (up to **2.21%** at 10 GB / 50k); also establishes the dual compression (`B/Tok`) + cross-entropy (`BPB`) evaluation standard (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
 
 ## Documentation
 
@@ -30,7 +30,7 @@ BytePiece's compression advantage comes from its **BNLM training algorithm** (or
 
 BytePiece supports Python 3.8+ and only requires `numpy` and `tqdm` at runtime; building from source needs only a C++17 compiler (gcc/clang/MSVC):
 ```bash
-pip install -U bytepiece   # or pip install bytepiece==0.8.2
+pip install -U bytepiece   # or pip install bytepiece==0.8.3
 pip install .              # or build and install from source
 ```
 Optional dependencies: `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, and `transformers` for the `PreTrainedTokenizerFast` adapter.
@@ -92,7 +92,7 @@ Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English W
 
 |  | Training Time↓ | Peak Memory↓ | ZH B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ | ZH 1-thread↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.3 (in development)** | **3.14s** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
+| **BytePiece 0.8.3 (latest)** | **3.14s** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
 | SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
 | SP-BPE `0.2.3` (whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 17.6 MB/s |
 | SP-BPE-Raw `0.2.3` (no whitespace split) | 22.77s | 3,577 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 17.8 MB/s |

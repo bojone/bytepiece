@@ -2,7 +2,7 @@
 
 # Benchmarks & Reproducible Evaluation
 
-This document summarizes measured training speed, peak memory, tokenization throughput, compression (`B/Tok`), and cross-entropy (`BPB`) for the **latest BytePiece (`0.8.3`, in development)** against mainstream tokenizer libraries, along with the `0.6.3` → `0.8.3` evolution. Except for the WuDao heldout set in Section 3.4 and the explicitly labeled historical archive in Section 7, **all experiments use public HuggingFace open datasets** and can be reproduced with [`docs/run_benchmark.py`](run_benchmark.py).
+This document summarizes measured training speed, peak memory, tokenization throughput, compression (`B/Tok`), and cross-entropy (`BPB`) for the **latest BytePiece (`0.8.3`)** against mainstream tokenizer libraries, along with the `0.6.3` → `0.8.3` evolution. Except for the WuDao heldout set in Section 3.4 and the explicitly labeled historical archive in Section 7, **all experiments use public HuggingFace open datasets** and can be reproduced with [`docs/run_benchmark.py`](run_benchmark.py).
 
 ---
 
@@ -15,7 +15,7 @@ This document summarizes measured training speed, peak memory, tokenization thro
   - `sentencepiece 0.2.3` (C++; `0.1.99` retained as an old-vs-new control, see Sections 3.1 & 6.3);
   - `tokenizers 0.23.3` (Rust; `0.21.1` also referenced), `tiktoken 0.14.0` (Rust; `0.9.0` also referenced);
   - `mistral-common 1.13.1` (`tekken v11`, Rust), public Qwen3 / Qwen2.5 vocabularies;
-  - BytePiece **`0.8.3` (in development: exact deletion-NLL pruning)**, with `0.8.2` / `0.8.1` / `0.8.0` / `0.6.3` retained for evolution comparison;
+  - BytePiece **`0.8.3` (latest: exact deletion-NLL pruning)**, with `0.8.2` / `0.8.1` / `0.8.0` / `0.6.3` retained for evolution comparison;
   - `PreTrainedTokenizerFast` adapter verified compatible with `transformers 5.24.1`.
 - **Compression (`B/Tok`, higher is better)**: `raw UTF-8 bytes / encoded tokens` (without BOS/EOS or other special tokens), assigning every token a uniform cost of `1`. **Mixed compression** is **`total bytes / total tokens`** across the three 8 MB heldout sets (ZH, EN, Code)—not the arithmetic mean of per-domain ratios. Evaluated for all models, including pretrained `tiktoken o200k_base`.
 - **Cross-Entropy (`BPB`, in `Bit/B`, lower is better)**: Computed over the deterministic token sequence as $`\text{BPB} = -\frac{1}{L}\sum_{i=1}^N \log_2 p(w_i)`$, factoring as $`(\text{B/Tok})^{-1} \times (\text{Bit/Tok})`$—capturing both token count and probability mass while naturally penalizing vocabulary bloat via $`\sum_w p(w) = 1`$. **All trainable models (Unigram and BPE) are evaluated on both compression and BPB**; pretrained `tiktoken` without public training data reports compression only, and randomized-sampling mode skips BPB. Unigram models use generative probabilities after sentinel exclusion and $`\ln Z`$ renormalization, while BPE models use empirical token frequencies fitted on the training split outside the training timer (first-order empirical entropy), with penalties for unseen characters and zero-count tokens (see [Section 3.5](#35-cross-entropy-bpb-compression--vocabulary-scaling) for full conventions and audits).
@@ -114,7 +114,7 @@ This section records the `0.8.0` pure C++ engineering rewrite baseline (behavior
 
 | Library / Algorithm | Actual Vocab | Train Time↓ | Peak RSS↓ | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **BytePiece 0.8.3 (in development)** | 50,000 | **3.14 s** | **957 MB** | **4.359** | 4.106 | **4.667** | **4.365** | **2.9629** |
+| **BytePiece 0.8.3 (latest)** | 50,000 | **3.14 s** | **957 MB** | **4.359** | 4.106 | **4.667** | **4.365** | **2.9629** |
 | SP-Unigram `0.1.99` (legacy) | 50,000 | 51.34 s | 3,142 MB | 4.184 | 3.931 | 2.352 | 3.266 | 3.1061 |
 | SP-Unigram `0.2.3` (latest) | 50,000 | 60.99 s | 1,884 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
 | SP-BPE `0.1.99` (legacy, whitespace split) | 50,000 | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
@@ -128,7 +128,7 @@ This section records the `0.8.0` pure C++ engineering rewrite baseline (behavior
 
 | Library / Algorithm | ZH 1T↑ | ZH Long 1T↑ | EN 1T↑ | Code 1T↑ | Batch ZH/EN/Code↑ | Flat ZH/EN/Code↑ |
 | :--- | ---: | ---: | ---: | ---: | :---: | :---: |
-| **BytePiece 0.8.3 (in development)** | **61.2** | **80.4** | **27.7** | **35.5** | **306.8 / 194.3 / 291.9** | **660.9 / 343.6 / 674.5** |
+| **BytePiece 0.8.3 (latest)** | **61.2** | **80.4** | **27.7** | **35.5** | **306.8 / 194.3 / 291.9** | **660.9 / 343.6 / 674.5** |
 | SP-Unigram `0.1.99` (legacy) | 11.8 | 14.2 | 7.8 | 6.9 | 104.7 / 91.4 / 49.5 | - |
 | SP-Unigram `0.2.3` (latest) | 31.9 | 41.3 | 17.4 | 18.9 | 138.2 / 123.1 / 74.8 | - |
 | SP-BPE `0.1.99` (legacy) | 6.3 | 7.8 | 2.2 | 2.5 | 81.5 / 37.8 / 28.2 | - |
@@ -251,17 +251,17 @@ Scaling training data on the same open shards (1:1:1 ZH/EN/Code mix, 32 threads)
 
 | Train Size | Target Vocab | Library / Algorithm | Train Time↓ | Peak RSS↓ | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **96 MB** | 50k | **BytePiece 0.8.3 (in development)** | **3.14 s** | **957 MB** | **4.359** | 4.106 | **4.667** | **4.365** | **2.9629** |
+| **96 MB** | 50k | **BytePiece 0.8.3 (latest)** | **3.14 s** | **957 MB** | **4.359** | 4.106 | **4.667** | **4.365** | **2.9629** |
 | | | SP-Unigram `0.1.99` / `0.2.3` | 51.34 / 60.99 s | 3,142 / 1,884 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.1061 / 3.0984 |
 | | | SP-BPE `0.1.99` (legacy) | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
 | | | SP-BPE `0.2.3` / Raw | 9.24 / 22.77 s | 1,683 / 3,577 MB | 4.266 / 4.187 | 4.243 / **4.607** | 2.473 / 3.786 | 3.431 / 4.167 | 3.1758 / 3.0510 |
 | | | HF BPE / Unigram `0.23.3` | 28.00 / 44.72 s | 2,931 / 2,842 MB | 4.025 / 3.986 | 4.075 / 3.095 | 3.614 / 3.031 | 3.893 / 3.319 | 3.0644 / 3.2428 |
-| **300 MB** | 50k | **BytePiece 0.8.3 (in development)** | **7.82 s** | **1,474 MB** | **4.404** | 4.280 | **4.922** | **4.519** | **2.8943** |
+| **300 MB** | 50k | **BytePiece 0.8.3 (latest)** | **7.82 s** | **1,474 MB** | **4.404** | 4.280 | **4.922** | **4.519** | **2.8943** |
 | | | SP-Unigram `0.1.99` / `0.2.3` | 139.63 / 227.44 s | 9,423 / 5,675 MB | 4.193 | 3.965 | 2.369 | 3.287 | 3.0914 / 3.0860 |
 | | | SP-BPE `0.1.99` (legacy) | Not run (est. >30 min) | - | - | - | - | - | - |
 | | | SP-BPE `0.2.3` / Raw | 26.05 / 70.76 s | 3,933 / 9,945 MB | 4.238 / 4.157 | 4.261 / **4.628** | 2.484 / 3.820 | 3.436 / 4.176 | 3.1688 / 3.0434 |
 | | | HF BPE / Unigram `0.23.3` | 63.61 / 92.73 s | 6,145 / 3,330 MB | 4.007 / 3.973 | 4.091 / 2.982 | 3.633 / 2.893 | 3.900 / 3.216 | 3.0576 / 3.2884 |
-| **900 MB** | 100k | **BytePiece 0.8.3 (in development)** | **22.65 s** | **3,977 MB** | **4.897** | 4.685 | **5.428** | **4.984** | **2.7702** |
+| **900 MB** | 100k | **BytePiece 0.8.3 (latest)** | **22.65 s** | **3,977 MB** | **4.897** | 4.685 | **5.428** | **4.984** | **2.7702** |
 | | | SP-Unigram `0.1.99` / `0.2.3` | 394.41 / 201.47 s | 28,201 / 10,035 MB | 4.371 | 4.128 | 2.301 | 3.313 | - / 2.9795 |
 | | | SP-BPE `0.1.99` (legacy) | Not run (est. >1.5 h) | - | - | - | - | - | - |
 | | | SP-BPE `0.2.3` / Raw | 79.12 / 225.18 s | 11,239 / 28,720 MB | 4.687 / 4.599 | 4.553 / **5.140** | 2.543 / 4.069 | 3.631 / 4.561 | 3.0454 / 2.9011 |
