@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 import bytepiece
-from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
+from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor, _core,
                        IncrementalDecoder, convert_to_bytepiece)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -447,11 +447,24 @@ def test_cross_line_chunks():
     ok('cross-line tokens, ring-buffer full-length Viterbi & >255B piece fallback')
 
 
+def test_viterbi_ties_across_backtrack_modes():
+    # 'a' + 'ba' ties with 'ab' + 'a'. Upstream Viterbi prefers the longer final piece.
+    pieces = [(b'a', 3, 0.0), (b'ab', 4, 0.0), (b'ba', 5, 0.0), (b'x' * 255, 6, 0.0)]
+    tok = _core.CoreTokenizer(pieces)
+    for blocks in (1, 258):
+        prefix = b'x' * (255 * blocks)
+        ids, offsets = tok.encode(prefix + b'aba', return_offsets=True)
+        assert ids == [6] * blocks + [3, 5]
+        assert offsets[-2:] == [(len(prefix), len(prefix) + 1), (len(prefix) + 1, len(prefix) + 3)]
+    ok('Viterbi score ties with sparse bytes and both backpointer widths')
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         print("[Group 1] Module & helpers")
         test_module_and_helpers()
         test_cross_line_chunks()
+        test_viterbi_ties_across_backtrack_modes()
         print("[Group 2] Trainer & save")
         test_trainer_and_save(tmp)
         print("[Group 3] Tokenizer loading & lookup")

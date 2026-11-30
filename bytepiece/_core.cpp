@@ -345,6 +345,137 @@ struct Segmentation {
     }
 };
 
+constexpr int32_t kMaxCompactPieceLength = 255;
+constexpr int32_t kMaxNodeBacktrackBytes = 64 * 1024;
+constexpr uint32_t kBacktrackNodeMask = (1u << 24) - 1;
+
+struct ReverseNode {
+    double score;
+    int32_t parent;
+    int32_t base;
+};
+
+struct ReverseTrie {
+    int32_t max_len = 0;
+    size_t ring_size = 1;
+    RootEntry root[kNumBytes];
+    std::vector<ReverseNode> nodes;
+    std::vector<int32_t> ids;
+    std::vector<int32_t> pairs;
+
+    bool empty() const { return nodes.empty(); }
+
+    void build(TrieEntries reversed_entries) {
+        DoubleArrayTrie trie;
+        trie.build(std::move(reversed_entries));
+        max_len = trie.max_len;
+        while (ring_size <= size_t(max_len)) ring_size <<= 1;
+        std::copy_n(trie.root, kNumBytes, root);
+        nodes.resize(trie.size);
+        ids.resize(trie.size);
+        for (size_t i = 0; i < trie.size; ++i) {
+            nodes[i] = {trie.fwd_score[i], trie.check[i], trie.base[i]};
+            ids[i] = trie.val[i].id;
+        }
+        pairs.resize(kNumBytes * kNumBytes, -1);
+        for (size_t b = 0; b < kNumBytes; ++b) {
+            if (!root[b].has_long) continue;
+            for (size_t c = 0; c < kNumBytes; ++c)
+                pairs[b * kNumBytes + c] = trie.step(root[b].node, uint8_t(c));
+        }
+    }
+};
+
+template <bool Compact, bool WithOffsets>
+static int32_t viterbi_decode(const ReverseTrie& trie, const uint8_t* text, int32_t n,
+                              Segmentation& seg, Ids& out, Offsets* offsets,
+                              int64_t byte_base, bool last) {
+    if (n <= 0) return 0;
+    if constexpr (Compact) {
+        if (seg.best_len.size() <= size_t(n)) seg.best_len.resize(size_t(n) + 1);
+    } else if (seg.best_node.size() <= size_t(n)) {
+        seg.best_node.resize(size_t(n) + 1);
+    }
+    uint8_t* __restrict best_len = seg.best_len.data();
+    auto* __restrict best_node = reinterpret_cast<uint32_t*>(seg.best_node.data());
+    const auto* nodes = trie.nodes.data();
+    const auto* pairs = trie.pairs.data();
+    const size_t ring_size = trie.ring_size;
+    const size_t mask = ring_size - 1;
+    // Mirroring the ring makes all incoming scores addressable relative to prefix.
+    double ring[2 * (kMaxCompactPieceLength + 1)];
+    ring[0] = ring[ring_size] = 0.0;
+    auto remember = [&](int32_t e, int32_t len, int32_t node) {
+        if constexpr (Compact) best_len[e] = uint8_t(len);
+        else best_node[e] = (uint32_t(len) << 24) | (uint32_t(node) & kBacktrackNodeMask);
+    };
+
+    const auto& first = trie.root[text[0]];
+    ring[1] = ring[1 + ring_size] = first.id >= 0 ? 0.0 + first.score : NEG_INF;
+    remember(1, 1, first.node);
+    auto scan = [&](int32_t begin, int32_t end, auto at_start) {
+        for (int32_t e = begin; e <= end; ++e) {
+            const double* prefix = ring + ring_size + (size_t(e - 1) & mask);
+            const auto& root = trie.root[text[e - 1]];
+            double best = root.id >= 0 ? *prefix + root.score : NEG_INF;
+            int32_t best_piece = 1;
+            int32_t winner = root.node;
+            int32_t node = pairs[(size_t(text[e - 1]) << 8) | text[e - 2]];
+            for (int32_t len = 2; node >= 0; ++len) {
+                const auto& entry = nodes[node];
+                const double candidate = prefix[1 - len] + entry.score;
+                // Longest wins ties, matching start-to-end Viterbi's earliest start.
+                if (candidate >= best) {
+                    best = candidate;
+                    best_piece = len;
+                    winner = node;
+                }
+                if (at_start(e, len)) break;
+                const uint32_t next = uint32_t(entry.base) ^ text[e - len - 1];
+                if (nodes[next].parent != node) break;
+                node = int32_t(next);
+            }
+            const size_t dest = size_t(e) & mask;
+            ring[dest] = ring[dest + ring_size] = best;
+            remember(e, best_piece, winner);
+        }
+    };
+    const int32_t prologue = std::min(n, trie.max_len);
+    scan(2, prologue, [](int32_t e, int32_t len) { return e == len; });
+    scan(prologue + 1, n, [](int32_t, int32_t) { return false; });
+    if (ring[size_t(n) & mask] == NEG_INF) return -1;
+
+    auto len_at = [&](int32_t e) {
+        if constexpr (Compact) return int32_t(best_len[e]);
+        else return int32_t(best_node[e] >> 24);
+    };
+    int32_t end_pos = n;
+    if (!last) {
+        while (end_pos > n - trie.max_len) end_pos -= len_at(end_pos);
+    }
+    const size_t old_size = out.size();
+    for (int32_t e = end_pos; e > 0;) {
+        const int32_t s = e - len_at(e);
+        int32_t id;
+        if constexpr (Compact) {
+            id = trie.root[text[s]].id;
+            if (s + 1 < e) {
+                int32_t node = pairs[(size_t(text[e - 1]) << 8) | text[e - 2]];
+                for (int32_t i = e - 3; i >= s; --i) node = int32_t(uint32_t(nodes[node].base) ^ text[i]);
+                id = trie.ids[node];
+            }
+        } else {
+            id = trie.ids[best_node[e] & kBacktrackNodeMask];
+        }
+        out.push_back(id);
+        if constexpr (WithOffsets) offsets->emplace_back(byte_base + s, byte_base + e);
+        e = s;
+    }
+    std::reverse(out.begin() + old_size, out.end());
+    if constexpr (WithOffsets) std::reverse(offsets->end() - (out.size() - old_size), offsets->end());
+    return end_pos;
+}
+
 template <bool Sample, bool Reverse = true, bool Checked = true, bool WithOffsets = false>
 static int32_t unigram_decode(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n,
                               Segmentation& seg, Ids& out, Offsets* offsets = nullptr, int64_t base = 0,
@@ -571,6 +702,7 @@ static inline bool is_space_byte(uint8_t c) {
 
 struct TokenizerCore {
     DoubleArrayTrie trie, special_trie;
+    ReverseTrie reversed_trie;
     std::deque<std::string> owned_strings;
     std::vector<PieceSlot> pieces;
     std::vector<PyObject*> py_pieces, py_ids;
@@ -725,6 +857,19 @@ struct TokenizerCore {
             if (pieces[i].len > 1 && !pieces[i].is_str)
                 trie.root[uint8_t(pieces[i].ptr[0])].has_long = 1;
         }
+        if (trie.max_len > 1 && trie.max_len <= kMaxCompactPieceLength) {
+            TrieEntries reversed;
+            reversed.reserve(pieces.size() - kNumMetaTokens);
+            for (size_t i = kNumMetaTokens; i < pieces.size(); ++i) {
+                const auto& p = pieces[i];
+                if (!p.len || p.is_str) continue;
+                if (p.len > uint32_t(trie.max_len) || !std::isfinite(scores[i])) return;
+                std::string key(p.ptr, p.len);
+                std::reverse(key.begin(), key.end());
+                reversed.emplace_back(std::move(key), TrieVal{scores[i], int32_t(i), p.len});
+            }
+            if (!reversed.empty()) reversed_trie.build(std::move(reversed));
+        }
     }
 
     bool set_added_tokens(PyObject* specs_obj) {
@@ -802,6 +947,13 @@ struct TokenizerCore {
     template <bool WithOffsets>
     int32_t decode_chunk(const uint8_t* bytes, int32_t n, bool last, int64_t base, const EncodeParams& params,
                          SplitMix64& rng, Segmentation& seg, Ids& out, Offsets* offs) const {
+        if (params.alpha < 0 && !reversed_trie.empty()) {
+            // A 32-bit backpointer skips a second trie walk on short inputs.
+            // Long inputs keep the existing one-byte-per-position bound.
+            if (n <= kMaxNodeBacktrackBytes && reversed_trie.nodes.size() <= size_t(kBacktrackNodeMask) + 1)
+                return viterbi_decode<false, WithOffsets>(reversed_trie, bytes, n, seg, out, offs, base, last);
+            return viterbi_decode<true, WithOffsets>(reversed_trie, bytes, n, seg, out, offs, base, last);
+        }
         if (trie.xor_padded) {
             return params.alpha < 0
                 ? unigram_decode<false, true, false, WithOffsets>(trie, bytes, n, seg, out, offs, base, params.alpha, &rng, last)
