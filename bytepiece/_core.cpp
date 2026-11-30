@@ -1987,6 +1987,21 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
 
 using PieceCounts = std::vector<std::pair<std::string, uint64_t>>;
 
+static double build_unigram_trie(const PieceCounts& vocab, DoubleArrayTrie& trie) {
+    double total = 0;
+    TrieEntries entries;
+    entries.reserve(vocab.size());
+    for (size_t id = 0; id < vocab.size(); ++id) {
+        const auto& [piece, count] = vocab[id];
+        total += count;
+        entries.emplace_back(piece, TrieVal{std::log(double(count)), int32_t(id), uint32_t(piece.size())});
+    }
+    const double log_total = std::log(total);
+    for (auto& kv : entries) kv.second.score -= log_total;
+    trie.build(std::move(entries));
+    return total;
+}
+
 static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
                                                  size_t max_piece_length, uint64_t min_count, int n_threads) {
     n_threads = std::clamp(n_threads, 1, 32);
@@ -2005,20 +2020,8 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
     }
 
     auto retokenize_counts = [&](const PieceCounts& vocab, const PieceCounts& items) {
-        double total = 0;
-        TrieEntries entries;
-        entries.reserve(vocab.size());
-        for (size_t id = 0; id < vocab.size(); ++id) {
-            const auto& [piece, count] = vocab[id];
-            total += count;
-            double score = std::log(static_cast<double>(count));
-            entries.emplace_back(piece, TrieVal{score, int32_t(id), uint32_t(piece.size())});
-        }
-        const double log_total = std::log(total);
-        for (auto& kv : entries) kv.second.score -= log_total;
         DoubleArrayTrie trie;
-        trie.build(std::move(entries));
-
+        build_unigram_trie(vocab, trie);
         std::vector<std::vector<uint64_t>> partial(n_threads, std::vector<uint64_t>(vocab.size(), 0));
         parallel_for(items.size(), n_threads, [&](size_t i, int tid) {
             thread_local Segmentation seg;
@@ -2054,23 +2057,9 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
     };
 
     auto deletion_costs = [&](const PieceCounts& vocab) {
-        double total = 0;
-        TrieEntries entries;
-        entries.reserve(vocab.size());
-        for (size_t id = 0; id < vocab.size(); ++id) {
-            const auto& [piece, count] = vocab[id];
-            total += count;
-            entries.emplace_back(piece, TrieVal{std::log(double(count)), int32_t(id), uint32_t(piece.size())});
-        }
-        const double log_total = std::log(total);
-        std::vector<double> log_probs(vocab.size());
-        for (size_t id = 0; id < vocab.size(); ++id) {
-            log_probs[id] = std::log(double(vocab[id].second)) - log_total;
-            entries[id].second.score -= log_total;
-        }
         DoubleArrayTrie trie;
-        trie.build(std::move(entries));
-
+        const double total = build_unigram_trie(vocab, trie);
+        const double log_total = std::log(total);
         std::vector<double> costs(vocab.size(), std::numeric_limits<double>::infinity());
         parallel_for(vocab.size(), n_threads, [&](size_t i, int) {
             const std::string& w = vocab[i].first;
@@ -2078,50 +2067,37 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
             if (n <= 1) return;
             const auto* text = reinterpret_cast<const uint8_t*>(w.data());
             thread_local std::vector<double> dp;
-            thread_local std::vector<int32_t> cnt, prev, prev_node;
+            thread_local std::vector<int32_t> prev, prev_id;
+            thread_local std::vector<std::pair<int32_t, int32_t>> mult;
             if (dp.size() < size_t(n + 1)) {
                 dp.resize(n + 1);
-                cnt.resize(n + 1);
                 prev.resize(n + 1);
-                prev_node.resize(n + 1);
+                prev_id.resize(n + 1);
             }
             std::fill_n(dp.begin(), n + 1, NEG_INF);
             dp[0] = 0.0;
-            cnt[0] = 0;
             for (int32_t s = 0; s < n; ++s) {
-                auto relax = [&](int32_t e, int32_t node, double sc) {
-                    if (s == 0 && e == n) return;
-                    if (dp[s] + sc > dp[e]) {
+                int32_t node = trie.root[text[s]].node;
+                for (int32_t e = s + 1; e <= n && node >= 0; ++e) {
+                    const double sc = trie.fwd_score[node];
+                    if (!(s == 0 && e == n) && sc != NEG_INF && dp[s] + sc > dp[e]) {
                         dp[e] = dp[s] + sc;
-                        cnt[e] = cnt[s] + 1;
                         prev[e] = s;
-                        prev_node[e] = node;
+                        prev_id[e] = trie.val[node].id;
                     }
-                };
-                const RootEntry& r = trie.root[text[s]];
-                if (r.id >= 0) relax(s + 1, r.node, r.score);
-                if (!r.has_long || s + 1 >= n) continue;
-                const uint8_t* p = text + s + 1;
-                uint32_t next = uint32_t(r.base) ^ *p;
-                if (next >= trie.size || trie.check[next] != r.node) continue;
-                int32_t node = int32_t(next);
-                if (trie.fwd_score[node] != NEG_INF) relax(s + 2, node, trie.fwd_score[node]);
-                for (int32_t e = s + 3; ++p < text + n; ++e) {
-                    node = trie.step(node, *p);
-                    if (node < 0) break;
-                    if (trie.fwd_score[node] != NEG_INF) relax(e, node, trie.fwd_score[node]);
+                    if (e < n) node = trie.step(node, text[e]);
                 }
             }
-            thread_local std::vector<std::pair<int32_t, int32_t>> mult;
             mult.clear();
-            for (int32_t e = n; e > 0; e = prev[e]) {
-                const int32_t id = trie.val[prev_node[e]].id;
+            int32_t k = 0;
+            for (int32_t e = n; e > 0; e = prev[e], ++k) {
+                const int32_t id = prev_id[e];
                 auto it = std::find_if(mult.begin(), mult.end(), [&](const auto& kv) { return kv.first == id; });
                 if (it != mult.end()) it->second += 1;
                 else mult.emplace_back(id, 1);
             }
-            const double f = double(vocab[i].second), extra = std::max(0, cnt[n] - 1);
-            double cost = f * log_probs[i] + (total + extra * f) * std::log1p(extra * f / total);
+            const double f = double(vocab[i].second), extra = k - 1;
+            double cost = f * (std::log(f) - log_total) + (total + extra * f) * std::log1p(extra * f / total);
             for (const auto& [id, m] : mult) {
                 const double cu = double(vocab[id].second), mf = m * f;
                 cost -= cu * std::log1p(mf / cu) + mf * std::log((cu + mf) / total);
@@ -2133,8 +2109,7 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
 
     compact(keep, drop);
     auto rank = [](const auto& kv) {
-        return std::make_tuple(kv.first.size() > 1, -int64_t(kv.second),
-                               -int64_t(kv.first.size()), kv.first);
+        return std::make_tuple(-int64_t(kv.second), -int64_t(kv.first.size()), kv.first);
     };
     constexpr int kPruneRounds = 4;
     std::vector<PieceCounts> finals;
@@ -2142,7 +2117,8 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
         const size_t target = mvs > int64_t(kNumMetaTokens) ? size_t(mvs - kNumMetaTokens) : 0;
         for (int r = 1; r <= kPruneRounds && keep.size() > target; ++r) {
             const double ratio = std::pow(double(target) / keep.size(), 1.0 / (kPruneRounds - r + 1));
-            const size_t step = r == kPruneRounds ? target : std::max(target, size_t(std::llround(keep.size() * ratio)));
+            const size_t step = r == kPruneRounds ? target
+                                : std::clamp(size_t(std::llround(keep.size() * ratio)), target, keep.size() - 1);
             auto costs = deletion_costs(keep);
             std::vector<size_t> idx(keep.size());
             std::iota(idx.begin(), idx.end(), 0);

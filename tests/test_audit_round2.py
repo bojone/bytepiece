@@ -1,13 +1,16 @@
 """Targeted regression tests for state management and vocabulary edge cases.
 Verifies batch error indices reset across calls, removed added tokens clear caches and
-piece slots, and empty, mixed-type, or duplicate vocabularies behave consistently.
+piece slots, empty/mixed/duplicate vocabularies behave consistently, and exact deletion-NLL
+pruning matches a pure-Python mathematical reference.
 
 Blogs:
 - https://kexue.fm/archives/9752
 """
 
+import math
 import warnings
-from bytepiece import Tokenizer, Trainer
+from collections import Counter
+from bytepiece import Tokenizer, Trainer, _core
 
 
 def test_stale_batch_errors():
@@ -90,8 +93,97 @@ def test_build_items_and_order1():
     print('PASS 3. Empty/mixed/dup piece inputs & BNLM order=1 training roundtrip')
 
 
+def _ref_prune_nll(pieces, sizes, max_len, rounds=4):
+
+    def viterbi(vocab, s, ban_self=False):
+        log_total = math.log(sum(vocab.values()))
+        lp = {k: (math.log(v) - log_total) if v > 0 else -math.inf for k, v in vocab.items()}
+        n = len(s)
+        dp, path = [-math.inf] * (n + 1), [[] for _ in range(n + 1)]
+        dp[0] = 0.0
+        for i in range(n):
+            for j in range(i + 1, n + 1):
+                if ban_self and i == 0 and j == n:
+                    continue
+                sub = s[i:j]
+                if sub in lp and dp[i] + lp[sub] > dp[j]:
+                    dp[j], path[j] = dp[i] + lp[sub], path[i] + [sub]
+        return path[n]
+
+    def retok(vocab, items):
+        out = Counter()
+        for s, c in items.items():
+            for u in viterbi(vocab, s):
+                out[u] += c
+        return out
+
+    def compact(vocab, dropped):
+        if vocab and dropped:
+            rc = retok(vocab, dropped)
+            for k in vocab:
+                vocab[k] += rc[k]
+        while vocab:
+            prev = len(vocab)
+            rc = retok(vocab, vocab)
+            vocab = Counter({k: rc[k] for k in vocab if rc[k] > 0})
+            if len(vocab) == prev:
+                return vocab
+
+    pieces = Counter(dict(pieces))
+    for b in range(256):
+        pieces.setdefault(bytes([b]), 1)
+    keep = Counter({k: v for k, v in pieces.items() if len(k) == 1 or len(k) <= max_len})
+    drop = Counter({k: v for k, v in pieces.items() if k not in keep})
+    keep = compact(keep, drop)
+    finals = []
+    for mvs in sizes:
+        target = max(0, mvs - 3)
+        for r in range(1, rounds + 1):
+            if len(keep) <= target:
+                break
+            total, costs = sum(keep.values()), {}
+            for w, cw in keep.items():
+                if len(w) == 1:
+                    costs[w] = math.inf
+                    continue
+                alt = viterbi(keep, w, ban_self=True)
+                k, pw = len(alt), cw / total
+                g = cw * math.log(pw) + (total + (k - 1) * cw) * math.log1p((k - 1) * pw)
+                for u, m in Counter(alt).items():
+                    cu, pu = keep[u], keep[u] / total
+                    g -= (cu + m * cw) * math.log(pu + m * pw) - cu * math.log(pu)
+                costs[w] = g
+            ratio = (target / len(keep))**(1.0 / (rounds - r + 1))
+            step = target if r == rounds else math.floor(len(keep) * ratio + 0.5)
+            step = min(len(keep) - 1, max(target, step))
+            order = sorted(keep, key=lambda w: (-costs[w], -keep[w], -len(w), w))
+            drop = Counter({w: keep[w] for w in order[step:]})
+            keep = compact(Counter({w: keep[w] for w in order[:step]}), drop)
+        finals.append(dict(keep))
+    return finals
+
+
+def test_exact_deletion_nll_pruning():
+    cases = [
+        ([(b'a', 5000), (b'b', 300), (b'ab', 900), (b'ba', 200), (b'aba', 180), (b'bab', 150),
+          (b'abab', 140), (b'aaaa', 400), (b'aa', 900)], [263, 261], 36, [259, 256]),
+        ([(b'x', 100), (b'y', 90), (b'z', 80), (b'xy', 70), (b'yz', 60), (b'xyz', 55), (b'zz', 50),
+          (b'xzz', 45), (b'zzy', 40)], [260], 36, [257]),
+        ([(b'a' * 300, 50), (b'a' * 150, 80), (b'a', 500), (b'b', 300), (b'ab', 200),
+          (b'ab' * 130, 40)], [262], 1000, [259]),
+    ]
+    for pieces, sizes, max_len, expected_lens in cases:
+        got1 = _core.prune_pieces(pieces, sizes, max_piece_length=max_len, min_count=1, workers=1)
+        got4 = _core.prune_pieces(pieces, sizes, max_piece_length=max_len, min_count=1, workers=4)
+        assert got1 == got4, 'pruning must be thread-count independent'
+        assert [dict(o) for o in got4] == _ref_prune_nll(pieces, sizes, max_len)
+        assert [len(o) for o in got4] == expected_lens
+    print('PASS 4. Exact deletion-NLL pruning matches Python reference (dups, target+1, >255B)')
+
+
 if __name__ == '__main__':
     test_stale_batch_errors()
     test_added_tokens_removal()
     test_build_items_and_order1()
+    test_exact_deletion_nll_pruning()
     print('ALL AUDIT ROUND-2 TESTS PASSED!')
