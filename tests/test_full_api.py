@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 import bytepiece
-from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
+from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor, _core,
                        IncrementalDecoder, convert_to_bytepiece)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -447,11 +447,33 @@ def test_cross_line_chunks():
     ok('cross-line tokens, ring-buffer full-length Viterbi & >255B piece fallback')
 
 
+def test_viterbi_backtrack_boundaries():
+    # 'a' + 'ba' ties with 'ab' + 'a'. Upstream Viterbi prefers the longer final piece.
+    pieces = [(b'a', 3, 0.0), (b'ab', 4, 0.0), (b'ba', 5, 0.0), (b'z', 6, 0.0)]
+    for piece_length in (255, 256):
+        long_piece = b'x' + b'y' * (piece_length - 2) + b'w'
+        tok = _core.CoreTokenizer(pieces + [(long_piece, 7, 0.0)])
+        texts, expected = [], []
+        for length in (65535, 65536, 65537):
+            blocks, padding = divmod(length - 3, piece_length)
+            texts.append(long_piece * blocks + b'z' * padding + b'aba')
+            ids = [7] * blocks + [6] * padding + [3, 5]
+            offsets = [(start, start + piece_length) for start in range(0, blocks * piece_length, piece_length)]
+            offsets.extend((start, start + 1) for start in range(blocks * piece_length, length - 2))
+            offsets.append((length - 2, length))
+            expected.append((ids, offsets))
+            assert tok.encode(texts[-1], return_offsets=True) == expected[-1]
+        batch_ids, batch_offsets = tok.encode_batch(texts, return_offsets=True, num_threads=2)
+        assert list(zip(batch_ids, batch_offsets)) == expected
+    ok('Viterbi IDs, tie-breaking, and offsets at document and piece length boundaries')
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         print("[Group 1] Module & helpers")
         test_module_and_helpers()
         test_cross_line_chunks()
+        test_viterbi_backtrack_boundaries()
         print("[Group 2] Trainer & save")
         test_trainer_and_save(tmp)
         print("[Group 3] Tokenizer loading & lookup")
