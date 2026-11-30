@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import os
 import random
 import subprocess
@@ -220,19 +221,22 @@ def train_worker(args):
                 max_sentence_length=1 << 20,
                 minloglevel=2,
             )
-            corpus = iter(JsonlCorpus(train_file))
+
+            def line_chunks(lines_per_chunk: int = 32):
+                for text in JsonlCorpus(train_file):
+                    lines = text.splitlines(True)
+                    for i in range(0, len(lines), lines_per_chunk):
+                        yield ''.join(lines[i:i + lines_per_chunk])
+
             t0 = time.perf_counter()
             try:
-                spm.SentencePieceTrainer.train(sentence_iterator=corpus, **sp_kwargs)
+                spm.SentencePieceTrainer.train(sentence_iterator=iter(JsonlCorpus(train_file)),
+                                               **sp_kwargs)
             except RuntimeError:
-                # SP's large-corpus sampler needs file size on huge inputs; keep original newlines.
-                sp_input = out_dir / f'{args.worker}_input.txt'
-                with open(sp_input, 'w', encoding='utf-8') as f:
-                    for text in JsonlCorpus(train_file):
-                        f.write(text if text.endswith('\n') else text + '\n')
+                # SP's linear-space Unigram EM underflows on long space-free paragraphs; 32-line
+                # chunks avoid underflow while keeping internal '\n' (trailing '\n' gets stripped).
                 t0 = time.perf_counter()
-                spm.SentencePieceTrainer.train(input=str(sp_input), **sp_kwargs)
-                sp_input.unlink(missing_ok=True)
+                spm.SentencePieceTrainer.train(sentence_iterator=line_chunks(), **sp_kwargs)
         elif args.worker in ('hf_bpe', 'hf_unigram'):
             from tokenizers import (Tokenizer as HFTokenizer, models, trainers, pre_tokenizers,
                                     normalizers, decoders)
@@ -260,6 +264,7 @@ def train_worker(args):
             hf.save(str(out_dir / f'{args.worker}.json'))
 
         dt = time.perf_counter() - t0
+    fit_bpe_counts(args.worker, out_dir, train_file, args.threads)
     if args.worker == 'bytepiece':
         trainer.save(str(out_dir / 'bytepiece.bpk'), format='binary')
     stats = {
@@ -269,6 +274,41 @@ def train_worker(args):
         'tree_peak_rss_mb': round(monitor.peak_mb, 1) if monitor.peak_mb else None,
     }
     print('WORKER_RESULT ' + json.dumps(stats))
+
+
+def fit_bpe_counts(lib: str, out_dir: Path, train_file: Path, threads: int) -> None:
+    """Fit first-order token frequencies on the training split for deterministic BPE models."""
+    import numpy as np
+    if lib in ('sp_bpe', 'sp_bpe_raw'):
+        import sentencepiece as spm
+        sp = spm.SentencePieceProcessor(str(out_dir / f'{lib}.model'))
+        vocab_size = sp.vocab_size()
+        encode = lambda chunk: sp.encode(chunk, num_threads=threads)
+    elif lib == 'hf_bpe':
+        from tokenizers import Tokenizer as HFTokenizer
+        hf = HFTokenizer.from_file(str(out_dir / f'{lib}.json'))
+        vocab_size = hf.get_vocab_size()
+        encode = lambda chunk: [e.ids for e in hf.encode_batch(chunk, add_special_tokens=False)]
+    else:
+        return
+    counts = np.zeros(vocab_size, dtype=np.int64)
+    batch = []
+
+    def flush():
+        for ids in encode(batch):
+            counts[:] += np.bincount(np.asarray(ids, dtype=np.int64),
+                                     minlength=vocab_size)[:vocab_size]
+        batch.clear()
+
+    for text in JsonlCorpus(train_file):
+        batch.append(text)
+        if len(batch) >= 4096:
+            flush()
+    if batch:
+        flush()
+    counts[:3] = 0
+    nonzero = {str(i): int(c) for i, c in enumerate(counts) if c > 0}
+    (out_dir / f'{lib}_counts.json').write_text(json.dumps(nonzero), encoding='utf-8')
 
 
 def model_path(out_dir: Path, lib: str) -> Path:
@@ -399,6 +439,87 @@ def load_adapter(lib: str, path: Path, legacy_repo: str | None = None, sampling:
     }
 
 
+def model_logprobs(lib: str,
+                   path: Path,
+                   vocab_size: int,
+                   legacy_repo: str | None = None,
+                   sampling: bool = False):
+    """Return (log-prob array in nats, unk cost in nats, zero-count mask for BPE or None)."""
+    if sampling or lib == 'tiktoken_o200k':
+        return None
+    import numpy as np
+    if lib in ('sp_bpe', 'sp_bpe_raw', 'hf_bpe'):
+        counts_file = path.parent / f'{lib}_counts.json'
+        if not counts_file.exists():
+            return None
+        counts = np.zeros(vocab_size, dtype=np.float64)
+        for k, v in json.loads(counts_file.read_text(encoding='utf-8')).items():
+            counts[int(k)] = v
+        observed = counts > 0
+        ln_p = np.full(vocab_size, -np.inf)
+        ln_p[observed] = np.log(counts[observed]) - np.log(counts.sum())
+        # Shadowed BPE merges may have zero training count; charge them like an <unk> node.
+        penalty = float(ln_p[observed].min()) - 10.0
+        ln_p[~observed] = penalty
+        return ln_p, (penalty if lib.startswith('sp_') else None), ~observed
+    if lib == 'bytepiece_legacy':
+        tok = load_legacy_bytepiece(legacy_repo).Tokenizer(str(path))
+        counts = np.zeros(vocab_size, dtype=np.float64)
+        for p, c in tok._pieces.items():
+            counts[tok._piece2id[p]] = c
+        ln_p = np.full(vocab_size, -50.0)
+        ln_p[3:] = np.log(counts[3:]) - np.log(counts.sum())
+        return ln_p, None, None
+    if lib == 'bytepiece':
+        from bytepiece import Tokenizer
+        tok = Tokenizer(str(path))
+        ln_p = np.full(tok.vocab_size, -50.0)
+        normal = np.zeros(tok.vocab_size, dtype=bool)
+        for i in range(3, tok.vocab_size):
+            if not tok.is_special_token_id(i) and tok.id_to_piece(i) is not None:
+                ln_p[i] = tok.piece_score(tok.id_to_piece(i))
+                normal[i] = True
+    elif lib == 'sp_unigram':
+        import sentencepiece as spm
+        sp = spm.SentencePieceProcessor(str(path))
+        ln_p = np.array([sp.get_score(i) for i in range(sp.vocab_size())])
+        # <0xXX> byte-fallback entries carry a sentinel score of 0.0, not a probability.
+        normal = np.array(
+            [i >= 3 and not sp.id_to_piece(i).startswith('<0x') for i in range(len(ln_p))])
+    elif lib == 'hf_unigram':
+        vocab = json.loads(path.read_text(encoding='utf-8'))['model']['vocab']
+        ln_p = np.array([s for _, s in vocab])
+        # First 3 entries are <pad>/<bos>/<eos> with sentinel score 0.0.
+        normal = np.arange(len(ln_p)) >= 3
+    else:
+        return None
+    ln_p[normal] -= np.log(np.exp(ln_p[normal]).sum())
+    if lib == 'sp_unigram':
+        # SP inserts one <unk> lattice node per uncovered UTF-8 char, then splits it into <0xXX> on output.
+        return ln_p, float(ln_p[normal].min()) - 10.0, None
+    if lib == 'hf_unigram':
+        # <pad> (id=0) doubles as HF's unk output token; match its internal min_score - 10 lattice cost.
+        ln_p[0] = float(ln_p[normal].min()) - 10.0
+    return ln_p, None, None
+
+
+def sp_doc_nll(sp, ids, ln_p, unk_ln: float) -> float:
+    """Internal Viterbi NLL of a SentencePiece sequence (charging <unk> once per UTF-8 char)."""
+    pieces = [sp.id_to_piece(i) for i in ids]
+    tot, k = 0.0, 0
+    while k < len(pieces):
+        if pieces[k].startswith('<0x'):
+            raw = bytearray()
+            while k < len(pieces) and pieces[k].startswith('<0x'):
+                raw.append(int(pieces[k][3:5], 16))
+                k += 1
+            tot += float(unk_ln) * len(raw.decode('utf-8', errors='replace'))
+        else:
+            tot += float(unk_ln if ids[k] == 0 else ln_p[ids[k]])
+            k += 1
+    return -tot
+
+
 def time_speed(fn, nbytes: int, repeat: int = 3) -> float:
     fn()
     best = 0.0
@@ -441,14 +562,42 @@ def evaluate(args, slice_dir: Path, train_stats: dict):
                 norm = unicodedata.normalize('NFC', doc)
                 got = ad['decode'](ad['encode'](norm))
                 assert got == norm, f'{lib} failed lossless roundtrip on {domain}'
-        comp = {}
-        total_tokens = 0
+        bpt, bpb, zero_mask = {}, None, None
+        probs = model_logprobs(lib, path, ad['vocab_size'], args.legacy_repo, args.sampling)
+        if probs is not None:
+            import numpy as np
+            ln_p, unk_ln, zero_mask = probs
+            sp = None
+            if unk_ln is not None:
+                import sentencepiece as spm
+                sp = spm.SentencePieceProcessor(str(path))
+            bpb = {}
+        total_tokens, total_nll, penalty_tokens = 0, 0.0, 0
         for d in ('zh', 'en', 'code'):
-            n_tokens = sum(len(ids) for ids in ad['encode_batch'](eval_sets[d], args.threads))
-            comp[d] = round(sizes[d] / n_tokens, 3)
+            batch_ids = ad['encode_batch'](eval_sets[d], args.threads)
+            n_tokens = sum(len(ids) for ids in batch_ids)
+            bpt[d] = round(sizes[d] / n_tokens, 3)
             total_tokens += n_tokens
+            if bpb is not None:
+                if zero_mask is not None:
+                    penalty_tokens += sum(
+                        int(zero_mask[np.asarray(ids, dtype=np.int64)].sum()) for ids in batch_ids)
+                if sp is not None:
+                    dom_nll = sum(sp_doc_nll(sp, ids, ln_p, unk_ln) for ids in batch_ids)
+                else:
+                    dom_nll = -sum(
+                        float(ln_p[np.asarray(ids, dtype=np.int64)].sum()) for ids in batch_ids)
+                total_nll += dom_nll
+                bpb[d] = round(float(dom_nll) / math.log(2.0) / sizes[d], 4)
         mix_bytes = sum(sizes[d] for d in ('zh', 'en', 'code'))
-        comp['mixed'] = round(mix_bytes / total_tokens, 3)
+        bpt['mixed'] = round(mix_bytes / total_tokens, 3)
+        if bpb is not None:
+            bpb['mixed'] = round(float(total_nll) / math.log(2.0) / mix_bytes, 4)
+        if zero_mask is not None:
+            extra['bpe_fit'] = {
+                'train_zero_frac': round(float(zero_mask[3:].mean()), 4),
+                'eval_penalty_tokens': penalty_tokens,
+            }
         speed_1t = {
             d: round(time_speed(lambda: [ad['encode'](t) for t in docs], sizes[d]), 1)
             for d, docs in eval_sets.items()
@@ -484,7 +633,8 @@ def evaluate(args, slice_dir: Path, train_stats: dict):
             **train_stats.get(lib, {}),
             **extra,
             'vocab_size': ad['vocab_size'],
-            'compression': comp,
+            'bpt': bpt,
+            'bpb': bpb,
             'speed_1t_mbs': speed_1t,
             'speed_batch_mbs': speed_batch,
             'speed_flat_mbs': speed_flat,
@@ -505,18 +655,21 @@ def evaluate(args, slice_dir: Path, train_stats: dict):
 
 def print_report(results: dict) -> str:
     lines = [
-        '### Training & Compression',
+        '### Training, BPT & BPB',
         '',
         '| Library | Vocab | Train (s) | Peak RSS (MB) | Tree RSS (MB) | Load (ms) | '
-        'ZH B/tok | EN B/tok | Code B/tok | Mixed B/tok |',
-        '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+        'ZH BPT↑ | EN BPT↑ | Code BPT↑ | Mixed BPT↑ | Mixed BPB↓ |',
+        '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ]
     for lib, r in results.items():
-        c = r['compression']
+        c = r['bpt']
+        bpb = r.get('bpb')
+        bpb_str = f"{bpb['mixed']:.4f}" if bpb else '-'
         sec, rss = r.get('train_seconds', '-'), r.get('peak_rss_mb', '-')
         tree, load = r.get('tree_peak_rss_mb') or '-', r.get('load_ms', '-')
-        lines.append(f"| {lib} | {r['vocab_size']} | {sec} | {rss} | {tree} | {load} | "
-                     f"{c['zh']:.3f} | {c['en']:.3f} | {c['code']:.3f} | {c['mixed']:.3f} |")
+        lines.append(
+            f"| {lib} | {r['vocab_size']} | {sec} | {rss} | {tree} | {load} | "
+            f"{c['zh']:.3f} | {c['en']:.3f} | {c['code']:.3f} | {c['mixed']:.3f} | {bpb_str} |")
     lines += [
         '',
         '### Tokenization Throughput (MB/s)',

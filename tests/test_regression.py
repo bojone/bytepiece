@@ -21,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, SAMPLE_DOCS
 
 OPEN_SHA256 = '5f92cdaa3edf0374dd90077c08a66473e1a8847b88ecacc88bce0be65d4671af'
-LEGACY_SHA256 = '477be14c4e1a2a3667114096750f66b4cea1ac601696ec2d8bb4c99962b8ea98'
+# Stable across v0.8.0–v0.8.2; differs from v0.6.3 only on a 1-ULP tie ('ppp' -> 'p','pp' vs 'pp','p').
+LEGACY_SHA256 = '4798bd61ad2d635af38005942c22c066e48d15791b96d0065de0387b550657b5'
 # WuDao 10k training anchors (order=6, max_vocab_size=50000, min_count=32) under survivor-coalescing BNLM windows.
 TRAIN_EU_TRUE_SHA256 = '4758a9d1104d7c5b82b2771e0d7e78b9565073435784ec144994a0d413d27617'
 TRAIN_EU_FALSE_SHA256 = 'f8eba96c78e1e59908f967560fdbffd81aca4f79bc38897489e66bf86c03d225'
@@ -77,7 +78,7 @@ if __name__ == '__main__':
         ]
         digest = digest_docs(tok, edge + texts)
         print(f'[legacy] 10008 WuDao docs SHA256: {digest}')
-        assert digest == LEGACY_SHA256, 'hash mismatch vs v0.6.3!'
+        assert digest == LEGACY_SHA256, 'legacy-vocab inference hash mismatch!'
 
         nb = sum(len(t.encode()) for t in texts)
         t0 = time.perf_counter()
