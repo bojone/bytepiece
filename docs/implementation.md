@@ -132,7 +132,9 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 
 ### 4. 并行候选词剪枝（`cpp_prune_pieces`，`_core.cpp`）
 
-每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）：由 `retokenize_counts` 构建一次只读双数组 Trie（分值为 `log(count) - log(sum)`），复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊重切分与频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。整个过程与线程数无关，结果严格确定。
+每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）：由 `retokenize_counts` 构建一次只读双数组 Trie（分值为 `log(count) - log(sum)`），复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊重切分与频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。
+
+当去冗后的候选数仍超过目标词表时（v0.8.3 起），由 `deletion_costs` 对每个多字节词运行禁用整词边 $`(0 \to |w|)`$ 的微型 Viterbi DP（复用同一只读 Trie，`thread_local` 复用回溯缓冲），回溯最优替代切分并合并重复子词重数，用 `log1p` 数值稳定地算出精确删除熵损 $`\Delta\mathrm{NLL}(w)`$；随后分 `kPruneRounds = 4` 轮按几何步长降序截断，每轮调用 `compact` 回收频次并消除连带冗余词，既直接最小化 BPB 损失，又避免一次性硬切产生零频空槽位。整个过程与线程数无关，结果严格确定。
 
 ---
 

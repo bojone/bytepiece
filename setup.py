@@ -17,7 +17,7 @@ else:
     extra_link_args = ['-pthread']
 
 setup(name='bytepiece',
-      version='0.8.2',
+      version='0.8.3',
       python_requires='>=3.8',
       description='Smarter Byte-based Tokenizer',
       long_description=open('README_en.md', encoding='utf-8').read(),

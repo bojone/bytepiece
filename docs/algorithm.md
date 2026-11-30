@@ -123,7 +123,9 @@ $$\log p(c_i) = \log N(c_i) - \log N_0$$
 
 1. **频次与长度过滤**：保留全部 256 个单字节，以及满足 $`\mathrm{len}(w) \le L_{\max}`$（`max_piece_length`）且 $`\mathrm{count}(w) \ge c_{\min}`$（`min_count`）的 piece。被丢弃的 piece 用当前保留词表重新分词，将其频次累加到切分出的子 piece 上。
 2. **冗余词（Wasted Pieces）消除**：用保留词表构建 Unigram 模型 $`s(w) = \log \mathrm{count}(w) - \log \sum_{w'} \mathrm{count}(w')`$，对词表内每个 piece 自身做 Viterbi 分词。如果某个 piece $`w`$ 的最优切分不是它本身（即存在 $`w = w_1 \circ w_2 \circ \cdots`$ 使得 $`\prod_i p(w_i) > p(w)`$），说明它在任何情况下都不会被切出来，属于冗余项。将其移除并把频次分配给子词，迭代直到词表大小不再变化。
-3. **词表尺寸截断**：若词表仍超过 `max_vocab_size - 3`（预留 `<pad>`、`<bos>`、`<eos>`），按排序键 $`(\mathrm{len}(w) > 1,\; -\mathrm{count}(w),\; -\mathrm{len}(w),\; w)`$ 截断（单字节永远优先保留，其余按频次降序、同频次按长度降序），对截掉的词重新分配频次，并再次执行第 2 步冗余消除。传入多个目标尺寸时，按从大到小的顺序依次剪枝，一次训练即可导出多档词表。
+3. **词表尺寸截断（精确删除熵损准则，v0.8.3 起）**：若词表仍超过 `max_vocab_size - 3`（预留 `<pad>`、`<bos>`、`<eos>`），不再按裸频次截断，而是按**删除该词导致的全局负对数似然增量 $`\Delta\mathrm{NLL}(w)`$** 降序保留。设当前总词次为 $`N = \sum_{w'} c_{w'}`$、$`p_w = c_w / N`$；对每个多字节词 $`w`$，在禁用整词一条边的约束下求其最优替代切分 $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$（同一子词 $`u`$ 出现 $`m_u`$ 次，$`\sum_u m_u = k`$）。删除 $`w`$ 后，这 $`c_w`$ 次出现改由子词拼出，总词次增至 $`N + (k-1)c_w`$，所有幸存 token 概率同步重归一化，精确总 NLL 增量为：
+   $$\Delta\mathrm{NLL}(w) = c_w \ln p_w + \big[N + (k-1)c_w\big]\ln\Big(1 + (k-1)p_w\Big) - \sum_{u} \Big[(c_u + m_u c_w)\ln(p_u + m_u p_w) - c_u \ln p_u\Big]$$
+   由于总字节数不变，最小化 $`\Delta\mathrm{NLL}(w)`$ 即直接最小化交叉熵码长 BPB 的上升；其一阶展开恰为 $`c_w(\mathrm{PMI}(w) - 1)`$，其中 $`\mathrm{PMI}(w) = \ln\frac{p_w}{\prod_u p_u^{m_u}}`$。截断分 **4 轮**按几何步长缩至目标大小，每轮按 $`\Delta\mathrm{NLL}(w)`$ 降序（单字节恒为 $`+\infty`$ 优先保留，同分按 `(-count, -len, w)` 决胜）裁掉损失最小的一批，回收频次并执行第 2 步冗余消除后重算得分。传入多个目标尺寸时，按从大到小的顺序依次剪枝，一次训练即可导出多档词表。
 
 ---
 

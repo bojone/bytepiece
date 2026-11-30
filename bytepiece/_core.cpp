@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <queue>
 #include <string>
 #include <string_view>
@@ -2052,18 +2053,111 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
         }
     };
 
+    auto deletion_costs = [&](const PieceCounts& vocab) {
+        double total = 0;
+        TrieEntries entries;
+        entries.reserve(vocab.size());
+        for (size_t id = 0; id < vocab.size(); ++id) {
+            const auto& [piece, count] = vocab[id];
+            total += count;
+            entries.emplace_back(piece, TrieVal{std::log(double(count)), int32_t(id), uint32_t(piece.size())});
+        }
+        const double log_total = std::log(total);
+        std::vector<double> log_probs(vocab.size());
+        for (size_t id = 0; id < vocab.size(); ++id) {
+            log_probs[id] = std::log(double(vocab[id].second)) - log_total;
+            entries[id].second.score -= log_total;
+        }
+        DoubleArrayTrie trie;
+        trie.build(std::move(entries));
+
+        std::vector<double> costs(vocab.size(), std::numeric_limits<double>::infinity());
+        parallel_for(vocab.size(), n_threads, [&](size_t i, int) {
+            const std::string& w = vocab[i].first;
+            const int32_t n = int32_t(w.size());
+            if (n <= 1) return;
+            const auto* text = reinterpret_cast<const uint8_t*>(w.data());
+            thread_local std::vector<double> dp;
+            thread_local std::vector<int32_t> cnt, prev, prev_node;
+            if (dp.size() < size_t(n + 1)) {
+                dp.resize(n + 1);
+                cnt.resize(n + 1);
+                prev.resize(n + 1);
+                prev_node.resize(n + 1);
+            }
+            std::fill_n(dp.begin(), n + 1, NEG_INF);
+            dp[0] = 0.0;
+            cnt[0] = 0;
+            for (int32_t s = 0; s < n; ++s) {
+                auto relax = [&](int32_t e, int32_t node, double sc) {
+                    if (s == 0 && e == n) return;
+                    if (dp[s] + sc > dp[e]) {
+                        dp[e] = dp[s] + sc;
+                        cnt[e] = cnt[s] + 1;
+                        prev[e] = s;
+                        prev_node[e] = node;
+                    }
+                };
+                const RootEntry& r = trie.root[text[s]];
+                if (r.id >= 0) relax(s + 1, r.node, r.score);
+                if (!r.has_long || s + 1 >= n) continue;
+                const uint8_t* p = text + s + 1;
+                uint32_t next = uint32_t(r.base) ^ *p;
+                if (next >= trie.size || trie.check[next] != r.node) continue;
+                int32_t node = int32_t(next);
+                if (trie.fwd_score[node] != NEG_INF) relax(s + 2, node, trie.fwd_score[node]);
+                for (int32_t e = s + 3; ++p < text + n; ++e) {
+                    node = trie.step(node, *p);
+                    if (node < 0) break;
+                    if (trie.fwd_score[node] != NEG_INF) relax(e, node, trie.fwd_score[node]);
+                }
+            }
+            thread_local std::vector<std::pair<int32_t, int32_t>> mult;
+            mult.clear();
+            for (int32_t e = n; e > 0; e = prev[e]) {
+                const int32_t id = trie.val[prev_node[e]].id;
+                auto it = std::find_if(mult.begin(), mult.end(), [&](const auto& kv) { return kv.first == id; });
+                if (it != mult.end()) it->second += 1;
+                else mult.emplace_back(id, 1);
+            }
+            const double f = double(vocab[i].second), extra = std::max(0, cnt[n] - 1);
+            double cost = f * log_probs[i] + (total + extra * f) * std::log1p(extra * f / total);
+            for (const auto& [id, m] : mult) {
+                const double cu = double(vocab[id].second), mf = m * f;
+                cost -= cu * std::log1p(mf / cu) + mf * std::log((cu + mf) / total);
+            }
+            costs[i] = cost;
+        });
+        return costs;
+    };
+
     compact(keep, drop);
     auto rank = [](const auto& kv) {
         return std::make_tuple(kv.first.size() > 1, -int64_t(kv.second),
                                -int64_t(kv.first.size()), kv.first);
     };
+    constexpr int kPruneRounds = 4;
     std::vector<PieceCounts> finals;
     for (int64_t mvs : max_vocab_sizes) {
         const size_t target = mvs > int64_t(kNumMetaTokens) ? size_t(mvs - kNumMetaTokens) : 0;
-        if (keep.size() > target) {
-            std::sort(keep.begin(), keep.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
-            drop.assign(std::make_move_iterator(keep.begin() + target), std::make_move_iterator(keep.end()));
-            keep.resize(target);
+        for (int r = 1; r <= kPruneRounds && keep.size() > target; ++r) {
+            const double ratio = std::pow(double(target) / keep.size(), 1.0 / (kPruneRounds - r + 1));
+            const size_t step = r == kPruneRounds ? target : std::max(target, size_t(std::llround(keep.size() * ratio)));
+            auto costs = deletion_costs(keep);
+            std::vector<size_t> idx(keep.size());
+            std::iota(idx.begin(), idx.end(), 0);
+            std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
+                if (costs[a] != costs[b]) return costs[a] > costs[b];
+                return rank(keep[a]) < rank(keep[b]);
+            });
+            PieceCounts next_keep;
+            next_keep.reserve(step);
+            drop.clear();
+            drop.reserve(keep.size() - step);
+            for (size_t j = 0; j < idx.size(); ++j) {
+                (j < step ? next_keep : drop).push_back(std::move(keep[idx[j]]));
+            }
+            keep = std::move(next_keep);
             compact(keep, drop);
         }
         finals.push_back(keep);

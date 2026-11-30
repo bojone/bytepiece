@@ -8,11 +8,18 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ## [0.8.3] - Unreleased
 
+### Algorithm & Training
+- **Vocabulary truncation upgraded to the exact deletion-NLL criterion ($`\Delta\mathrm{NLL}`$)**: Truncation beyond `max_vocab_size` no longer cuts by raw frequency in one shot. For each candidate piece, the best alternative segmentation is found with its whole-piece edge forbidden, and the exact total NLL increase $`\Delta\mathrm{NLL}(w)`$ from deleting it (including subword count transfer and global renormalization) is evaluated. Pieces are kept in descending $`\Delta\mathrm{NLL}`$ over 4 geometric rounds with per-round count redistribution:
+  - **Lower BPB at every scale**: Mixed BPB drops from **2.9798 → 2.9629 (-0.57%)** at 96 MB (50k), **2.9311 → 2.8943 (-1.26%)** at 300 MB (50k), and **2.8069 → 2.7702 (-1.31%)** at 900 MB (100k); on 10 GB, the 50k / 100k / 150k / 200k tiers improve by **2.21% / 1.48% / 1.13% / 0.91%** (50k reaches **2.8103**), with simultaneous gains across ZH, EN, and Code;
+  - **Full slot utilization & speed**: Progressive redistribution eliminates newly redundant pieces, filling target vocabularies exactly (e.g., 50,000 / 100,000); training takes **3.14 s** at 96 MB (**957 MB** peak RSS), **7.82 s** at 300 MB, and **22.65 s** at 900 MB;
+  - **Metric trade-off**: Prioritizing BPB shifts a small fraction of slots from short symbol pairs with very cheap subtokens (e.g., `'= '`) toward longer words with costlier subtokens, slightly trimming uniform compression (`B/Tok`) versus `0.8.2` (96 MB mixed 4.467 → 4.365; 900 MB 5.019 → 4.984) while remaining well ahead of all baselines;
+  - **Regression anchor fix**: Restored `LEGACY_SHA256` in `test_regression.py` to `477be14c...` (the `np.log` JSON-loading path; an intermediate commit had mistakenly recorded the `std::log` hash, which differs only on a 1-ULP `ppp` tie).
+
 ### Evaluation & Documentation
 - **Established dual evaluation metrics: compression + `BPB`**: Uniform-cost compression is labeled **`B/Tok` (Bytes-Per-Token, higher is better)** in tables, joined by cross-entropy code length **`BPB` (Bits-Per-Byte, labeled `Bit/B`, $`-\frac{1}{L}\sum_i \log_2 p(w_i)`$, lower is better)**. `docs/run_benchmark.py` reports heldout compression and BPB for all trainable models—both Unigram and BPE (BPB is skipped in randomized-sampling mode; pretrained `tiktoken` without public training data reports compression only):
   - **Unigram models**: Use native generative log-probabilities, excluding sentinel-`0.0` special tokens and SP `<0xXX>` placeholders, renormalized by $`\ln Z`$ (removing SP/HF's post-pruning truncation penalty), and matching SentencePiece's internal per-character `<unk>` lattice cost exactly;
   - **BPE models** (`sp_bpe`, `sp_bpe_raw`, `hf_bpe`): Fit empirical token frequencies on the training split outside the training timer (first-order empirical entropy), charging zero-count shadowed "ghost tokens" `min_logprob - 10` and reporting fit diagnostics;
-- Updated Chinese & English `benchmarks` and `README` docs with dual-metric comparisons (including BPE vs. Unigram compression/BPB divergence and the English rank inversion), 50k–200k vocabulary scaling on a 10 GB open corpus, fair newline-preserving SP BPB at 900 MB, and an open-vocabulary `<unk>` & renormalization sensitivity audit (`algorithm` docs now also note BytePiece's closed byte-level normalization); updated the legacy-vocab inference anchor in `test_regression.py` with a note on the 1-ULP equiprobable tie.
+- Updated Chinese & English `benchmarks` and `README` docs with dual-metric comparisons (including BPE vs. Unigram compression/BPB divergence and the English rank inversion), 50k–200k vocabulary scaling on a 10 GB open corpus, fair newline-preserving SP BPB at 900 MB, and an open-vocabulary `<unk>` & renormalization sensitivity audit (`algorithm` docs now also note BytePiece's closed byte-level normalization).
 
 ---
 

@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 bytes without whitespace, punctuation, or newline pre-tokenization, learns high-compression vocabularies via an unsupervised **Byte-based N-gram Language Model (BNLM)**, and natively supports linear-time **perfect randomized tokenization (Perfect Sampling)**.
 
-**What's new (`0.8.2`, vs. previous `0.8.1`)**: Removes hard newline boundaries so cross-line structures like `:\n    ` merge naturally; training adopts 8 KB survivor-coalescing windows, while inference upgrades to full-segment exact decoding via a score ring buffer and 1-byte length backpointers—further improving compression, training speed, and long-text throughput while keeping legacy-model encodings bit-identical (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
+**What's new (`0.8.3` in development, vs. previous `0.8.2`)**: Vocabulary truncation upgrades to the **exact deletion-NLL ($`\Delta\mathrm{NLL}`$)** criterion with 4 geometric rounds to directly minimize cross-entropy loss, lowering `BPB` across every corpus scale from 96 MB to 10 GB (up to **2.21%** at 10 GB / 50k); also establishes the dual compression (`B/Tok`) + cross-entropy (`BPB`) evaluation standard (see the [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
 
 ## Documentation
 
@@ -92,14 +92,14 @@ Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English W
 
 |  | Training Time↓ | Peak Memory↓ | ZH B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ | ZH 1-thread↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.2 (latest)** | **3.77s** | **930 MB** | **4.398** | **4.820** | **4.467** | **2.9798** | **53.6 MB/s*** |
+| **BytePiece 0.8.3 (in development)** | **3.14s** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
 | SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
 | SP-BPE `0.2.3` (whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 17.6 MB/s |
 | SP-BPE-Raw `0.2.3` (no whitespace split) | 22.77s | 3,577 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 17.8 MB/s |
 | HF `tokenizers` BPE `0.23.3` | 28.00s | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72s | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
-> **Dual metrics**: Compression (`B/Tok`, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (`Bit/B`, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). Single-thread ZH/EN/Code throughput is **53.6 / 26.5 / 33.8 MB/s** (**76.4 MB/s** on long ZH docs; *measured under ~50% background load on the shared host, reaching ~60 MB/s on ZH when idle); 32-thread zero-copy `encode_batch_flat` reaches **523 / 293 / 554 MB/s**; single-thread perfect sampling reaches **28.8 / 9.6 / 8.9 MB/s** (**4–6×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes just **8.20 / 24.36 s**, reaching **4.618 / 5.019** mixed compression and **2.9311 / 2.8069** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
+> **Dual metrics**: Compression (`B/Tok`, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (`Bit/B`, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). `0.8.3` prunes by exact deletion NLL to prioritize `BPB` (down from `0.8.2`'s 2.9798, with uniform compression slightly trimmed to 4.365). Single-thread ZH/EN/Code throughput is **61.2 / 27.7 / 35.5 MB/s** (**80.4 MB/s** on long ZH docs); 32-thread zero-copy `encode_batch_flat` reaches **661 / 344 / 675 MB/s**; single-thread perfect sampling reaches **31.3 / 10.4 / 10.0 MB/s** (**4–6×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes just **7.82 / 22.65 s**, reaching **4.519 / 4.984** mixed compression and **2.8943 / 2.7702** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
 ## Download
 
