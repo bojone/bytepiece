@@ -92,14 +92,17 @@ Measured on open datasets (Xeon 8575C, 1:1:1 mix of Chinese Wikipedia, English W
 
 |  | Training Time↓ | Peak Memory↓ | ZH B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ | ZH 1-thread↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.9.0 (latest)** | **6.40s** | **936 MB** | **4.512** | **4.897** | **4.627** | **2.7987** | **61.2 MB/s** |
-| SP-Unigram `0.2.3` (streaming full) | 60.99s | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
-| SP-BPE `0.2.3` (whitespace split) | 9.24s | 1,683 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 17.6 MB/s |
-| SP-BPE-Raw `0.2.3` (no whitespace split) | 22.77s | 3,577 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 17.8 MB/s |
+| **BytePiece 0.9.0 (latest)** | **6.66s** | **910 MB** | 4.512 | 4.897 | 4.627 | **2.7987** | **61.2 MB/s** |
+| SP-Unigram `0.2.3` (default) | 70.32s | 1,885 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 26.5 MB/s |
+| SP-Unigram `0.2.3` (compression-tuned) | 91.79s | 2,417 MB | 4.505 | 4.473 | 4.435 | 2.8675 | 26.9 MB/s |
+| SP-BPE `0.2.3` (default) | 13.27s | 1,686 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 15.0 MB/s |
+| SP-BPE `0.2.3` (compression-tuned) | 13.05s | 2,333 MB | **4.639** | 4.507 | 4.507 | 2.9543 | 15.3 MB/s |
+| SP-BPE-Raw `0.2.3` (default, no whitespace split) | 28.42s | 3,579 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 14.7 MB/s |
+| SP-BPE-Raw `0.2.3` (compression-tuned, no whitespace split) | 27.48s | 4,775 MB | 4.614 | **5.280** | **4.892** | 2.8583 | 15.2 MB/s |
 | HF `tokenizers` BPE `0.23.3` | 28.00s | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72s | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
-> **Dual metrics**: Compression (`B/Tok`, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (`Bit/B`, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). `0.9.0` enables BOW/EOW boundary calibration by default, leading in BPB across all three domains as well as mixed compression. Single-thread ZH/EN/Code throughput is **61.2 / 27.7 / 35.5 MB/s** (**80.4 MB/s** on long ZH docs); 32-thread zero-copy `encode_batch_flat` reaches **661 / 344 / 675 MB/s**; single-thread perfect sampling reaches **31.3 / 10.4 / 10.0 MB/s** (**4.3–6.3×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes **16.08 / 42.44 s**, reaching **4.661 / 5.251** mixed compression and **2.7657 / 2.6254** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
+> **Dual metrics**: Compression (`B/Tok`, higher is better) is total UTF-8 bytes divided by total tokens across the ZH, EN, and Code heldout sets; `BPB` (`Bit/B`, lower is better) is the log-probability cross-entropy per byte (native generative probabilities for Unigram; first-order empirical entropy fitted on training-split frequencies for BPE; per-domain EN figures in the full table). `0.9.0` enables BOW/EOW boundary calibration by default; `run_benchmark.py` benchmarks both **default** and **compression-tuned** SP `0.2.3` side-by-side (relaxing script/number/whitespace-only split limits and using whitespace suffixes; see `benchmarks` §3.6 for the tuning process). Tuned greedy `SP-BPE-Raw` achieves higher uniform compression (`B/Tok`), while **BytePiece leads overall on cross-entropy (Mixed `BPB`), training speed, peak memory, and tokenization throughput**. Single-thread ZH/EN/Code throughput is **61.2 / 27.7 / 35.5 MB/s** (**80.4 MB/s** on long ZH docs); 32-thread zero-copy `encode_batch_flat` reaches **661 / 344 / 675 MB/s**; single-thread perfect sampling reaches **31.3 / 10.4 / 10.0 MB/s** (**4.3–6.3×** SP `0.2.3` full-lattice sampling). Scaling to 300 MB / 900 MB training data takes **16.05 / 42.44 s**, reaching **4.661 / 5.251** mixed compression and **2.7657 / 2.6254** Mixed BPB. For full multi-scale tables, randomized-tokenization benchmarks, and methodology, see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
 ## Download
 

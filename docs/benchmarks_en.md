@@ -17,7 +17,7 @@ This document summarizes measured training speed, peak memory, tokenization thro
   - `mistral-common 1.13.1` (`tekken v11`, Rust), public Qwen3 / Qwen2.5 vocabularies;
   - BytePiece **`0.9.0` (latest: explicit BOW/EOW boundary calibration + exact deletion-NLL pruning)**, with `0.8.3` / `0.8.2` / `0.8.1` / `0.8.0` / `0.6.3` retained for evolution comparison;
   - `PreTrainedTokenizerFast` adapter verified compatible with `transformers 5.24.1`.
-- **Compression (`B/Tok`, higher is better)**: `raw UTF-8 bytes / encoded tokens` (without BOS/EOS or other special tokens), assigning every token a uniform cost of `1`. **Mixed compression** is **`total bytes / total tokens`** across the three 8 MB heldout sets (ZH, EN, Code)—not the arithmetic mean of per-domain ratios. Evaluated for all models, including pretrained `tiktoken o200k_base`.
+- **Compression (`B/Tok`, higher is better)**: `raw UTF-8 bytes / encoded tokens` (without `<bos>`/`<eos>` or other special tokens), assigning every token a uniform cost of `1`. **Mixed compression** is **`total bytes / total tokens`** across the three 8 MB heldout sets (ZH, EN, Code)—not the arithmetic mean of per-domain ratios. Evaluated for all models, including pretrained `tiktoken o200k_base`.
 - **Cross-Entropy (`BPB`, in `Bit/B`, lower is better)**: Computed over the deterministic token sequence as $`\text{BPB} = -\frac{1}{L}\sum_{i=1}^N \log_2 p(w_i)`$, factoring as $`(\text{B/Tok})^{-1} \times (\text{Bit/Tok})`$—capturing both token count and probability mass while naturally penalizing vocabulary bloat via $`\sum_w p(w) = 1`$. **All trainable models (Unigram and BPE) are evaluated on both compression and BPB**; pretrained `tiktoken` without public training data reports compression only, and randomized-sampling mode skips BPB. Unigram models use generative probabilities after sentinel exclusion and $`\ln Z`$ renormalization, while BPE models use empirical token frequencies fitted on the training split outside the training timer (first-order empirical entropy), with penalties for unseen characters and zero-count tokens (see [Section 3.5](#35-cross-entropy-bpb-compression--vocabulary-scaling) for full conventions and audits).
 - **Throughput (`MB/s`)**: $`10^6`$ bytes/second, best of 3 runs. `1T` is single-threaded single-document encoding; `Batch` is 32-way parallel encoding returning `list[list[int]]` (32 C++ threads for `0.8.0` and SP/tiktoken; 32-process `fork` Pool for `0.6.3`, which has no native batch API); `Flat` is BytePiece `0.8.0`'s 32-thread zero-copy NumPy API `encode_batch_flat`.
 - **Training resources**: Each library trains in an **isolated subprocess**. Timing covers training + model saving only (module imports and trainer construction happen before the timer starts). We report both the main process's peak physical memory (Linux `VmHWM`, matching single-process C++/Rust libraries) and the **process-tree peak RSS** (parent + all child processes, sampled via `psutil` at 10 ms intervals with `VmHWM` as the floor), because `0.6.3` distributes Python dict shards across `multiprocessing` workers.
@@ -53,11 +53,11 @@ python docs/run_benchmark.py --skip-train --sampling               # randomized 
 python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
 ```
 
-Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (heldout MB per domain, default 8), `--vocab-size` (default 50000), `--min-count` (default 16), `--threads` (default `min(32, CPU cores)`, also caps HF Rayon), `--libs` (subset selection), `--legacy-repo` (enables `bytepiece_legacy` for `0.6.3` comparison plus a 600-doc cross-engine bit-exactness check), `--skip-train` (reuse trained models for evaluation only), `--data-dir` / `--out-dir` (default `docs/data` / `docs/results`, git-ignored). Missing optional libraries are skipped automatically.
+Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (heldout MB per domain, default 8), `--vocab-size` (default 50000), `--min-count` (default 16), `--threads` (default `min(32, CPU cores)`, also caps HF Rayon), `--no-boundary-calibration` (classic `0.8.3` two-pass BNLM), `--libs` (subset selection), `--legacy-repo` (enables `bytepiece_legacy` for `0.6.3` comparison plus a 600-doc cross-engine bit-exactness check), `--skip-train` (reuse trained models for evaluation only), `--data-dir` / `--out-dir` (default `docs/data` / `docs/results`, git-ignored). Missing optional libraries are skipped automatically.
 
 **Baseline fairness settings**:
 - **BytePiece `0.9.0` / `0.8.3` / `0.8.2` / `0.8.1` / `0.8.0` / `0.6.3`**: identical hyperparameters `order=6, max_piece_length=36, ensure_unicode=True, isolate_digits=False, batch_size=1000` (`0.9.0` defaults to `boundary_calibration=True`; pass `--no-boundary-calibration` to reproduce `0.8.3` bit-for-bit);
-- **SentencePiece `0.2.3`**: `train_extremely_large_corpus=True`, `byte_fallback=True`, NFC input preserving raw newlines, `identity` normalization, enlarged `max_sentence_length` to keep long documents. Besides the default whitespace-split `sp_bpe`, we also test **`sp_bpe_raw` with whitespace splitting disabled** (`split_by_whitespace=False`, giving BPE freedom to merge across words and indentation; unsupported on `0.1.99`, which crashes on `uint16_t` position limits). SP-Unigram fails with `isfinite` errors when whitespace splitting is disabled; on `>=900 MB`, feeding whole documents lets cross-line space-free strings (up to 11 KB) underflow SP's linear-space forward EM (`isfinite(score)`), so the script automatically retries with **streaming 32-line chunks within each document** (avoiding underflow while keeping 31/32 of `\n` inside chunks for training; native `input=file` or single-line splitting would strip trailing `\n` and drop newlines from the vocabulary entirely);
+- **SentencePiece `0.2.3`**: `byte_fallback=True`, NFC input preserving raw newlines, `identity` normalization, `add_dummy_prefix=False, remove_extra_whitespaces=False`, enlarged `max_sentence_length` to keep long documents. **The script benchmarks two configurations side-by-side by default**: (1) **Default settings** (`sp_unigram_default` / `sp_bpe_default` / `sp_bpe_raw_default`, preserving SP's out-of-the-box split behavior for users who rely on defaults); (2) **Compression-tuned settings** (`sp_unigram` / `sp_bpe` / `sp_bpe_raw`, enabling lossless compression-friendly flags `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True` to allow cross-script, alphanumeric, and pure-whitespace/indentation pieces, matching BytePiece's 36-byte cap—see Section 3.6 for the tuning ablations). Besides whitespace-split `sp_bpe` / `sp_unigram`, we also test **`sp_bpe_raw` with whitespace splitting disabled** (`split_by_whitespace=False`; unsupported on `0.1.99`, which crashes on `uint16_t` position limits). SP-Unigram fails with `isfinite` errors when whitespace splitting is disabled; on `>=900 MB`, feeding whole documents lets cross-line space-free strings (up to 11 KB) underflow SP's linear-space forward EM (`isfinite(score)`), so the script automatically retries with **streaming chunks of at most 32 lines and 2 KB (split at safe UTF-8 boundaries)** (avoiding both underflow and pathological lattice blowup on multi-KB single-line Wikitables while keeping internal `\n` for training; native `input=file` or single-line splitting would strip trailing `\n` and drop newlines from the vocabulary entirely);
 - **HF `tokenizers` `0.23.3`**: `NFC` + `ByteLevel` (GPT-2 regex pre-tokenization, full 256-byte alphabet). Its Unigram uses linear-space EM and panics with `likelihood is NAN` on unpre-tokenized paragraphs, so both BPE and Unigram train on regex pre-tokenized words;
 - **tiktoken `o200k_base`**: official pretrained vocabulary, evaluated as an inference-only baseline (`encode_ordinary`).
 
@@ -114,12 +114,15 @@ This section records the `0.8.0` pure C++ engineering rewrite baseline (behavior
 
 | Library / Algorithm | Actual Vocab | Train Time↓ | Peak RSS↓ | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **BytePiece 0.9.0 (latest)** | 50,000 | **6.66 s** | **910 MB** | **4.512** | 4.493 | **4.897** | **4.627** | **2.7987** |
-| SP-Unigram `0.1.99` (legacy) | 50,000 | 51.34 s | 3,142 MB | 4.184 | 3.931 | 2.352 | 3.266 | 3.1061 |
-| SP-Unigram `0.2.3` (latest) | 50,000 | 60.99 s | 1,884 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
-| SP-BPE `0.1.99` (legacy, whitespace split) | 50,000 | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
-| SP-BPE `0.2.3` (latest, whitespace split) | 50,000 | 9.24 s | 1,683 MB | 4.266 | 4.243 | 2.473 | 3.431 | 3.1758 |
-| SP-BPE-Raw `0.2.3` (no whitespace split) | 50,000 | 22.77 s | 3,577 MB | 4.187 | **4.607** | 3.786 | 4.167 | 3.0510 |
+| **BytePiece 0.9.0 (latest)** | 50,000 | **6.66 s** | **910 MB** | 4.512 | 4.493 | 4.897 | 4.627 | **2.7987** |
+| SP-Unigram `0.1.99` (legacy default splits) | 50,000 | 51.34 s | 3,142 MB | 4.184 | 3.931 | 2.352 | 3.266 | 3.1061 |
+| SP-Unigram `0.2.3` (default) | 50,000 | 70.32 s | 1,885 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
+| SP-Unigram `0.2.3` (compression-tuned, §3.6) | 50,000 | 91.79 s | 2,417 MB | 4.505 | 4.331 | 4.473 | 4.435 | 2.8675 |
+| SP-BPE `0.1.99` (legacy default splits) | 50,000 | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
+| SP-BPE `0.2.3` (default) | 50,000 | 13.27 s | 1,686 MB | 4.266 | 4.243 | 2.473 | 3.431 | 3.1758 |
+| SP-BPE `0.2.3` (whitespace split, tuned) | 50,000 | 13.05 s | 2,333 MB | **4.639** | 4.382 | 4.507 | 4.507 | 2.9543 |
+| SP-BPE-Raw `0.2.3` (default, no whitespace split) | 50,000 | 28.42 s | 3,579 MB | 4.187 | 4.607 | 3.786 | 4.167 | 3.0510 |
+| SP-BPE-Raw `0.2.3` (no whitespace split, tuned) | 50,000 | 27.48 s | 4,775 MB | 4.614 | **4.827** | **5.280** | **4.892** | 2.8583 |
 | HF `tokenizers` BPE `0.23.3` | 50,000 | 28.00 s | 2,931 MB | 4.025 | 4.075 | 3.614 | 3.893 | 3.0644 |
 | HF `tokenizers` Unigram `0.23.3` | 50,000 | 44.72 s | 2,842 MB | 3.986 | 3.095 | 3.031 | 3.319 | 3.2428 |
 | *Ref: tiktoken `o200k_base` `0.14.0` (200k pretrained)* | 200,019 | - | - | 3.118 | 4.301 | 4.094 | 3.762 | - |
@@ -130,18 +133,21 @@ This section records the `0.8.0` pure C++ engineering rewrite baseline (behavior
 | :--- | ---: | ---: | ---: | ---: | :---: | :---: |
 | **BytePiece 0.9.0 (inference identical to 0.8.3)** | **61.2** | **80.4** | **27.7** | **35.5** | **306.8 / 194.3 / 291.9** | **660.9 / 343.6 / 674.5** |
 | SP-Unigram `0.1.99` (legacy) | 11.8 | 14.2 | 7.8 | 6.9 | 104.7 / 91.4 / 49.5 | - |
-| SP-Unigram `0.2.3` (latest) | 31.9 | 41.3 | 17.4 | 18.9 | 138.2 / 123.1 / 74.8 | - |
+| SP-Unigram `0.2.3` (default) | 26.5 | 37.6 | 14.8 | 15.4 | 98.4 / 88.3 / 58.9 | - |
+| SP-Unigram `0.2.3` (compression-tuned) | 26.9 | 35.5 | 15.3 | 13.9 | 92.7 / 80.1 / 82.5 | - |
 | SP-BPE `0.1.99` (legacy) | 6.3 | 7.8 | 2.2 | 2.5 | 81.5 / 37.8 / 28.2 | - |
-| SP-BPE `0.2.3` (latest) | 17.6 | 19.0 | 4.1 | 4.6 | 124.7 / 70.7 / 53.9 | - |
-| SP-BPE-Raw `0.2.3` (no whitespace split) | 17.8 | 19.8 | 3.6 | 4.1 | 121.9 / 71.7 / 61.3 | - |
+| SP-BPE `0.2.3` (default) | 15.0 | 17.3 | 3.7 | 4.2 | 91.9 / 54.7 / 42.1 | - |
+| SP-BPE `0.2.3` (compression-tuned) | 15.3 | 16.7 | 3.8 | 3.4 | 103.7 / 58.1 / 45.1 | - |
+| SP-BPE-Raw `0.2.3` (default) | 14.7 | 16.7 | 3.6 | 4.0 | 92.6 / 55.3 / 46.1 | - |
+| SP-BPE-Raw `0.2.3` (compression-tuned) | 15.2 | 14.8 | 3.4 | 2.9 | 88.6 / 50.6 / 41.1 | - |
 | HF `tokenizers` BPE `0.23.3` | 3.2 | 3.9 | 2.7 | 2.4 | 23.4 / 31.1 / 28.1 | - |
 | HF `tokenizers` Unigram `0.23.3` | 2.1 | 3.1 | 2.1 | 1.6 | 8.9 / 6.9 / 5.2 | - |
 | *Ref: tiktoken `o200k_base` `0.14.0`* | 12.8 | 14.7 | 20.7 | 19.1 | 47.0 / 79.2 / 102.6 | - |
 
 **Key takeaways**:
-- **Training efficiency**: With boundary calibration enabled, `0.9.0` adds one re-segmentation pass over `0.8.3` (3.14 s / 957 MB, see Section 3.4), taking 6.40 s / 936 MB—still **3.6× faster** than `sp_bpe_raw` (equal boundary freedom) at **26%** of its peak memory, **1.4× faster** than default `sp_bpe`, **4.4× faster** than HF BPE `0.23.3`, and **9.5× faster** than SP-Unigram `0.2.3`.
-- **Compression & BPB**: `0.9.0` ranks first on Chinese (4.512), Code (4.897), **Mixed compression (4.627)**, and **Mixed BPB (2.7987)**, and **beats every baseline on BPB in all three domains** (EN BPB `2.8232` vs. `sp_bpe_raw`'s `2.9200`). On English uniform compression, boundary-free greedy BPE (`sp_bpe_raw`, 4.607) remains slightly higher because greedy BPE aggressively merges frequent phrases like `" of the "` to cut token counts directly. With only a 50k vocabulary, BytePiece already beats the 200k `o200k_base` on Chinese (31% fewer tokens) and Code (16% fewer tokens).
-- **Throughput**: `0.9.0` only changes training-time candidate generation; inference code and model format are identical to `0.8.3`. Single-thread Chinese throughput is **1.9×** SP-Unigram `0.2.3` and **4.8×** `tiktoken 0.14.0`; zero-copy `Flat` reaches **344~675 MB/s** across the three domains. Every model passes NFC lossless reconstruction checks on 200 samples per domain.
+- **Training efficiency**: With boundary calibration enabled, `0.9.0` adds one re-segmentation pass over `0.8.3` (3.14 s / 957 MB, see Section 3.4), taking 6.66 s / 910 MB—still **4.1× faster** than compression-tuned `sp_bpe_raw` (equal boundary freedom) at **19%** of its peak memory, **2.0× faster** than `sp_bpe`, **4.2× faster** than HF BPE `0.23.3`, and **13.8× faster** than SP-Unigram `0.2.3`.
+- **Compression & BPB**: For fairness, SP `0.2.3` uses compression-friendly split flags and whitespace suffixes (ablations in §3.6). **Tuned `SP-BPE-Raw` surpasses BytePiece `0.9.0` on uniform compression (Mixed `4.892` vs. `4.627`, EN `4.827`, Code `5.280`)**, and `SP-BPE` is slightly higher on ZH (`4.639`)—greedy BPE has no probability-mass budget and aggressively merges long phrases and indentation blocks to minimize token count. **On cross-entropy, however, BytePiece `0.9.0` still ranks first overall on Mixed BPB (`2.7987`), ZH BPB (`3.0024`), and Code BPB (`2.5700`)**; on EN BPB, prefix-space tuned SP-Unigram (`2.8092`) edges out BytePiece (`2.8232`). With only a 50k vocabulary, BytePiece already beats the 200k `o200k_base` on Chinese (31% fewer tokens) and Code (16% fewer tokens).
+- **Throughput**: `0.9.0` only changes training-time candidate generation; inference code and model format are identical to `0.8.3`. Single-thread Chinese throughput is **2.1×** SP-Unigram `0.2.3` and **4.8×** `tiktoken 0.14.0`; zero-copy `Flat` reaches **344~675 MB/s** across the three domains. Every model passes NFC lossless reconstruction checks on 200 samples per domain.
 
 ### 3.3 Randomized Tokenization (Subword Regularization) Comparison
 
@@ -197,19 +203,20 @@ Compression and BPB across versions under identical settings (`ensure_unicode=Tr
 
 #### Boundary Calibration on Non-Wikipedia Single-Domain Corpora (32 MB train / 4 MB heldout, 50k target, `min_count=4`)
 
-Classic BNLM cuts primarily where N-grams fall below `min_count`. On repetitive single-domain corpora, frequent cross-word 6-grams easily pass the threshold, gluing phrases and leaving vocabularies under-filled. Below we compare `0.8.3` (calibration off), `0.9.0` (calibration on), and SP `0.2.3` (`identity` normalization, preserving whitespace and newlines) on six login-free open datasets:
+Classic BNLM cuts primarily where N-grams fall below `min_count`. On repetitive single-domain corpora, frequent cross-word 6-grams easily pass the threshold, gluing phrases and leaving vocabularies under-filled. Below we compare `0.8.3` (calibration off), `0.9.0` (calibration on), and **fairly tuned SP `0.2.3`** (compression-friendly split flags + whitespace suffix from Section 3.6, `identity` normalization, preserving whitespace and newlines) on six login-free open datasets:
 
-| Domain (Dataset) | `0.8.3` Vocab | `0.8.3` B/Tok / Bit/B | **`0.9.0` Vocab** | **`0.9.0` B/Tok / Bit/B** | SP-Unigram B/Tok / Bit/B | SP-BPE-Raw B/Tok |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ZH synthetic (`opencsg/chinese-cosmopedia`) | 35,108 | 5.463 / 2.2194 | **50,000** | **6.225 / 2.0629** | 5.743 / 2.1084 | 5.992 |
-| EN web (`HuggingFaceFW/fineweb-edu`) | 28,385 | 4.243 / 2.7272 | **50,000** | **5.283 / 2.3526** | 4.775 / **2.3235** | 5.567 |
-| Contest code (`deepmind/code_contests`) | 17,851 | 5.211 / 2.1540 | **50,000** | **6.545 / 1.8434** | 2.152 / 3.0077 | 3.873 |
-| Math (`HuggingFaceTB/finemath`) | 49,999 | 3.760 / 3.3101 | **50,000** | **4.496 / 2.7536** | **4.600** / **2.5736** | 5.148 |
-| JA web (`fineweb-2 jpn_Jpan`) | 39,687 | 5.533 / 2.1812 | **50,000** | **6.356 / 1.9858** | 6.269 / **1.9763** | 6.416 |
-| RU web (`fineweb-2 rus_Cyrl`) | 19,258 | 5.666 / 2.0288 | **50,000** | **7.507 / 1.7544** | 7.692 / **1.5501** | **8.319** |
+| Domain (Dataset) | `0.8.3` B/Tok / Bit/B (vocab) | `0.9.0` B/Tok / Bit/B (vocab) | SP-Unigram B/Tok / Bit/B | SP-BPE B/Tok / Bit/B | SP-BPE-Raw B/Tok / Bit/B |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| ZH synthetic (`chinese-cosmopedia`) | 5.463 / 2.2194 (35k) | 6.225 / 2.0629 (50k) | 6.433 / **2.0347** | 6.655 / 2.0685 | **6.754** / 2.0469 |
+| EN web (`fineweb-edu`) | 4.243 / 2.7272 (28k) | 5.283 / 2.3526 (50k) | 5.073 / **2.3303** | 5.112 / 2.3787 | **5.922** / 2.3597 |
+| Contest code (`code_contests`) | 5.211 / 2.1540 (18k) | 6.545 / 1.8434 (50k) | 4.654 / 2.2117 | 4.778 / 2.2315 | **7.836** / **1.7450** |
+| Math (`finemath`) | 3.760 / 3.3101 (50k) | 4.496 / 2.7536 (50k) | 5.097 / **2.4020** | 5.205 / 2.4543 | **5.681** / 2.4047 |
+| JA web (`fineweb-2 jpn`) | 5.533 / 2.1812 (40k) | 6.356 / 1.9858 (50k) | 6.769 / **1.9256** | 6.942 / 1.9870 | **6.950** / 1.9849 |
+| RU web (`fineweb-2 rus`) | 5.666 / 2.0288 (19k) | 7.507 / 1.7544 (50k) | 8.065 / **1.5566** | 8.363 / 1.6005 | **8.754** / 1.5972 |
 
-- **Eliminates under-filled vocabularies**: All six domains fill all 50,000 slots under `0.9.0`, lifting compression by **11%–26%** and lowering BPB by **7%–17%**. Chinese and contest code beat SP-Unigram on both metrics, with space-free contest code reaching **3×** SP-Unigram's compression.
-- **Theoretical connection to Goldwater et al. (2006)**: That work proved the exact global optimum of a context-free Unigram model inherently rewards collocation/template memorization (up to leaving whole utterances unsegmented), and earlier systems benefited partly from implicit regularization via greedy search. This explains why global LP or Hard-EM on a fixed candidate pool yielded only ~0.1–0.2% gains for us, whereas **injecting boundary priors at the candidate-generation source (BOW/EOW calibration)** delivers an order-of-magnitude larger generalization gain. On whitespace-delimited languages (EN, Math, RU), SP-Unigram retains a small BPB edge via explicit whitespace pre-tokenization + soft EM, while BytePiece remains entirely whitespace- and language-agnostic.
+- **Boundary calibration eliminates BytePiece's under-filled vocabularies**: All six domains fill all 50,000 slots under `0.9.0`, lifting compression by **11%–26%** and lowering BPB by **7%–17%** over `0.8.3`.
+- **Honest comparison against fairly tuned SP**: On 32 MB single-domain corpora, **SP-Unigram (with whitespace pre-tokenization + multi-round soft forward-backward EM) achieves lower BPB than BytePiece across all six domains**, while **greedy SP-BPE (especially without whitespace splitting) leads on uniform compression (B/Tok) everywhere** (Japanese also gains substantially from disabling `split_by_unicode_script` so Kanji and Kana can merge). BytePiece uses neither whitespace/language pre-tokenization nor soft EM, trading a modest quality gap on small single-domain data for **seconds-scale training** (an order of magnitude faster than SP-Unigram under isolated same-thread timing in Sections 3–4) while still ranking first on Mixed BPB on the 96 MB–300 MB ZH/EN/Code mixture.
+- **Theoretical connection to Goldwater et al. (2006)**: That work proved the exact global optimum of a context-free Unigram model inherently rewards collocation/template memorization, explaining why global LP or Hard-EM on a fixed candidate pool yielded only ~0.1–0.2% gains, whereas **injecting boundary priors at the candidate-generation source (BOW/EOW calibration)** delivers an order-of-magnitude larger generalization gain.
 
 ### 3.5 Cross-Entropy (BPB), Compression & Vocabulary Scaling
 
@@ -221,13 +228,16 @@ While compression assigns a unit cost to every token, BPB charges each token by 
 | BytePiece `0.8.1` | 3.1754 | 3.0642 | 2.7369 | 2.9923 | 4.417 |
 | BytePiece `0.8.2` | 3.1767 | 3.0561 | 2.7062 | 2.9798 | 4.467 |
 | BytePiece `0.8.3` | 3.1424 | 3.0487 | 2.6974 | 2.9629 | 4.365 |
-| **BytePiece `0.9.0`** | **3.0024** | **2.8232** | **2.5700** | **2.7987** | **4.627** |
-| SP-Unigram `0.1.99` | 3.1908 | 2.9351 | 3.1922 | 3.1061 | 3.266 |
-| SP-Unigram `0.2.3` | 3.1963 | 2.9360 | 3.1627 | 3.0984 | 3.269 |
+| **BytePiece `0.9.0`** | **3.0024** | **2.8232** | **2.5700** | **2.7987** | 4.627 |
+| SP-Unigram `0.1.99` (default splits) | 3.1908 | 2.9351 | 3.1922 | 3.1061 | 3.266 |
+| SP-Unigram `0.2.3` (default) | 3.1963 | 2.9360 | 3.1627 | 3.0984 | 3.269 |
+| SP-Unigram `0.2.3` (compression-tuned) | 3.0385 | 2.8513 | 2.7125 | 2.8675 | 4.435 |
 | HF Unigram `0.23.3` | 3.2312 | 3.3276 | 3.1696 | 3.2428 | 3.319 |
-| SP-BPE `0.1.99` (freq-fitted) | 3.2281 | 2.9926 | 3.3341 | 3.1850 | 3.429 |
-| SP-BPE `0.2.3` (freq-fitted) | 3.2277 | 2.9918 | 3.3080 | 3.1758 | 3.431 |
-| SP-BPE-Raw `0.2.3` (freq-fitted) | 3.1965 | 2.9200 | 3.0364 | 3.0510 | 4.167 |
+| SP-BPE `0.1.99` (default splits, freq-fitted) | 3.2281 | 2.9926 | 3.3341 | 3.1850 | 3.429 |
+| SP-BPE `0.2.3` (default, freq-fitted) | 3.2277 | 2.9918 | 3.3080 | 3.1758 | 3.431 |
+| SP-BPE `0.2.3` (compression-tuned, freq-fitted) | 3.0595 | 2.9592 | 2.8440 | 2.9543 | 4.507 |
+| SP-BPE-Raw `0.2.3` (default, freq-fitted) | 3.1965 | 2.9200 | 3.0364 | 3.0510 | 4.167 |
+| SP-BPE-Raw `0.2.3` (compression-tuned, freq-fitted) | 3.0344 | 2.8995 | 2.6406 | 2.8583 | **4.892** |
 | HF BPE `0.23.3` (freq-fitted) | 3.2219 | 2.9451 | 3.0260 | 3.0644 | 3.893 |
 
 We also evaluate BytePiece `0.8.3` across vocabulary sizes trained on a **10 GB open mix** (2.62 GB full ZH Wikipedia + 3.65 GB EN Wikipedia + 3.65 GB permissive GitHub Python, evaluated on the same 24 MB heldout sets; `0.8.2` Mixed BPB in parentheses):
@@ -242,9 +252,9 @@ We also evaluate BytePiece `0.8.3` across vocabulary sizes trained on a **10 GB 
 Under `0.9.0`, calibrating once at `200k` on 10 GB and exporting all four tiers (**394.78 s** total training) yields Mixed BPB of **2.7458 / 2.6020 / 2.5371 / 2.4954** for `50k / 100k / 150k / 200k` (**-2.29% / -3.91% / -4.79% / -5.58%** vs. `0.8.3`) and Mixed B/Tok of **4.602 / 5.205 / 5.549 / 5.837** (**+0.25% / +1.68% / +2.89% / +5.02%**). On dense 10 GB data, **larger vocabularies benefit most** as boundary calibration unlocks both high-frequency short words and coherent long structural tokens; at 50k, ultra-frequent long templates outbid mid-frequency short pieces for slots. `0.9.0` also supports **calibrating once at the largest tier and exporting multiple sizes in one run**: on 96 MB calibrated at `200k`, exported `200k / 100k / 50k` models achieve Mixed BPB of **2.7019 / 2.7112 / 2.8028** and Mixed B/Tok of **5.367 / 5.182 / 4.607**.
 
 **Key observations**:
-- **BytePiece wins BPB across every scale and every domain**: At 96 MB, Mixed BPB drops to **2.7987**, with a wide margin on Code (**2.5700** vs. `3.02+` for all other libraries, since whitespace pre-tokenization fragments indentation and operators). ZH BPB improves steadily across `0.8.1` → `0.8.2` → `0.8.3` → `0.9.0` (3.1754 → 3.1767 → 3.1424 → **3.0024**), and EN BPB (**2.8232**) now also beats whitespace-free `SP-BPE-Raw` (`2.9200`).
-- **BPE's uniform-compression gains shrink substantially under BPB**: Default SP-BPE `0.2.3` has higher (worse) Mixed BPB than same-version SP-Unigram at all three scales (`3.1758 / 3.1688 / 3.0454` vs. `3.0984 / 3.0860 / 2.9795` at 96 / 300 / 900 MB). Even with whitespace splitting disabled, `SP-BPE-Raw` pushes EN compression to `4.607` (96 MB) / `5.140` (900 MB) yet still trails BytePiece `0.9.0` substantially on Mixed BPB (`3.0510` / `2.9011` vs. `2.7987` / `2.6254`). Greedy BPE minimizes token count without shaping the probability distribution, spreading mass across many mid-to-low-frequency merges—confirming that **shortest token sequence $`\ne`$ minimum-entropy coding**.
-- **Compression vs. BPB rank inversion on English**: BytePiece achieves much higher EN compression (4.106 vs. SP's 3.932), yet slightly higher EN BPB (3.0487 vs. SP's 2.9360). SP's mandatory whitespace splitting plus multi-round EM directly minimizes cross-entropy, concentrating probability mass on frequent whole words like `▁the` and `▁of` (more tokens, but shorter code length per token). BytePiece's byte-level BNLM glues cross-space phrases (e.g., ` of the `), reducing token count but spreading probability mass across many quasi-independent phrase combinations, so the increase in bits/token outweighs the drop in token count.
+- **BytePiece leads on Mixed, ZH, and Code BPB**: At 96 MB, Mixed BPB drops to **2.7987**, with a clear margin on Code (**2.5700** vs. tuned SP-BPE-Raw's `2.6406` and SP-Unigram's `2.7125`). ZH BPB improves steadily across `0.8.1` → `0.8.2` → `0.8.3` → `0.9.0` (3.1754 → 3.1767 → 3.1424 → **3.0024**).
+- **BPE's uniform-compression gains shrink under BPB**: Compression-tuned SP-BPE `0.2.3` has higher (worse) Mixed BPB than same-version SP-Unigram at both 96 and 300 MB (`2.9543 / 2.9465` vs. `2.8675 / 2.8461`). Even with whitespace splitting disabled, `SP-BPE-Raw` pushes Mixed compression to `4.892` (96 MB) / `4.904` (300 MB) yet still trails BytePiece `0.9.0` on Mixed BPB (`2.8583` / `2.8475` vs. `2.7987` / `2.7657`). Greedy BPE minimizes token count without shaping the probability distribution, spreading mass across many mid-to-low-frequency merges—confirming that **shortest token sequence $`\ne`$ minimum-entropy coding**.
+- **Compression vs. BPB rank inversion on English**: BytePiece `0.9.0` achieves higher EN compression (4.493 vs. prefix-space tuned SP-Unigram's 4.396), yet slightly higher EN BPB (2.8232 vs. 2.8092). SP's whitespace pre-tokenization plus multi-round soft EM concentrates probability mass on frequent whole words (more tokens, but shorter code length per token). BytePiece uses no whitespace pre-tokenization or soft EM, retaining more cross-space combinations—fewer tokens, but probability mass spread across more low-frequency phrases.
 - **Frequency re-estimation (EM) yields small, consistent BPB gains**: Running Hard-EM on a fixed 50k vocabulary leaves compression unchanged while monotonically lowering BPB (2.9798 → 2.9724, ~-0.25% on the `0.8.2` vocabulary), confirming that EM optimizes cross-entropy rather than token count.
 - **No vocabulary-bloat penalty up to 200k**: On the 10 GB corpus, mixed compression rises from **4.591** (50k) to **5.558** (200k) while Mixed BPB decreases monotonically from **2.8103** to **2.6428** with diminishing returns (-0.103 → -0.043 → -0.022 bits/byte), filling every vocabulary slot exactly.
 
@@ -254,13 +264,51 @@ In an open character set, `<unk>` represents an event set of infinitely many uns
 2. **The true asymmetry lies in unseen-character fallback**: BytePiece is strictly normalized over the closed 256-byte alphabet, charging unseen characters by their true per-byte probabilities. SP's `<0xXX>` entries are mere placeholders (sentinel score `0.0`); at inference, SP inserts one `<unk>` lattice node per uncovered UTF-8 character at a fixed penalty of `40–43 bits/char` (more expensive than real byte probabilities for 1-byte characters, yet potentially cheaper than 4 separate bytes for 4-byte characters).
 3. **Rankings are fully robust to the `<unk>` convention**: Uncovered characters account for just **0.11%–0.14%** of heldout bytes across the three scales. Whether charging SP's native `<unk>` cost, spreading the missing $`1-Z`$ mass uniformly over ~150k Unicode codepoints, or even making `<unk>` entirely free, SP's Mixed BPB remains higher than BytePiece's:
 
-| Train Size | SP Uncovered Bytes | SP (`<unk>` free, normal only) | SP ($`1-Z`$ over Unicode) | SP (native `<unk>`, reported) | **BytePiece `0.9.0`** |
+| Train Size | SP Uncovered Bytes | SP (`<unk>` free, normal only) | SP ($`1-Z`$ over Unicode) | SP (native `<unk>`) | **BytePiece `0.9.0`** |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **96 MB** | 0.123% | 3.0817 | 3.0915 | 3.0984 | **2.7987** |
-| **300 MB** | 0.140% | 3.0662 | 3.0771 | 3.0860 | **2.7657** |
-| **900 MB** | 0.106% | 2.9640 | 2.9730 | 2.9795 | **2.6254** |
+| **96 MB** | 0.123% | 2.8511 | 2.8605 | 2.8675 | **2.7987** |
+| **300 MB** | 0.140% | 2.8265 | 2.8381 | 2.8461 | **2.7657** |
+| **900 MB** | 0.106% | 2.7146 | 2.7227 | 2.7293 | **2.6254** |
 
 4. **Scope of empirical BPE BPB**: BPE is a deterministic rewrite system, not a generative model; its BPB measures the **first-order cross-entropy of the deterministic BPE token stream** (a single path, excluding alternative segmentations of the same text), which differs conceptually from Unigram's generative likelihood but still fairly reflects order-1 entropy-coding cost. Measured BPE vocabularies contain **0.39%–2.05%** zero-count "ghost tokens" (intermediate merges fully shadowed by later longer merges, decreasing with corpus size); they are hit ~1,300–2,200 times on the heldout sets and are charged `min_logprob - 10`.
+
+---
+
+### 3.6 SP Hyperparameter Fairness Ablation & BytePiece Single- vs. Multi-Tier Calibration
+
+#### SentencePiece split-flag ablation (96 MB, 50k vocab)
+
+By default, SP sets `split_by_unicode_script=True`, `split_by_number=True`, `allow_whitespace_only_pieces=False`, `max_sentencepiece_length=16`, and `treat_whitespace_as_suffix=False`. Relaxing these lossless constraints step by step (all runs use `identity` normalization and `byte_fallback=True`):
+
+| Model Configuration | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| SP-BPE (SP default splits) | 4.266 | 4.243 | 2.473 | 3.431 | 3.1758 |
+| SP-BPE (whitespace-only pieces only) | 4.272 | 4.241 | 3.712 | 4.058 | 3.0492 |
+| SP-BPE (no script/number split only) | 4.609 | 4.405 | 2.767 | 3.725 | 3.0821 |
+| SP-BPE (`max_sentencepiece_length=36` only) | 4.264 | 4.243 | 2.475 | 3.432 | 3.1756 |
+| SP-BPE (all 4 flags) | 4.629 | 4.403 | 4.439 | 4.488 | 2.9586 |
+| **SP-BPE (all 4 + whitespace suffix)** | **4.639** | 4.382 | 4.507 | **4.507** | **2.9543** |
+| SP-BPE-Raw (no whitespace split, other SP defaults) | 4.187 | 4.607 | 3.786 | 4.167 | 3.0510 |
+| **SP-BPE-Raw (all 4 + whitespace suffix)** | **4.614** | **4.827** | **5.280** | **4.892** | **2.8583** |
+| SP-Unigram (SP default splits) | 4.184 | 3.932 | 2.357 | 3.270 | 3.0984 |
+| **SP-Unigram (all 4 + whitespace suffix)** | **4.505** | 4.331 | **4.473** | **4.435** | **2.8675** |
+| **BytePiece `0.9.0`** | 4.512 | 4.493 | 4.897 | 4.627 | **2.7987** |
+
+- **Main drivers**: `allow_whitespace_only_pieces=True` merges code indentation (Code B/Tok `2.473 → 3.712` alone); disabling `split_by_unicode_script` and `split_by_number` merges Kanji-Kana and alphanumeric words (ZH `4.266 → 4.609` alone); `treat_whitespace_as_suffix=True` further improves both B/Tok and BPB; raising `max_sentencepiece_length=36` alone has almost no effect.
+- **EM iterations already converge**: Raising SP-Unigram `num_sub_iterations` from `2` to `4` leaves Mixed BPB unchanged (`2.8677` vs. `2.8675`) at +35% training time; `shrinking_factor=0.85` gains only `0.0014` BPB (0.05%) at +43% time.
+- **Takeaway**: With fair split flags, **SP-BPE-Raw surpasses BytePiece `0.9.0` on uniform compression (`4.892` vs. `4.627` B/Tok)** because greedy BPE has no probability-mass budget and aggressively merges long phrases; however, **BytePiece `0.9.0` still achieves the lowest Mixed BPB (`2.7987`)** across all SP variants while training much faster with far less memory.
+
+#### Single-tier (50k calibration) vs. multi-tier export (200k calibration → 50k)
+
+`0.9.0` calibrates BOW/EOW once at the largest requested tier before a shared re-segmentation pass, whereas training 50k alone calibrates directly at 50k:
+
+| Corpus | 50k calib → 50k (B/Tok / Bit/B) | 200k calib → 50k (B/Tok / Bit/B) |
+| :--- | ---: | ---: |
+| **96 MB** | **4.627 / 2.7987** | 4.614 / 2.8028 |
+| **300 MB** | **4.661 / 2.7657** | 4.635 / 2.7719 |
+| **10 GB** | **4.630 / 2.7615** | 4.602 / **2.7458** |
+
+At 96 MB / 300 MB, multi-tier export costs only 0.15%–0.22% BPB. At 10 GB, 50k calibration favors mid-frequency short words (e.g., `'天气'`), whereas 200k calibration also unlocks high-frequency English short words (`' in'`, `'the '`) for lower BPB. **The smaller 50k gain at 10 GB is mainly due to scarce statistical cliffs at `min_count=32` and slot competition from ultra-frequent long templates**; at 100k–200k, 10 GB BPB improves by **3.91%–5.58%**.
 
 ---
 
@@ -270,27 +318,42 @@ Scaling training data on the same open shards (1:1:1 ZH/EN/Code mix, 32 threads)
 
 | Train Size | Target Vocab | Library / Algorithm | Train Time↓ | Peak RSS↓ | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **96 MB** | 50k | **BytePiece 0.9.0 (latest)** | **6.66 s** | **910 MB** | **4.512** | 4.493 | **4.897** | **4.627** | **2.7987** |
-| | | SP-Unigram `0.1.99` / `0.2.3` | 51.34 / 60.99 s | 3,142 / 1,884 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.1061 / 3.0984 |
-| | | SP-BPE `0.1.99` (legacy) | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
-| | | SP-BPE `0.2.3` / Raw | 9.24 / 22.77 s | 1,683 / 3,577 MB | 4.266 / 4.187 | 4.243 / **4.607** | 2.473 / 3.786 | 3.431 / 4.167 | 3.1758 / 3.0510 |
+| **96 MB** | 50k | **BytePiece 0.9.0 (latest)** | **6.66 s** | **910 MB** | 4.512 | 4.493 | 4.897 | 4.627 | **2.7987** |
+| | | SP-Unigram `0.1.99` (default splits) | 51.34 s | 3,142 MB | 4.184 | 3.931 | 2.352 | 3.266 | 3.1061 |
+| | | SP-Unigram `0.2.3` (default) | 70.32 s | 1,885 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
+| | | SP-Unigram `0.2.3` (compression-tuned) | 91.79 s | 2,417 MB | 4.505 | 4.331 | 4.473 | 4.435 | 2.8675 |
+| | | SP-BPE `0.1.99` (default splits) | 625.31 s | 2,356 MB | 4.267 | 4.243 | 2.470 | 3.429 | 3.1850 |
+| | | SP-BPE `0.2.3` (default) | 13.27 s | 1,686 MB | 4.266 | 4.243 | 2.473 | 3.431 | 3.1758 |
+| | | SP-BPE `0.2.3` (compression-tuned) | 13.05 s | 2,333 MB | **4.639** | 4.382 | 4.507 | 4.507 | 2.9543 |
+| | | SP-BPE-Raw `0.2.3` (default) | 28.42 s | 3,579 MB | 4.187 | 4.607 | 3.786 | 4.167 | 3.0510 |
+| | | SP-BPE-Raw `0.2.3` (compression-tuned) | 27.48 s | 4,775 MB | 4.614 | **4.827** | **5.280** | **4.892** | 2.8583 |
 | | | HF BPE / Unigram `0.23.3` | 28.00 / 44.72 s | 2,931 / 2,842 MB | 4.025 / 3.986 | 4.075 / 3.095 | 3.614 / 3.031 | 3.893 / 3.319 | 3.0644 / 3.2428 |
-| **300 MB** | 50k | **BytePiece 0.9.0 (latest)** | **16.08 s** | **1,789 MB** | **4.463** | 4.497 | **5.071** | **4.661** | **2.7657** |
-| | | SP-Unigram `0.1.99` / `0.2.3` | 139.63 / 227.44 s | 9,423 / 5,675 MB | 4.193 | 3.965 | 2.369 | 3.287 | 3.0914 / 3.0860 |
+| **300 MB** | 50k | **BytePiece 0.9.0 (latest)** | **16.05 s** | **1,510 MB** | 4.463 | 4.497 | 5.071 | 4.661 | **2.7657** |
+| | | SP-Unigram `0.1.99` (default splits) | 139.63 s | 9,423 MB | 4.193 | 3.965 | 2.369 | 3.287 | 3.0914 |
+| | | SP-Unigram `0.2.3` (default) | 227.44 s | 5,675 MB | 4.193 | 3.965 | 2.369 | 3.287 | 3.0860 |
+| | | SP-Unigram `0.2.3` (compression-tuned) | 350.99 s | 6,665 MB | 4.518 | 4.369 | 4.568 | 4.483 | 2.8461 |
 | | | SP-BPE `0.1.99` (legacy) | Not run (est. >30 min) | - | - | - | - | - | - |
-| | | SP-BPE `0.2.3` / Raw | 26.05 / 70.76 s | 3,933 / 9,945 MB | 4.238 / 4.157 | 4.261 / **4.628** | 2.484 / 3.820 | 3.436 / 4.176 | 3.1688 / 3.0434 |
+| | | SP-BPE `0.2.3` (default) | 26.05 s | 3,933 MB | 4.238 | 4.261 | 2.484 | 3.436 | 3.1688 |
+| | | SP-BPE `0.2.3` (compression-tuned) | 38.09 s | 5,536 MB | **4.599** | 4.395 | 4.543 | 4.511 | 2.9465 |
+| | | SP-BPE-Raw `0.2.3` (default) | 70.76 s | 9,945 MB | 4.157 | 4.628 | 3.820 | 4.176 | 3.0434 |
+| | | SP-BPE-Raw `0.2.3` (compression-tuned) | 91.07 s | 12,737 MB | 4.576 | **4.849** | **5.347** | **4.904** | 2.8475 |
 | | | HF BPE / Unigram `0.23.3` | 63.61 / 92.73 s | 6,145 / 3,330 MB | 4.007 / 3.973 | 4.091 / 2.982 | 3.633 / 2.893 | 3.900 / 3.216 | 3.0576 / 3.2884 |
-| **900 MB** | 100k | **BytePiece 0.9.0 (latest)** | **42.44 s** | **4,461 MB** | **5.016** | 5.095 | **5.694** | **5.251** | **2.6254** |
-| | | SP-Unigram `0.1.99` / `0.2.3` | 394.41 / 201.47 s | 28,201 / 10,035 MB | 4.371 | 4.128 | 2.301 | 3.313 | - / 2.9795 |
+| **900 MB** | 100k | **BytePiece 0.9.0 (latest)** | **42.44 s** | **4,461 MB** | 5.016 | 5.095 | 5.694 | 5.251 | **2.6254** |
+| | | SP-Unigram `0.1.99` (default splits) | 394.41 s | 28,201 MB | 4.371 | 4.128 | 2.301 | 3.313 | - |
+| | | SP-Unigram `0.2.3` (default, 32-line chunks) | 201.47 s | 10,035 MB | 4.371 | 4.128 | 2.301 | 3.313 | 2.9795 |
+| | | SP-Unigram `0.2.3` (tuned, 2 KB chunks) | 528.03 s | 11,286 MB | 4.976 | 4.833 | 5.040 | 4.948 | 2.7293 |
 | | | SP-BPE `0.1.99` (legacy) | Not run (est. >1.5 h) | - | - | - | - | - | - |
-| | | SP-BPE `0.2.3` / Raw | 79.12 / 225.18 s | 11,239 / 28,720 MB | 4.687 / 4.599 | 4.553 / **5.140** | 2.543 / 4.069 | 3.631 / 4.561 | 3.0454 / 2.9011 |
+| | | SP-BPE `0.2.3` (default) | 79.12 s | 11,239 MB | 4.687 | 4.553 | 2.543 | 3.631 | 3.0454 |
+| | | SP-BPE `0.2.3` (compression-tuned) | 116.72 s | 14,844 MB | **5.207** | 4.795 | 4.980 | 4.988 | 2.7921 |
+| | | SP-BPE-Raw `0.2.3` (default) | 225.18 s | 28,720 MB | 4.599 | 5.140 | 4.069 | 4.561 | 2.9011 |
+| | | SP-BPE-Raw `0.2.3` (compression-tuned) | 250.18 s | 36,263 MB | 5.171 | **5.474** | **6.059** | **5.544** | 2.6784 |
 | | | HF BPE / Unigram `0.23.3` | 203.39 / 259.79 s | 18,598 / 8,250 MB | 4.398 / 4.247 | 4.327 / 2.787 | 3.735 / 2.737 | 4.131 / 3.126 | 2.9389 / 3.3246 |
 
-- **Near-linear scaling**: From 96 MB → 300 MB → 900 MB, `0.9.0` scales **6.40 → 16.08 → 42.44 s** in training time and **0.94 → 1.79 → 4.46 GB** in peak memory (classic `0.8.3` without calibration: 3.14 → 7.82 → 22.65 s and 0.96 → 1.47 → 3.98 GB). At 900 MB / 100k, `0.9.0` is **5.3× faster** than `sp_bpe_raw` (**16%** of its memory), **1.9× faster** than default `sp_bpe` (**40%** memory), **4.7× faster** than SP-Unigram `0.2.3` (**44%** memory), and **4.8× faster** than HF BPE `0.23.3` (**24%** memory).
+- **Near-linear scaling**: From 96 MB → 300 MB → 900 MB, `0.9.0` scales **6.66 → 16.05 → 42.44 s** in training time and **0.91 → 1.51 → 4.46 GB** in peak memory (classic `0.8.3` without calibration: 3.14 → 7.82 → 22.65 s and 0.96 → 1.47 → 3.98 GB). At 900 MB / 100k, `0.9.0` is **5.9× faster** than tuned `sp_bpe_raw` (**12%** of its memory), **2.8× faster** than tuned `sp_bpe` (**30%** memory), **12.4× faster** than tuned SP-Unigram `0.2.3` (**40%** memory), and **4.8× faster** than HF BPE `0.23.3` (**24%** memory).
 - **Throughput**: `0.9.0` shares the exact inference path of `0.8.3`—the 300 MB (50k) model achieves **62.0 / 26.6 / 34.2 MB/s** single-threaded and **622.0 / 337.7 / 665.6 MB/s** on Flat batch; the 900 MB (100k) model's larger Trie exceeds L2 cache, giving **53.4 / 23.3 / 30.0 MB/s** single-threaded while Flat batch stays at **607.1 / 328.3 / 616.7 MB/s**.
 - **Ultra-long newline-free stress test**: On a **64 MB single string with zero newlines** (~67.1M tokens), the 512 B score ring buffer + 1-byte length backpointers (since `0.8.2`) require only **64 MB** of DP workspace (**12× less** than the **768 MB** needed by naive unbounded decoding and `0.8.1` on the same input), reaching **126.4 MB/s** single-threaded (~**30% faster** than small-window chunking, with zero window-boundary approximation).
 - **Both metrics improve with data scale**: `0.9.0` mixed compression rises steadily **4.627 → 4.661 → 5.251** while Mixed BPB drops **2.7987 → 2.7657 → 2.6254** (ZH Wikipedia at 32 MB is slightly inflated because the eval slice sits right before the training slice in the same shard; more diverse training data converges to true generalization).
-- **Note on SP BPB at 900 MB**: The SP `0.2.3` train time, memory, and compression figures above come from native `input=file`. However, `input=file` strips `\n` as line delimiters, so `\n` never enters the vocabulary and triggers `<unk>` on every newline at inference, inflating BPB to 3.7722 (`0.1.99` is likewise inflated to 3.8134 and marked `-`). For a fair BPB comparison, we therefore evaluate the **streaming 32-line-chunk model** that preserves internal newlines (2,020 newline-containing pieces; `\n` score `-4.129` vs. `-4.112` for whole-document training at smaller scales), yielding ZH / EN / Code / Mixed BPB of `3.0264 / 2.8220 / 3.0899 / 2.9795` (vs. BytePiece `0.9.0`'s `2.8326 / 2.6648 / 2.3786 / 2.6254`).
+- **Note on SP BPB at 900 MB**: The default SP-Unigram `0.2.3` train time, memory, and compression figures above come from native `input=file`. However, `input=file` strips `\n` as line delimiters, so `\n` never enters the vocabulary and triggers `<unk>` on every newline at inference, inflating BPB to 3.7722 (`0.1.99` is likewise inflated to 3.8134 and marked `-`). For a fair BPB comparison, we therefore evaluate the **streaming 32-line-chunk model** that preserves internal newlines (2,020 newline-containing pieces; `\n` score `-4.129` vs. `-4.112` for whole-document training at smaller scales), With compression-tuned flags and byte-bounded streaming chunks (528.03 s / 11,286 MB), tuned SP-Unigram yields ZH / EN / Code / Mixed BPB of `2.9108 / 2.7062 / 2.5706 / 2.7293` (vs. BytePiece `0.9.0`'s `2.8326 / 2.6648 / 2.3786 / 2.6254`).
 
 ---
 
@@ -336,13 +399,13 @@ Core-pinned in-process cross-checks confirm the current release remains **1.5%�
 ### 6.2 Why Is BPE (and Default SP) Compression Lower on Code?
 
 **27.1%** of bytes in the code eval set are whitespace (indentation and newlines), and identifiers sit tightly against operators:
-- **Regex / whitespace pre-tokenization boundaries**: HF BPE's GPT-2 regex splits letters, digits, punctuation, and whitespace into separate classes and treats `_` as punctuation, so `__init__` gets fragmented and `self.` or `=None` can never merge across classes. Default SP splits on whitespace and maps spaces to `▁`, turning a 12-space indent into 12 standalone `▁` tokens. Measured over the first 200 code files, **pure-whitespace token share** is **38.7%** for SP-BPE, **42.5%** for SP-Unigram, and **9.1%** for HF-BPE, versus just **7.9%** for BytePiece.
+- **Regex / whitespace pre-tokenization boundaries**: HF BPE's GPT-2 regex splits letters, digits, punctuation, and whitespace into separate classes and treats `_` as punctuation, so `__init__` gets fragmented and `self.` or `=None` can never merge across classes. Default SP splits on whitespace and maps spaces to `▁`, turning a 12-space indent into 12 standalone `▁` tokens. Measured over the first 200 code files, **pure-whitespace token share under default splits** is **38.7%** for SP-BPE, **42.5%** for SP-Unigram, and **9.1%** for HF-BPE, versus just **7.9%** for BytePiece (enabling `allow_whitespace_only_pieces=True` largely resolves this for SP, see below).
 - **Cross-boundary & cross-line atomic pieces**: With no pre-tokenization, `0.8.0`'s 50k vocabulary already contained **1,270** "indent + keyword" pieces and **4,372** "word + punctuation" pieces. `0.8.2` further removes hard newline boundaries so cross-line structures like `:\n    ` and `\n    return ` merge directly, reducing `\n`-containing fragments from 3,944 to 2,588 and lifting Code compression to **4.820 / 5.148** at 96 MB / 300 MB.
-- **Greedy merge vs. global optimum**: Even after upgrading to SP `0.2.3` and disabling whitespace splitting (`sp_bpe_raw`), Code compression rises to **3.786** (comparable to HF-BPE's 3.614) but still trails the latest BytePiece's **4.897**. The remaining gap comes from BPE's local greedy merges (early frequent short merges can block longer words) versus BytePiece's full-segment global Viterbi optimum.
+- **Greedy merge vs. global optimum**: Under SP's default split flags, SP-BPE's Code compression is low (`2.473`); once compression-tuned with whitespace splitting disabled (`sp_bpe_raw`), it reaches **5.280**—surpassing BytePiece's `4.897` on uniform compression, showing that greedy BPE also captures strong code templates when pure-whitespace indentation merges are allowed. On **Code BPB**, however, BytePiece's full-segment global Viterbi (**`2.5700`**) still clearly beats `sp_bpe_raw` (`2.6406`).
 
 ### 6.3 SentencePiece `0.1.99` vs `0.2.3` Evolution
 
-Training time, peak memory, and single-thread ZH throughput across four scales (each version loads its own trained model for inference timing):
+Training time, peak memory, and single-thread ZH throughput across four scales **under default split flags** (each version loads its own trained model for inference timing):
 
 | Scale (Vocab) | Algorithm | `0.1.99` Train Time / Peak RSS | `0.2.3` Train Time / Peak RSS | `0.1.99` ZH 1T | `0.2.3` ZH 1T |
 | :--- | :--- | :---: | :---: | ---: | ---: |

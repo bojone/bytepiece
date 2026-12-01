@@ -38,8 +38,8 @@ SOURCES = {
 }
 PERMISSIVE_CODE_LICENSES = {'mit', 'apache-2.0', 'bsd-2-clause', 'bsd-3-clause', 'isc', 'mpl-2.0'}
 LIBS = [
-    'bytepiece', 'bytepiece_legacy', 'sp_unigram', 'sp_bpe', 'sp_bpe_raw', 'hf_bpe', 'hf_unigram',
-    'tiktoken_o200k'
+    'bytepiece', 'bytepiece_legacy', 'sp_unigram_default', 'sp_unigram', 'sp_bpe_default', 'sp_bpe',
+    'sp_bpe_raw_default', 'sp_bpe_raw', 'hf_bpe', 'hf_unigram', 'tiktoken_o200k'
 ]
 
 
@@ -158,32 +158,33 @@ class TreeRssMonitor:
         try:
             import psutil
             proc = psutil.Process()
+            proc.memory_info()
+        except Exception:
+            return self
 
-            def poll():
-                while not self._stop.is_set():
-                    try:
-                        rss = proc.memory_info().rss
-                        for child in proc.children(recursive=True):
-                            try:
-                                rss += child.memory_info().rss
-                            except psutil.NoSuchProcess:
-                                pass
-                        self.peak_mb = max(self.peak_mb, rss / 1024**2)
-                    except psutil.NoSuchProcess:
-                        break
-                    time.sleep(0.01)
+        def poll():
+            while not self._stop.is_set():
+                try:
+                    rss = proc.memory_info().rss
+                    for child in proc.children(recursive=True):
+                        try:
+                            rss += child.memory_info().rss
+                        except psutil.NoSuchProcess:
+                            pass
+                    self.peak_mb = max(self.peak_mb, rss / 1024**2)
+                except psutil.Error:
+                    break
+                time.sleep(0.01)
 
-            self._thread = threading.Thread(target=poll, daemon=True)
-            self._thread.start()
-        except ImportError:
-            pass
+        self._thread = threading.Thread(target=poll, daemon=True)
+        self._thread.start()
         return self
 
     def __exit__(self, *exc):
         self._stop.set()
         if self._thread:
             self._thread.join()
-            self.peak_mb = max(self.peak_mb, peak_rss_mb())
+        self.peak_mb = max(self.peak_mb, peak_rss_mb())
 
 
 def train_worker(args):
@@ -213,31 +214,55 @@ def train_worker(args):
             sp_kwargs = dict(
                 model_prefix=str(out_dir / args.worker),
                 vocab_size=args.vocab_size,
-                model_type='unigram' if args.worker == 'sp_unigram' else 'bpe',
+                model_type='unigram' if 'unigram' in args.worker else 'bpe',
                 num_threads=args.threads,
                 train_extremely_large_corpus=True,
                 byte_fallback=True,
-                split_by_whitespace=(args.worker != 'sp_bpe_raw'),
+                split_by_whitespace='raw' not in args.worker,
                 add_dummy_prefix=False,
                 remove_extra_whitespaces=False,
                 normalization_rule_name='identity',
                 max_sentence_length=1 << 20,
                 minloglevel=2,
             )
+            if not args.worker.endswith('_default'):
+                # Lossless compression-friendly settings: match BytePiece's 36-byte cap and
+                # allow cross-script, alphanumeric, and pure-whitespace/indentation pieces.
+                sp_kwargs.update(split_by_unicode_script=False,
+                                 split_by_number=False,
+                                 allow_whitespace_only_pieces=True,
+                                 max_sentencepiece_length=36,
+                                 treat_whitespace_as_suffix=True)
 
-            def line_chunks(lines_per_chunk: int = 32):
+            def line_chunks(lines_per_chunk: int = 32, max_bytes: int = 2048):
+                buf, nlines = bytearray(), 0
                 for text in JsonlCorpus(train_file):
-                    lines = text.splitlines(True)
-                    for i in range(0, len(lines), lines_per_chunk):
-                        yield ''.join(lines[i:i + lines_per_chunk])
+                    for line in text.splitlines(True):
+                        raw = line.encode('utf-8')
+                        while raw:
+                            if len(buf) >= max_bytes or nlines >= lines_per_chunk:
+                                yield buf.decode('utf-8')
+                                buf, nlines = bytearray(), 0
+                            cut = min(max_bytes - len(buf), len(raw))
+                            while cut < len(raw) and (raw[cut] & 0xC0) == 0x80:
+                                cut -= 1
+                            if cut == 0:
+                                yield buf.decode('utf-8')
+                                buf, nlines = bytearray(), 0
+                                continue
+                            buf += raw[:cut]
+                            raw = raw[cut:]
+                            nlines += 1
+                if buf:
+                    yield buf.decode('utf-8')
 
             t0 = time.perf_counter()
             try:
                 spm.SentencePieceTrainer.train(sentence_iterator=iter(JsonlCorpus(train_file)),
                                                **sp_kwargs)
             except RuntimeError:
-                # SP's linear-space Unigram EM underflows on long space-free paragraphs; 32-line
-                # chunks avoid underflow while keeping internal '\n' (trailing '\n' gets stripped).
+                # SP's linear-space Unigram EM underflows or stalls on long space-free paragraphs and
+                # multi-KB single-line tables; bound chunks by both line count and UTF-8-safe bytes.
                 t0 = time.perf_counter()
                 spm.SentencePieceTrainer.train(sentence_iterator=line_chunks(), **sp_kwargs)
         elif args.worker in ('hf_bpe', 'hf_unigram'):
@@ -282,7 +307,7 @@ def train_worker(args):
 def fit_bpe_counts(lib: str, out_dir: Path, train_file: Path, threads: int) -> None:
     """Fit first-order token frequencies on the training split for deterministic BPE models."""
     import numpy as np
-    if lib in ('sp_bpe', 'sp_bpe_raw'):
+    if lib.startswith('sp_') and 'bpe' in lib:
         import sentencepiece as spm
         sp = spm.SentencePieceProcessor(str(out_dir / f'{lib}.model'))
         vocab_size = sp.vocab_size()
@@ -400,8 +425,8 @@ def load_adapter(lib: str, path: Path, legacy_repo: str | None = None, sampling:
         sp = spm.SentencePieceProcessor(str(path))
         kw = {}
         if sampling:
-            kw = dict(enable_sampling=True, alpha=0.2 if lib == 'sp_unigram' else 0.1)
-            if lib == 'sp_unigram':
+            kw = dict(enable_sampling=True, alpha=0.2 if 'unigram' in lib else 0.1)
+            if 'unigram' in lib:
                 kw['nbest_size'] = -1
         return {
             'vocab_size': sp.vocab_size(),
@@ -451,7 +476,7 @@ def model_logprobs(lib: str,
     if sampling or lib == 'tiktoken_o200k':
         return None
     import numpy as np
-    if lib in ('sp_bpe', 'sp_bpe_raw', 'hf_bpe'):
+    if (lib.startswith('sp_') and 'bpe' in lib) or lib == 'hf_bpe':
         counts_file = path.parent / f'{lib}_counts.json'
         if not counts_file.exists():
             return None
@@ -482,7 +507,7 @@ def model_logprobs(lib: str,
             if not tok.is_special_token_id(i) and tok.id_to_piece(i) is not None:
                 ln_p[i] = tok.piece_score(tok.id_to_piece(i))
                 normal[i] = True
-    elif lib == 'sp_unigram':
+    elif lib.startswith('sp_') and 'unigram' in lib:
         import sentencepiece as spm
         sp = spm.SentencePieceProcessor(str(path))
         ln_p = np.array([sp.get_score(i) for i in range(sp.vocab_size())])
@@ -497,7 +522,7 @@ def model_logprobs(lib: str,
     else:
         return None
     ln_p[normal] -= np.log(np.exp(ln_p[normal]).sum())
-    if lib == 'sp_unigram':
+    if lib.startswith('sp_') and 'unigram' in lib:
         # SP inserts one <unk> lattice node per uncovered UTF-8 char, then splits it into <0xXX> on output.
         return ln_p, float(ln_p[normal].min()) - 10.0, None
     if lib == 'hf_unigram':

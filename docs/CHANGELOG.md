@@ -13,11 +13,13 @@
   - **生成式修正**：保持 $`n`$ 状态 Viterbi 递推不变，将 $`E(i,0)`$ 修正为词首字节分布 $`\log p_{\text{bow}}(c_i)`$，并将切刀/延续转移分别修正为 $`\log q(h_u)`$ 与 $`\log(1-q(h_u))`$；
   - **跨模型解析校准**：先运行经典两遍 BNLM 并剪出最大目标尺寸的初版 Unigram 词表 $`V_0`$，在 $`V_0`$ 上直接解析估计带 Dirichlet 先验的 BOW 分布与**层级后缀回退平滑**的 EOW 概率 $`q(h)`$（无需额外扫描语料，避免首轮碎片自举的正反馈偏差），随后进行第 3 遍重切分生成高质量候选池；
   - **压缩率与 BPB 同步大幅改善**（开源留出集，对比 `0.8.3`）：96 MB（50k）混合 `BPB` **2.9629 → 2.7987（-5.54%）**、混合 `B/Tok` **4.365 → 4.627（+6.0%）**；300 MB（50k）`BPB` **2.8943 → 2.7657（-4.44%）**；900 MB（100k）`BPB` **2.7904 → 2.6254（-5.91%）**、`B/Tok` **4.923 → 5.251（+6.67%）**；32 MB 非维基单域语料（中/英/日/俄/数学/竞赛代码）`BPB` 下降 **7%～17%**、压缩率提升 **11%～26%**，彻底解决单域语料“词表长不满”短板（如竞赛代码长满 50k，`B/Tok` **5.21 → 6.55**）；10 GB 四档（50k～200k）`BPB` 分别下降 **2.29% / 3.91% / 4.79% / 5.58%**（200k 达 **2.4954**，压缩率 **5.558 → 5.837**）；
-  - **训练开销与推理零改动**：96 MB 训练 **6.66 秒**（峰值内存 **910 MB**，仍快于 SP-BPE `0.2.3` 的 9.24 秒）；支持以最大档词表校准一次后一键导出多尺寸词表；最终模型仍为纯 Unigram 词表，推理速度、模型格式与完美采样完全不变；传入 `boundary_calibration=False` 时与 `0.8.3` 训练结果逐位一致。
+  - **训练开销与推理零改动**：96 MB 训练 **6.66 秒**（峰值内存 **910 MB**）；支持以最大档词表校准一次后一键导出多尺寸词表（96 MB / 300 MB 导出 50k 仅损失 0.15%～0.22% BPB）；最终模型仍为纯 Unigram 词表，推理速度、模型格式与完美采样完全不变；传入 `boundary_calibration=False` 时与 `0.8.3` 训练结果逐位一致。
+  - **SP 基线公平性扩展（默认配置与压缩调优并列对比）**：经超参消融排查，`docs/run_benchmark.py` 默认同时评测 SP **默认切分配置**（`sp_unigram_default` / `sp_bpe_default` / `sp_bpe_raw_default`）与**压缩调优配置**（`sp_unigram` / `sp_bpe` / `sp_bpe_raw`，启用 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`）。压缩调优使 SP-BPE 混合压缩率提升 31%、SP-Unigram 提升 36%；调优后 SP-BPE-Raw 在等权压缩率上反超 BytePiece（96 MB `4.892 vs 4.627`），SP-Unigram 在单域小语料 BPB 上领先；BytePiece `0.9.0` 在 96 MB～900 MB 混合语料上保持**混合 BPB 第一（`2.7987 / 2.7657 / 2.6254`）**，且训练比调优 SP-Unigram 快 **12.4～21.9 倍**、峰值内存低 1.5～6.8 GB。
 
 ### 优化与工程加固
 - **按阶无锁 EOW 表与死状态跳过**：`calibrate_boundaries` 采用按阶分表 `eow_len[1..n]`，升序构建时仅读已定稿的低阶表做后缀平滑，消除跨分片读写竞争；`log(q)` 与 `log1p(-q)` 以双 `float` 打包进 `uint64_t`；DP 中对 `NEG_INF` 死状态跳过哈希查表，并为 `FlatU64Map::find` 补充空表保护；统一经典/校准 DP 状态递推，校准词表保底覆盖 256 单字节，并在剪枝前提前释放未剪枝候选池以降低峰值内存；Python 侧新增可重复迭代的 `_Corpus` 进度条视图，`docs/run_benchmark.py` 新增 `--no-boundary-calibration` 消融开关。
 - **测试与文档**：`test_regression.py` 同时锁定经典两遍模式（`0.8.3` 锚点）与校准三遍模式的新锚点；`test_audit_round2.py` 新增经典/校准 BNLM（含 >8 KB 滑窗）的纯 Python 数学参考实现逐位对照，`test_all_params.py` 与 LeakSanitizer 纯 C++ 压测覆盖新参数与边界校准路径；中英文档（`algorithm`、`implementation`、`guide`、`benchmarks`、`README`）同步补充数学推导与开源实测。
+- **基准脚本健壮性**：`docs/run_benchmark.py` 的 `TreeRssMonitor` 在容器无 `/proc` 或未装 `psutil` 时自动回退到内核 `resource.getrusage` 峰值内存统计；SP-Unigram 长文下溢重试分块升级为“最多 32 行且不超过 2 KB（按 UTF-8 字符边界切分）”，避免超长单行维基表格/代码引发单线程病态格拖死训练。
 
 ---
 
