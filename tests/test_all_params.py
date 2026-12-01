@@ -126,6 +126,16 @@ def test_trainer_params(tmp):
     assert Tokenizer(p_bin + '.400').vocab_size <= 400
     ok('Trainer.save(format=binary, multi-vocab naming) & workers=-1')
 
+    tr_off = Trainer(max_vocab_size=400, min_count=2, boundary_calibration=False)
+    tr_off.train(docs, verbose=False)
+    assert tr_off.pieces[0] != tr.pieces[1]
+    from bytepiece import _core
+    eng = _core.CoreTrainer(6, 2, 36, False, True)
+    eng.count_ngrams(docs, workers=2)
+    raises(ValueError, lambda: eng.count_pieces(docs, calib_vocab_size=0), 'calib_vocab_size=0')
+    eng.count_pieces(docs, boundary_calibration=False, calib_vocab_size=0, workers=2)
+    ok('Trainer(boundary_calibration=True/False) & CoreTrainer calib_vocab_size validation')
+
 
 def test_tokenizer_init_and_serialization(tmp):
     print('[4] Tokenizer __init__ / config / serialization')

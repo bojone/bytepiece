@@ -196,7 +196,10 @@ def train_worker(args):
             if args.worker == 'bytepiece_legacy':
                 sys.path.insert(0, str(Path(args.legacy_repo).resolve()))
             from bytepiece import Trainer
-            trainer = Trainer(order=6, max_vocab_size=args.vocab_size, min_count=args.min_count)
+            trainer = Trainer(order=6,
+                              max_vocab_size=args.vocab_size,
+                              min_count=args.min_count,
+                              boundary_calibration=not args.no_boundary_calibration)
             corpus = JsonlCorpus(train_file)
             t0 = time.perf_counter()
             if args.worker == 'bytepiece':
@@ -703,6 +706,7 @@ def main():
     p.add_argument('--eval-mb', type=int, default=8, help='heldout MB per domain')
     p.add_argument('--vocab-size', type=int, default=50000)
     p.add_argument('--min-count', type=int, default=16)
+    p.add_argument('--no-boundary-calibration', action='store_true', help='classic 2-pass BNLM')
     p.add_argument('--threads', type=int, default=min(32, os.cpu_count() or 1))
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--libs', nargs='+', default=LIBS, choices=LIBS)
@@ -749,6 +753,8 @@ def main():
             for k, v in worker_args.items():
                 if v is not None:
                     cmd += [k, str(v)]
+            if args.no_boundary_calibration:
+                cmd.append('--no-boundary-calibration')
             proc = subprocess.run(cmd, capture_output=True, text=True)
             lines = proc.stdout.splitlines()
             stats = next((json.loads(l[14:]) for l in lines if l.startswith('WORKER_RESULT ')),

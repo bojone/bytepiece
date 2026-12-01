@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过 **Byte-based N-gram Language Model（BNLM）** 无监督训练获得高压缩率词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`0.8.3`，相对上一版 `0.8.2`）**：词表截断升级为**精确删除熵损（$`\Delta\mathrm{NLL}`$）**准则，分 4 轮几何步长最小化交叉熵损失，96 MB～10 GB 各档词表的 `BPB` 全面下降（10 GB 50k 降幅 **2.21%**）；同时确立压缩率（`B/Tok`）与交叉熵码长（`BPB`）双指标评测体系（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`0.9.0`，相对上一版 `0.8.3`）**：BNLM 引入**显式边界校准（BOW/EOW Calibration）**，用初版剪枝词表估计词首与词结束概率后重切分候选池，在推理零改动的前提下同时大幅提升压缩率与降低交叉熵（96 MB～900 MB 混合 `BPB` 下降 **4.4%～5.9%**、压缩率提升 **3.2%～6.7%**，32 MB 单域语料提升 **11%～26%**，详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
@@ -17,7 +17,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 
 ## 核心特性
 
-- **高压缩率与语言无关**：纯 UTF-8 字节流建模，无正则、空白或换行预切分；BNLM 无需预定义词边界与多轮 EM，即可从语料统计中直接发现词与跨行结构（如代码缩进 `\n    `）。
+- **高压缩率与语言无关**：纯 UTF-8 字节流建模，无正则、空白或换行预切分；BNLM 结合显式 BOW/EOW 边界校准与精确删除熵损剪枝，无需预定义词边界与多轮 EM，即可从语料统计中直接发现高质量词与跨行结构（如代码缩进 `\n    `）。
 - **极速训练与低内存**：内置 C++17 引擎（双数组 Trie + 开放寻址 Flat Hash + 共享内存多线程流水线），运行时仅依赖 `numpy` 与 `tqdm`，训练结果与线程数严格无关。
 - **整段精确解码与完美采样**：环形分数缓冲 + 1 字节长度回溯，提供单线程与 32 线程零拷贝 NumPy 批处理；完美采样严格服从全长玻尔兹曼分布，且同种子下跨线程数逐 token 可复现。
 - **完备的 LLM 生产管线**：紧凑二进制 `.bpk`（`mmap` 毫秒级加载）与原生 `pickle`、正交 `atomic × special` 特殊符号控制、双句/FIM/Chat 模板（含 `{% generation %}` SFT 回答掩码）、Offset/截断/填充、流式 UTF-8 解码，以及 HuggingFace / Transformers / SentencePiece 导出。
@@ -30,7 +30,7 @@ BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设�
 
 BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy` 和 `tqdm`；从源码构建仅需支持 C++17 的编译器（gcc/clang/MSVC）：
 ```bash
-pip install -U bytepiece   # 或 pip install bytepiece==0.8.3
+pip install -U bytepiece
 pip install .              # 或在源码目录下从源码构建安装
 ```
 可选依赖：Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`。
@@ -51,7 +51,7 @@ print([p.decode() for p in tokenizer.ids_to_pieces(ids)])  # ['今天', '天气'
 
 ### 训练
 
-训练需要遍历语料两遍，请传入 `list` 或可重复迭代的类（不支持一次性 Generator，语料无需全部载入内存）：
+训练需要遍历语料两遍或三遍（默认开启边界校准时为三遍），请传入 `list` 或可重复迭代的类（不支持一次性 Generator，语料无需全部载入内存）：
 ```python
 import json
 from bytepiece import Trainer
@@ -69,7 +69,7 @@ trainer.save('bytepiece.bpk')            # 紧凑二进制（推荐）；用 'by
 
 - `order`：N-gram 阶数（`1~7`），默认 `6`；`max_vocab_size`：目标词表上限（去冗后可能略少；传列表如 `[100000, 50000]` 可一次导出多档词表）；`min_count`：最低频次。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
-- 可选约束：`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
+- 可选约束：`boundary_calibration=True`（默认）用初版词表校准 BOW/EOW 边界概率并重切分，显著减少短语粘连；`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
 - 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，训练后用 `trainer.to_tokenizer()` 直接获得已注册好的分词器。
 
 ### 分词与批处理
@@ -92,14 +92,14 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 |  | 训练时间↓ | 峰值内存↓ | 中文 B/Tok↑ | 代码 B/Tok↑ | 混合 B/Tok↑ | 混合 Bit/B↓ | 中文单线程↑ |
 | :----: | :----: | :----: | :----: | :----: | :----: | :----: | :----: |
-| **BytePiece 0.8.3（最新版）** | **3.14 秒** | **957 MB** | **4.359** | **4.667** | **4.365** | **2.9629** | **61.2 MB/s** |
+| **BytePiece 0.9.0（最新版）** | **6.66 秒** | **910 MB** | **4.512** | **4.897** | **4.627** | **2.7987** | **61.2 MB/s** |
 | SP-Unigram `0.2.3`（流式全量） | 60.99 秒 | 1,884 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 31.9 MB/s |
 | SP-BPE `0.2.3`（默认空白切分） | 9.24 秒 | 1,683 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 17.6 MB/s |
 | SP-BPE-Raw `0.2.3`（关空白切分） | 22.77 秒 | 3,577 MB | 4.187 | 3.786 | 4.167 | 3.0510 | 17.8 MB/s |
 | HF `tokenizers` BPE `0.23.3` | 28.00 秒 | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72 秒 | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
-> **双评测指标**：压缩率（`B/Tok`，越高越好）为中英代码三域留出集总字节数 ÷ 总 token 数；`BPB`（`Bit/B`，越低越好）为按 token 对数概率计费的交叉熵码长（Unigram 取模型生成概率，BPE 取训练集分词频次拟合的一阶经验熵；英文分域数据见详表）。`0.8.3` 采用精确删除熵损剪枝，以最小化 `BPB` 为先（较 `0.8.2` 的 2.9798 进一步下降，等权压缩率略回调至 4.365）。最新版中英代码单线程为 **61.2 / 27.7 / 35.5 MB/s**（中文长文 **80.4 MB/s**），32 线程 `encode_batch_flat` 三域达 **661 / 344 / 675 MB/s**；完美采样单线程为 **31.3 / 10.4 / 10.0 MB/s**（SP `0.2.3` 全路径采样的 **4.3～6.3 倍**）。扩大至 300 MB / 900 MB 语料时，训练仅需 **7.82 / 22.65 秒**，混合压缩率达 **4.519 / 4.984**，混合 BPB 降至 **2.8943 / 2.7702**。三档规模完整对照、随机分词对比及复现细节见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
+> **双评测指标**：压缩率（`B/Tok`，越高越好）为中英代码三域留出集总字节数 ÷ 总 token 数；`BPB`（`Bit/B`，越低越好）为按 token 对数概率计费的交叉熵码长（Unigram 取模型生成概率，BPE 取训练集分词频次拟合的一阶经验熵；英文分域数据见详表）。`0.9.0` 默认开启 BOW/EOW 边界校准，在中、英、代码三域 `BPB` 与混合压缩率上全面领先。中英代码单线程为 **61.2 / 27.7 / 35.5 MB/s**（中文长文 **80.4 MB/s**），32 线程 `encode_batch_flat` 三域达 **661 / 344 / 675 MB/s**；完美采样单线程为 **31.3 / 10.4 / 10.0 MB/s**（SP `0.2.3` 全路径采样的 **4.3～6.3 倍**）。扩大至 300 MB / 900 MB 语料时，训练仅需 **16.08 / 42.44 秒**，混合压缩率达 **4.661 / 5.251**，混合 BPB 降至 **2.7657 / 2.6254**。三档规模完整对照、随机分词对比及复现细节见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
 
 ## 下载
 

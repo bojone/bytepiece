@@ -8,6 +8,8 @@ Blogs:
 """
 
 import math
+import struct
+import unicodedata
 import warnings
 from collections import Counter
 from bytepiece import Tokenizer, Trainer, _core
@@ -181,9 +183,165 @@ def test_exact_deletion_nll_pruning():
     print('PASS 4. Exact deletion-NLL pruning matches Python reference (dups, target+1, >255B)')
 
 
+def _ref_calibrated_train(docs, order, vocab_size, min_count, ensure_unicode):
+    chunks = [unicodedata.normalize('NFC', d).encode() for d in docs if d]
+
+    def pack_key(w, length):
+        return (length << 56) | (w & ((1 << (length * 8)) - 1))
+
+    def argmax_state(prev):
+        best = 0
+        for j in range(1, len(prev)):
+            if prev[j] > prev[best]:
+                best = j
+        return best
+
+    counts, uni_total = Counter(), 0
+    for p in chunks:
+        uni_total += len(p)
+        for i in range(len(p)):
+            for length in range(1, min(order, i + 1) + 1):
+                counts[p[i - length + 1:i + 1]] += 1
+    for b in range(256):
+        if bytes([b]) not in counts:
+            counts[bytes([b])] = 1
+            uni_total += 1
+    log_total = math.log(uni_total)
+    logp = {k: math.log(v) - log_total for k, v in counts.items() if len(k) == 1}
+    for length in range(2, order + 1):
+        for k, v in counts.items():
+            if len(k) == length and v >= min_count:
+                logp[k] = math.log(v) - math.log(counts[k[:-1]])
+
+    def bnlm_segment(p, bos, lookup_eow):
+        n = len(p)
+        prev = [bos(p[0])] + [-math.inf] * (order - 1)
+        back = [[0] * order for _ in range(n)]
+        w = p[0]
+        for i in range(1, n):
+            b = p[i]
+            w = ((w << 8) | b) & 0xFFFFFFFFFFFFFFFF
+            nodes = [-math.inf] * order
+            if not (ensure_unicode and 128 <= b < 192):
+                nodes[0] = bos(b)
+            for j in range(1, min(order - 1, i) + 1):
+                nodes[j] = logp.get(p[i - j:i + 1], -1000.0)
+            best_from, best_cut, cont = argmax_state(prev), -math.inf, [-math.inf] * order
+            if lookup_eow is None:
+                best_cut = prev[best_from]
+                cont = prev
+            else:
+                best_from = 0
+                ctx = w >> 8
+                for j in range(order):
+                    if prev[j] == -math.inf:
+                        continue
+                    le, lc = lookup_eow(ctx, j + 1)
+                    cont[j] = prev[j] + lc
+                    if prev[j] + le > best_cut:
+                        best_cut, best_from = prev[j] + le, j
+            curr = [best_cut + nodes[0]]
+            back[i][0] = 0 if curr[0] == -math.inf else best_from
+            for j in range(1, order):
+                from_j, sc = j - 1, cont[j - 1]
+                if j == order - 1 and cont[j] > sc:
+                    from_j, sc = j, cont[j]
+                curr.append(sc + nodes[j])
+                back[i][j] = 0 if curr[j] == -math.inf else from_j
+            prev = curr
+        state, end, out = argmax_state(prev), n, Counter()
+        for i in range(n - 1, 0, -1):
+            if state == 0:
+                out[p[i:end]] += 1
+                end = i
+            state = back[i][state]
+        out[p[:end]] += 1
+        return out
+
+    def uni_bos(b):
+        return logp.get(bytes([b]), -1000.0)
+
+    pass2 = Counter()
+    for p in chunks:
+        pass2.update(bnlm_segment(p, uni_bos, None))
+    prune_kw = dict(max_piece_length=36, min_count=min_count, workers=1)
+    classic = dict(_core.prune_pieces(pass2, [vocab_size], **prune_kw)[0])
+    ref_vocab = dict(_core.prune_pieces(pass2, [max(vocab_size, 259)], **prune_kw)[0])
+
+    n_tok = sum(f for s, f in ref_vocab.items() if s and f > 0)
+    n_byte = sum(len(s) * f for s, f in ref_vocab.items() if s and f > 0)
+    prior_q = min(max(n_tok / max(1, n_byte), 1e-4), 0.9999)
+    prior_le, prior_lc = math.log(prior_q), math.log1p(-prior_q)
+    bos_denom = n_tok + 256.0
+    bos_arr = [
+        math.log((sum(f for s, f in ref_vocab.items() if len(s) > 0 and s[0] == b and f > 0) +
+                  256.0 * math.exp(uni_bos(b))) / bos_denom) for b in range(256)
+    ]
+    tot, end = Counter(), Counter()
+    for s, f in ref_vocab.items():
+        if not s or f <= 0:
+            continue
+        w = 0
+        for i, b in enumerate(s):
+            w = ((w << 8) | b) & 0xFFFFFFFFFFFFFFFF
+            key = pack_key(w, min(order, i + 1))
+            tot[key] += f
+            if i + 1 == len(s):
+                end[key] += f
+
+    def f32(x):
+        return struct.unpack('<f', struct.pack('<f', x))[0]
+
+    eow_len = [{} for _ in range(order + 1)]
+
+    def lookup_eow(ctx, length):
+        for l in range(length, 0, -1):
+            key = pack_key(ctx, l)
+            if key in eow_len[l]:
+                return eow_len[l][key]
+        return prior_le, prior_lc
+
+    for length in range(1, order + 1):
+        mask = (1 << (length * 8)) - 1
+        for key, c_tot in tot.items():
+            if key >> 56 != length:
+                continue
+            _, lc = lookup_eow(key & mask, length - 1)
+            p = (end.get(key, 0) - math.expm1(lc)) / (c_tot + 1.0)
+            eow_len[length][key] = (f32(math.log(p)), f32(math.log1p(-p)))
+
+    pass3 = Counter()
+    for p in chunks:
+        pass3.update(bnlm_segment(p, lambda b: bos_arr[b], lookup_eow))
+    calibrated = dict(_core.prune_pieces(pass3, [vocab_size], **prune_kw)[0])
+    return classic, calibrated
+
+
+def test_calibrated_bnlm_reference():
+    base = [
+        '今天天气不错，我们一起去公园散步。',
+        '今天的天气真好！',
+        '这是一家不错的餐厅',
+        'def foo(x):\n    return x + 12345\n',
+        'The quick brown fox jumps over the lazy dog. ',
+        'e\u0301 café 龘 😀\x00',
+    ]
+    docs = (base + ['今天天气不错，Hello world!\n    return 0;\n' * 300]) * 3
+    for order in (1, 3, 6):
+        for eu in (True, False):
+            exp_classic, exp_calib = _ref_calibrated_train(docs, order, 400, 2, eu)
+            kw = dict(order=order, max_vocab_size=400, min_count=2, ensure_unicode=eu)
+            t_off = Trainer(boundary_calibration=False, **kw).train(docs, workers=4, verbose=False)
+            t_on = Trainer(boundary_calibration=True, **kw).train(docs, workers=4, verbose=False)
+            assert t_off.pieces[0] == exp_classic, f'classic mismatch (order={order}, eu={eu})'
+            assert t_on.pieces[0] == exp_calib, f'calibrated mismatch (order={order}, eu={eu})'
+    print('PASS 5. Classic & calibrated BNLM match Python reference (incl. >8KB window)')
+
+
 if __name__ == '__main__':
     test_stale_batch_errors()
     test_added_tokens_removal()
     test_build_items_and_order1()
     test_exact_deletion_nll_pruning()
+    test_calibrated_bnlm_reference()
     print('ALL AUDIT ROUND-2 TESTS PASSED!')

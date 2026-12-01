@@ -6,6 +6,21 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [0.9.0] - Unreleased (in development)
+
+### Algorithm & Training
+- **Explicit boundary calibration for BNLM (BOW/EOW Calibration, `boundary_calibration=True` by default)**: Classic BNLM fixes legal transitions at $`T_{u,v}=0`$ and scores token starts with the unconditional byte frequency $`\log p(c_i)`$, which glues cross-word phrases and leaves vocabularies under-filled on single-domain corpora. Inspired by the end-of-word generative model (Eq. 4) and hierarchical backoff in Goldwater et al. (2006):
+  - **Generative refinement**: Keeps the $`n`$-state Viterbi recurrence unchanged while refining $`E(i,0)`$ to the token-initial distribution $`\log p_{\text{bow}}(c_i)`$ and the cut/continue transitions to $`\log q(h_u)`$ and $`\log(1-q(h_u))`$;
+  - **Analytic cross-model calibration**: Runs classic two-pass BNLM and prunes an intermediate Unigram vocabulary $`V_0`$ at the largest target size, then analytically estimates a Dirichlet-smoothed BOW distribution and **hierarchical suffix-backoff EOW** probabilities $`q(h)`$ over $`V_0`$ (no extra corpus scan, avoiding the positive-feedback trap of raw fragment bootstrapping), followed by a third re-segmentation pass;
+  - **Simultaneous gains in compression and BPB** (open heldout sets vs. `0.8.3`): 96 MB (50k) mixed `BPB` **2.9629 → 2.7987 (-5.54%)** and `B/Tok` **4.365 → 4.627 (+6.0%)**; 300 MB (50k) `BPB` **2.8943 → 2.7657 (-4.44%)**; 900 MB (100k) `BPB` **2.7904 → 2.6254 (-5.91%)** and `B/Tok` **4.923 → 5.251 (+6.67%)**; on 32 MB non-Wikipedia single-domain corpora (ZH/EN/JA/RU/Math/Code), `BPB` drops **7%–17%** and `B/Tok` rises **11%–26%**, eliminating the under-filled vocabulary bottleneck (competition code fills all 50k slots with `B/Tok` **5.21 → 6.55**); on 10 GB, the 50k / 100k / 150k / 200k tiers improve `BPB` by **2.29% / 3.91% / 4.79% / 5.58%** (200k reaches **2.4954** with `B/Tok` **5.558 → 5.837**);
+  - **Training cost & zero inference changes**: 96 MB training takes **6.66 s** (**910 MB** peak RSS, still faster than SP-BPE `0.2.3` at 9.24 s); multi-size export calibrates once at the largest tier; exported models remain pure Unigram vocabularies with identical inference speed, format, and perfect sampling. Passing `boundary_calibration=False` reproduces `0.8.3` training bit-for-bit.
+
+### Optimizations & Hardening
+- **Lock-free per-order EOW tables & dead-state skipping**: `calibrate_boundaries` stores EOW entries in per-order tables `eow_len[1..n]`, reading only finalized lower-order tables during ascending construction to eliminate cross-shard races; `log(q)` and `log1p(-q)` are packed as two `float`s in a `uint64_t`; the DP skips hash lookups for `NEG_INF` dead states, and `FlatU64Map::find` now guards empty tables. Classic and calibrated DP transitions share a unified loop; calibration always covers all 256 single bytes and releases the unpruned candidate arena before pruning to lower peak memory. Python adds a re-iterable `_Corpus` progress-bar view, and `docs/run_benchmark.py` adds `--no-boundary-calibration` for ablations.
+- **Tests & documentation**: `test_regression.py` locks SHA256 anchors for both classic two-pass (`0.8.3`) and calibrated three-pass modes; `test_audit_round2.py` cross-checks classic and calibrated BNLM (incl. >8 KB windows) bit-for-bit against a pure-Python mathematical reference; `test_all_params.py` and the pure-C++ LeakSanitizer harness cover boundary calibration; bilingual docs (`algorithm`, `implementation`, `guide`, `benchmarks`, `README`) document the derivations and open-corpus results.
+
+---
+
 ## [0.8.3] - 2026-11-30
 
 ### Algorithm & Training

@@ -64,7 +64,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-Training reads the corpus twice (first pass to count N-grams, second pass to count candidate pieces via BNLM pre-segmentation). Therefore **`texts` cannot be a one-shot generator**. Pass a `list` or a streaming class implementing `__iter__` (the corpus is streamed in bounded batches rather than loaded into memory all at once):
+Training reads the corpus two or three times: the first pass counts N-grams and the second runs classic BNLM pre-segmentation; with `boundary_calibration=True` (the default), an intermediate vocabulary is pruned to calibrate byte-level BOW/EOW probabilities before a third re-segmentation pass (`False` keeps two passes). Therefore **`texts` cannot be a one-shot generator**. Pass a `list` or a streaming class implementing `__iter__` (the corpus is streamed in bounded batches rather than loaded into memory all at once):
 
 ```python
 import json
@@ -89,6 +89,7 @@ class JsonlCorpus:
 | `min_count` | `2` | Minimum occurrence count; increase to `16~64` for large corpora |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
 | `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
+| `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing and improve both `B/Tok` and `BPB`; `False` restores classic two-pass BNLM |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |

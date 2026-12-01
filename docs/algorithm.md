@@ -26,10 +26,11 @@ BytePiece 是一个基于字节（Byte-based）的一元文法（Unigram）分�
 - **推理：整段精确解码**：确定性与随机分词均直接对特殊符号之间的整段纯文本做无界 DP（仅对超过 1 GB 的极端单段退回 1 GB 回溯滑窗，防止 `int32_t` 索引溢出并封顶回溯内存）。由于每个起点只向其后 $`M`$ 字节（最长 token 长度）松弛，前向分数只需 $`\mathcal{O}(M)`$ 的环形缓冲，回溯表仅占 1 字节/字节；因此常规长度文本的确定性切分严格等于全局最优 Viterbi，随机切分严格等于全长玻尔兹曼采样，不存在窗口边界近似。对于不含跨行词片的旧版词表，编码结果与 `0.6.3` 一致（仅个别等概率路径在 1 ULP 浮点平局下顺序可能互换，总概率不变）。
 - **训练：8 KB 状态汇聚滑窗**：N-gram 统计与候选词剪枝均不使用滑窗；除文档边界与 `isolate_digits` 外不做预切分，仅 BNLM 预分词用内部 8 KB 窗口限制回溯表内存。非末窗将 $`n`$ 个状态的最优路径同步回推，直至汇聚到同一历史节点并退回词首（状态 $`0`$）后提交前缀；若整个窗口尚未汇聚（如落在超长词内部），则将窗口翻倍重算。由马尔可夫无后效性，同一位置同一状态的未来演化完全一致，因此**全状态汇聚后提交的前缀严格等于整段无窗 BNLM**（除浮点平局舍入外，不存在视野截断近似）。
 
-此外有两个可选的训练约束：
+此外有三个可选的训练约束：
 
 - **`ensure_unicode`（默认开启）**：禁止在 UTF-8 后续字节（即 $`128 \le c_i < 192`$，二进制形如 `10xxxxxx`）处开始一个新 token，从而保证多字节 token 都是合法的 Unicode 字符串。
 - **`isolate_digits`（默认关闭）**：将所有十进制数字单独作为最小分块单位，使词表中不会出现包含多位数字或数字与文字混合的 token。
+- **`boundary_calibration`（自 v0.9.0 起默认开启）**：在初版 BNLM 预分词与剪枝后，用校准词表估计字节级的**词首（BOW）与词结束（EOW）概率**，修正发射项 $`E(i,0)`$ 与转移矩阵 $`T_{u,v}`$ 后重切分一次语料（详见 3.4 节）；设为 `False` 时退化为经典两遍 BNLM。
 
 ---
 
@@ -63,9 +64,9 @@ $$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Bi
 
 ### 3.1 从 Unigram 到 N-gram 字标注
 
-假设一个词 $`w = c_1 c_2 \cdots c_k`$，根据条件概率链式法则：
+假设一个词 $`w = c_1 c_2 \cdots c_k`$，经典 BNLM 用子串概率近似其成词概率，按条件概率链式法则展开（边界事件的显式修正见 3.4 节）：
 
-$$p(w) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
+$$p(w) \approx P(c_1, \dots, c_k) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
 
 对于任意切分方案 $`\boldsymbol{w} = (w_1, \dots, w_m)`$，其总概率为：
 
@@ -117,9 +118,58 @@ $$\log p(c_i) = \log N(c_i) - \log N_0$$
 
 **生僻字回退行为（v0.8.1 修正）**：在 v0.8.0 及更早版本中，若某个多字节字符的内部 N-gram 因低于 `min_count` 被剪掉，而 `ensure_unicode=True` 又禁止在其后续字节开新词，会导致该处所有 DP 状态变为 $`-\infty`$，使整行后续文本全部退化为单字节切分。自 **v0.8.1** 起引入有限惩罚值 $`-1000`$（v0.8.1 用于 `ensure_unicode=True`，v0.8.2 起**统一应用于所有查表缺失的 N-gram**；结构性 $`-\infty`$ 如非法状态跳步、句首无上下文保持不变）。由于跨缺失的代价远大于任何单字节开新词的对数概率，DP 总会在缺失处优先切刀；当 `ensure_unicode=True` 时，字符内部因禁止后续字节开新词，路径必定完整走完整个字符，低频字作为完整单字候选词进入下一阶段并被 `min_count` 自然剪除，不再污染后续文本的统计；当 `ensure_unicode=False` 时，单字节重开始终占优，与 $`-\infty`$ 数学等价。
 
-### 3.4 候选词统计与多级剪枝
+### 3.4 显式边界校准：BOW 与 EOW 概率建模（v0.9.0 起默认开启）
 
-第二遍扫描语料，用 3.2 节的 BNLM Viterbi 对文本预分词，统计所有切出的候选 piece 及其频次，然后执行以下剪枝：
+#### 动机：经典 BNLM 把“子串概率”当成了“成词概率”
+
+经典 BNLM（3.1～3.2 节）直接将子串条件概率链 $`P(c_1,\dots,c_k) = p(c_1)\prod_{j=2}^k p(c_j \mid c_1\cdots c_{j-1})`$ 作为词 $`w`$ 的概率，并将合法转移恒置为 $`T_{u,v}=0`$。这带来了两处系统性偏差：
+1. **缺少边界事件约束**：子串出现并不等于“恰好作为一个完整词出现”——后者还要求 $`c_1`$ 处为词首（$\mathrm{BOW}$，Beginning-Of-Word）、$`c_1,\dots,c_{k-1}`$ 处不结束、$`c_k`$ 处结束（$\mathrm{EOW}$，End-Of-Word）。缺少这些约束时，由于相邻字节几乎总是正相关（$`p(c_i \mid h) > p(c_i)`$），只要 N-gram 未跌破 `min_count` 触发 $`-1000`$，模型就倾向于一直延续，将跨词短语粘连成大碎片（Goldwater et al., 2006 指出这正是无上下文模型系统性欠切分的根源）。
+2. **词首分布与全局字节分布混淆**：首字节因子使用的是全语料无条件字节频率 $`p(c_1)`$，而非已知处于词首时的条件分布 $`P(c_1 \mid \mathrm{BOW})`$。例如在英文中，空格 `' '` 仅占全部字节的约 17%，却有超过半数的 token 以 `' '` 开头；使用无条件的 $`\log p(\text{' '})`$ 会系统性高估在真实词边界切刀的代价，同时低估在常见字母组合内部切刀的代价。
+
+#### 从“子串概率 × 边界事件”到生成式修正
+
+引入显式词结束概率 $`q(h) = P(\mathrm{EOW} \mid h) \in (0,1)`$（即 Goldwater et al., 2006 式 (4) 的上下文相关推广），相应地延续概率为 $`1 - q(h)`$。按链式法则，在随机字节位置观察到“以子串 $`w = c_1\cdots c_k`$ 恰好成词”的联合概率可分解为：
+
+$$P(c_1,\dots,c_k) \times \underbrace{P(\mathrm{BOW} \mid c_1)}_{\text{词首事件}} \times \underbrace{\prod_{j=1}^{k-1}\big(1 - q(h_j)\big) \cdot q(h_k)}_{\text{词内不结束与词尾结束事件}}$$
+
+其中 $`h_j = c_1\cdots c_j`$（$`j \ge n`$ 时取最近 $`n`$ 字节）。前两项由贝叶斯公式合并为 $`P(c_1)P(\mathrm{BOW} \mid c_1) = P(c_1, \mathrm{BOW}) = P(\mathrm{BOW})\,P(c_1 \mid \mathrm{BOW})`$；再除以全语料的词首密度常数 $`q_0 := P(\mathrm{BOW}) = N_{\text{tokens}}/N_{\text{bytes}}`$，即得到**已知处于词首时生成词 $`w`$ 的条件概率**。记 $`p_{\text{bow}}(c) := P(c \mid \mathrm{BOW})`$，则：
+
+$$P_{\text{gen}}(w) = p_{\text{bow}}(c_1) \prod_{j=2}^{k} p(c_j \mid c_1 \cdots c_{j-1}) \times \left[\prod_{j=1}^{k-1} \big(1 - q(c_1 \cdots c_j)\big)\right] \times q(c_1 \cdots c_k)$$
+
+可见，在这套“子串概率 × 边界标注”分解下，内部字节**本就应该保留原始子串 N-gram**（天然保留全语料统计共享），所有边界约束均由 $`q(h)`$ 显式承担，无需引入额外近似。
+
+#### 代入 Viterbi 递推
+
+保持 $`n`$ 个状态与递推公式 $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ 完全不变，仅修正两处打分：
+- **词首发射分**：$`E(i, 0) = \log p_{\text{bow}}(c_i)`$；
+- **转移矩阵**：记 $`h_u = c_{i-u-1}\cdots c_{i-1}`$（$`u = n-1`$ 时为最近 $`n`$ 字节），则
+  $$T_{u, v} = \begin{cases}
+  \log q(h_u), & v = 0 \quad (\text{结束上一个词}) \\
+  \log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{延续当前词}) \\
+  -\infty, & \text{其他}
+  \end{cases}$$
+
+此时“从状态 $`u`$ 切刀”相对“延续”的得分差为 $`\log\frac{p_{\text{bow}}(c_i)}{p(c_i \mid h_u)} + \log\frac{q(h_u)}{1-q(h_u)}`$，切刀与延续在统一的概率天平上竞争。
+
+> **发射项与转移项的关系**：任何不依赖前驱状态 $`u`$ 的发射分都可等价地并入位置相关的转移得分 $`T'_{u,v}(i) = T_{u,v} + E(i,v)`$，写成纯转移递推 $`H(i,v) = \max_u [H(i-1,u) + T'_{u,v}(i)]`$。这里将 $`\log p_{\text{bow}}(c_i)`$ 保留在 $`E(i,0)`$ 中，只是因为它与 $`u`$ 无关、可从 $`\max_u`$ 中提出以省去重复计算；若进一步将词首分布建模为依赖上一词结尾的 $`P(c_i \mid h_u, \mathrm{EOW})`$，则它无法提出 $`\max_u`$，必须并入 $`T_{u,0}(i)`$。
+
+#### 校准估计与三遍训练流程
+
+直接用首轮未剪枝的 BNLM 碎片估计 $`q(h)`$ 会把粘连偏差自我强化（正反馈陷阱）。BytePiece 采用**跨模型校准**：
+1. **第 1 遍**：统计 $`1\sim n`$ 阶字节 N-gram（同 3.3 节）；
+2. **第 2 遍**：运行经典 BNLM（$`T=0`$）预分词，并按 3.5 节剪枝至最大目标尺寸 $`K_0 = \max(\text{max\_vocab\_size})`$，得到去除低价值长短语后的核心 Unigram 词表 $`V_0`$ 及真实使用频次 $`N(w)`$；
+3. **边界参数估计**（仅在 $`V_0`$ 上解析统计，无需额外扫描语料）：
+   - **BOW**：$`p_{\text{bow}}(b) = \dfrac{N_{\text{first}}(b) + 256\,p(b)}{\sum_{w \in V_0} N(w) + 256}`$，其中 $`N_{\text{first}}(b)`$ 为 $`V_0`$ 中首字节为 $`b`$ 的词的频次和，以原始单字节分布 $`p(b)`$ 作 Dirichlet 先验；
+   - **EOW（层级后缀回退平滑）**：对 $`V_0`$ 中每个词 $`w = c_1\cdots c_k`$ 的每个字节位置 $`j`$，定义其**状态上下文** $`h_j = c_{\max(1, j-n+1)}\cdots c_j`$（长度 $`\min(j, n)`$，与 DP 状态 $`\min(j-1, n-1)`$ 的上下文键严格同构：$`|h| < n`$ 时为词首前缀，$`|h| = n`$ 时为词内滚动 $`n`$ 字节窗口）。令 $`N_{\text{prefix}}(h) = \sum_{w,\, j:\, h_j = h} N(w)`$ 为经过上下文 $`h`$ 的总频次，$`N_{\text{word}}(h) = \sum_{w:\, h_k = h} N(w)`$ 为在上下文 $`h`$ 处恰好结束成词的频次。按阶数从 $`1`$ 到 $`n`$ 递推：
+     $$q(h) = \frac{N_{\text{word}}(h) + q(h[1:])}{N_{\text{prefix}}(h) + 1}, \qquad q_0 = \frac{\sum_{w \in V_0} N(w)}{\sum_{w \in V_0} |w|\,N(w)}$$
+     其中 $`q_0`$ 即前述的全局平均词终止率 $`P(\mathrm{BOW})`$，$`q(h[1:])`$ 与 DP 查询使用**完全相同的后缀回退链**（若 $`h[1:]`$ 未见则继续回退 $`h[2:], \dots`$，直至 $`q_0`$）；
+4. **第 3 遍**：用校准后的 $`E(i,0)`$ 与 $`T_{u,v}`$ 对语料重新执行 BNLM Viterbi，获得高质量候选池，再按 3.5 节导出最终词表。
+
+这里的 BOW/EOW 是**任意 token 的词首/词尾边界**，与推理时可选添加的句子级 `<bos>`/`<eos>` 控制符无关。边界校准仅作用于**训练期候选生成**；最终模型仍是标准 Unigram 词表，**分词推理速度、模型格式与随机采样均不受影响**。设置 `boundary_calibration=False` 可恢复经典两遍流程。
+
+### 3.5 候选词统计与多级剪枝
+
+在第二遍（或开启边界校准时的第三遍）扫描中，用 BNLM Viterbi 对文本预分词，统计所有切出的候选 piece 及其频次，然后执行以下剪枝：
 
 1. **频次与长度过滤**：保留全部 256 个单字节，以及满足 $`\mathrm{len}(w) \le L_{\max}`$（`max_piece_length`）且 $`\mathrm{count}(w) \ge c_{\min}`$（`min_count`）的 piece。被丢弃的 piece 用当前保留词表重新分词，将其频次累加到切分出的子 piece 上。
 2. **冗余词（Wasted Pieces）消除**：用保留词表构建 Unigram 模型 $`s(w) = \log \mathrm{count}(w) - \log \sum_{w'} \mathrm{count}(w')`$，对词表内每个 piece 自身做 Viterbi 分词。如果某个 piece $`w`$ 的最优切分不是它本身（即存在 $`w = w_1 \circ w_2 \circ \cdots`$ 使得 $`\prod_i p(w_i) > p(w)`$），说明它在任何情况下都不会被切出来，属于冗余项。将其移除并把频次分配给子词，迭代直到词表大小不再变化。
@@ -169,3 +219,4 @@ $$Z^{\log}(e) = \mathop{\mathrm{logsumexp}}_{0 \le s < e} \Big[ Z^{\log}(s) + \a
 3. 苏剑林. [随机分词再探：从Viterbi Sampling到完美采样算法](https://kexue.fm/archives/9811), 2023.
 4. 苏剑林. [【中文分词系列】5. 基于语言模型的无监督分词](https://kexue.fm/archives/3956), 2016.
 5. Kudo, T. [Subword Regularization: Improving Neural Network Translation Models with Multiple Subword Candidates](https://arxiv.org/abs/1804.10959), 2018.
+6. Goldwater, S., Griffiths, T. L., & Johnson, M. [Contextual Dependencies in Unsupervised Word Segmentation](https://aclanthology.org/P06-1085/), COLING-ACL 2006.

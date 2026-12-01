@@ -64,7 +64,7 @@ print(tokenizer.ids_to_pieces(ids))
 
 ### 1. 语料格式：必须可重复迭代
 
-BytePiece 训练需要遍历语料两遍（第一遍统计 N-gram，第二遍用 BNLM 预分词统计候选词），因此 **`texts` 不能是一次性 Generator**，可以是 `list`，也可以是实现了 `__iter__` 的流式读取类（语料不会一次性载入内存）：
+BytePiece 训练需要遍历语料两遍或三遍：第一遍统计 N-gram，第二遍用经典 BNLM 预分词；默认开启 `boundary_calibration=True` 时，会先剪出初版词表校准字节级的词首/词结束概率，再进行第三遍重切分（关闭则保持两遍）。因此 **`texts` 不能是一次性 Generator**，可以是 `list`，也可以是实现了 `__iter__` 的流式读取类（语料不会一次性载入内存）：
 
 ```python
 import json
@@ -89,6 +89,7 @@ class JsonlCorpus:
 | `min_count` | `2` | 最低出现频次，大语料建议调大到 `16~64` |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
 | `ensure_unicode` | `True` | `True` 时多字节词片不从 UTF-8 中间字节切开，保证可独立解码为合法字符 |
+| `boundary_calibration` | `True` | 用初版剪枝词表校准 BOW/EOW 边界概率并重切分一次，缓解短语粘连、提升压缩率与 BPB；`False` 恢复经典两遍流程 |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |

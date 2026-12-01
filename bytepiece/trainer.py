@@ -1,6 +1,7 @@
 """Unsupervised Byte-based N-gram Language Model (BNLM) trainer.
-Streams the corpus twice through shared-memory C++ workers to count N-grams and candidate
-pieces, then iteratively prunes wasted pieces to produce compact multi-size vocabularies.
+Streams the corpus through shared-memory C++ workers to count N-grams and candidate pieces,
+optionally calibrates byte boundary (BOS/EOW) probabilities from an intermediate Unigram
+vocabulary for a cleaner second-pass segmentation, then prunes multi-size vocabularies.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -21,6 +22,18 @@ from .tokenizer import Tokenizer, FIRST_PIECE_ID, _write_json
 from .pipeline import AddedToken, _added_entries, _assign_ids
 
 
+class _Corpus:
+    """Re-iterable progress-bar view so C++ can scan the corpus multiple times."""
+
+    def __init__(self, texts, desc: str, verbose: bool):
+        self.texts, self.desc, self.verbose = texts, desc, verbose
+
+    def __iter__(self):
+        if not self.verbose:
+            return iter(self.texts)
+        return iter(tqdm(self.texts, desc=self.desc))
+
+
 class Trainer:
     """BNLM-based unsupervised trainer for BytePiece Unigram models."""
 
@@ -31,6 +44,7 @@ class Trainer:
                  min_count: int = 2,
                  isolate_digits: bool = False,
                  ensure_unicode: bool = True,
+                 boundary_calibration: bool = True,
                  special_tokens: str | AddedToken | list | dict | None = None):
         if not 1 <= order <= 7:
             raise ValueError('order must be between 1 and 7')
@@ -39,6 +53,7 @@ class Trainer:
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
         self.order, self.max_piece_length, self.min_count = order, max_piece_length, min_count
         self.isolate_digits, self.ensure_unicode = isolate_digits, ensure_unicode
+        self.boundary_calibration = boundary_calibration
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved = [tuple(e) for e in _assign_ids(entries, overwrite=False)[0]]
         sizes = max_vocab_size if isinstance(max_vocab_size, (list, tuple)) else [max_vocab_size]
@@ -52,18 +67,21 @@ class Trainer:
         """Train on a re-iterable corpus using shared-memory C++ worker threads."""
         if iter(texts) is texts:
             raise TypeError('texts must be a re-iterable collection (not a one-shot generator), '
-                            'because training reads the corpus twice')
+                            'because training reads the corpus multiple times')
         workers = workers if workers and workers > 0 else (os.cpu_count() or 1)
         mpl = self.max_piece_length
         limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
+        sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
         engine = _core.CoreTrainer(self.order, self.min_count, limit, self.isolate_digits,
                                    self.ensure_unicode)
-        steps = (('Count Ngrams', engine.count_ngrams), ('Count Pieces', engine.count_pieces))
-        for desc, step in steps:
-            step(tqdm(texts, desc=desc, disable=not verbose),
-                 workers=workers,
-                 batch_size=batch_size)
-        sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
+        engine.count_ngrams(_Corpus(texts, 'Count Ngrams', verbose),
+                            workers=workers,
+                            batch_size=batch_size)
+        engine.count_pieces(_Corpus(texts, 'Count Pieces', verbose),
+                            workers=workers,
+                            batch_size=batch_size,
+                            boundary_calibration=self.boundary_calibration,
+                            calib_vocab_size=sizes[0])
         self.pieces = [dict(p) for p in engine.prune_pieces(sizes, workers=workers)]
         return self
 

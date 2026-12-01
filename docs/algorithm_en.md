@@ -26,10 +26,11 @@ Since **v0.8.2**, **newlines (`\n`) carry no special boundary status**: they par
 - **Inference: full-segment exact decoding**: Both deterministic and randomized tokenization run unbounded DP over the entire plain-text segment between special tokens (falling back to 1 GB backtracking windows only for extreme segments over 1 GB, preventing `int32_t` overflow and capping backpointer memory). Because each start only relaxes endpoints within $`M`$ bytes (max token length), forward scores fit in an $`\mathcal{O}(M)`$ ring buffer while backpointers take just 1 byte per byte. Deterministic output is thus strictly equal to global Viterbi and randomized output strictly follows full-length Boltzmann sampling, with no window-boundary approximation. For legacy vocabularies without cross-line pieces, encodings match `0.6.3` (up to rare 1-ULP floating-point ties between equiprobable segmentations, leaving total probability unchanged).
 - **Training: 8 KB survivor-coalescing windows**: N-gram counting and candidate pruning use no windows at all, and no pre-chunking is applied beyond document boundaries and `isolate_digits`; only BNLM pre-tokenization uses internal 8 KB windows to bound backpointer memory. For non-final windows, all $`n`$ states are traced back until they coalesce at a single historical node and reach a token start (state $`0`$); if they do not coalesce (e.g., inside an ultra-long token), the window doubles and recomputes. By Markov memorylessness, identical states at the same position evolve identically into the future, so **prefixes committed after full-state coalescence are mathematically identical to unwindowed BNLM** (up to float-tie rounding, with no finite-horizon approximation).
 
-Two optional training constraints are also available:
+Three optional training constraints are also available:
 
 - **`ensure_unicode` (default `True`)**: Forbids starting a new token at a UTF-8 continuation byte ($`128 \le c_i < 192`$, binary `10xxxxxx`), guaranteeing that every multi-byte token is a valid standalone Unicode string.
 - **`isolate_digits` (default `False`)**: Treats every decimal digit as its own minimal chunk, preventing tokens that mix multiple digits or digits with letters.
+- **`boundary_calibration` (default `True` since v0.9.0)**: After the initial BNLM pass and pruning, estimates byte-level **beginning-of-word (BOW)** and **end-of-word (EOW)** probabilities from the intermediate Unigram vocabulary, refines $`E(i,0)`$ and $`T_{u,v}`$, and re-segments the corpus once more (see Section 3.4). Setting it to `False` restores the classic two-pass BNLM.
 
 ---
 
@@ -63,9 +64,9 @@ Traditional Unigram trainers (such as SentencePiece) enumerate a large pool of s
 
 ### 3.1 From Unigram to N-gram Sequence Labeling
 
-For any token $`w = c_1 c_2 \cdots c_k`$, the chain rule gives:
+For any token $`w = c_1 c_2 \cdots c_k`$, classic BNLM approximates its word probability by the substring probability via the chain rule (see Section 3.4 for explicit boundary refinement):
 
-$$p(w) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
+$$p(w) \approx P(c_1, \dots, c_k) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
 
 For a full segmentation $`\boldsymbol{w} = (w_1, \dots, w_m)`$, the joint probability factors as:
 
@@ -117,9 +118,58 @@ $$\log p(c_i) = \log N(c_i) - \log N_0$$
 
 **Rare-character fallback (fixed in v0.8.1)**: In v0.8.0 and earlier, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $`-\infty`$, causing the rest of the line to degrade into single-byte fallback. Starting in **v0.8.1**, missing N-grams receive a finite penalty of $`-1000`$ (applied when `ensure_unicode=True` in v0.8.1, and **unified across all missing N-gram lookups in v0.8.2**; structural $`-\infty`$—illegal state jumps and out-of-context states at chunk starts—remains unchanged). Because crossing a missing N-gram costs far more than any single-byte token start, the DP always prefers cutting at character boundaries; with `ensure_unicode=True`, the continuation-byte ban forces the path to traverse each character intact, so rare characters are emitted as whole-character candidates and pruned naturally by `min_count` in the next stage without corrupting the rest of the line. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram, making the result mathematically equivalent to $`-\infty`$.
 
-### 3.4 Candidate Counting & Multi-Stage Pruning
+### 3.4 Explicit Boundary Calibration: BOW & EOW Modeling (default on since v0.9.0)
 
-The second pass segments the corpus using the BNLM Viterbi tagger from Section 3.2 and counts all candidate pieces, followed by three pruning stages:
+#### Motivation: classic BNLM treats substring probability as word probability
+
+Classic BNLM (Sections 3.1–3.2) directly uses the substring chain-rule product $`P(c_1,\dots,c_k) = p(c_1)\prod_{j=2}^k p(c_j \mid c_1\cdots c_{j-1})`$ as the probability of word $`w`$, fixing all legal transitions at $`T_{u,v}=0`$. This introduces two systematic biases:
+1. **Missing boundary-event constraints**: A substring occurring is not the same event as occurring **as a complete word**—the latter also requires a beginning-of-word ($\mathrm{BOW}$) at $`c_1`$, no end-of-word ($\mathrm{EOW}$) at $`c_1,\dots,c_{k-1}`$, and an $\mathrm{EOW}$ at $`c_k`$. Without these constraints, because adjacent bytes are almost always positively correlated ($`p(c_i \mid h) > p(c_i)`$), the model prefers to keep continuing whenever N-grams clear `min_count` (avoiding the $`-1000`$ penalty), gluing cross-word phrases into oversized fragments—the classic under-segmentation bias analyzed by Goldwater et al. (2006).
+2. **Conflating token-initial and global byte distributions**: The first-byte factor uses the unconditional corpus byte frequency $`p(c_1)`$ rather than the conditional distribution $`P(c_1 \mid \mathrm{BOW})`$ given a word start. In English, for instance, space `' '` accounts for only ~17% of all bytes but starts over half of all tokens. Using unconditional $`\log p(\text{' '})`$ systematically over-penalizes cutting at true word boundaries while under-penalizing cuts inside common letter pairs.
+
+#### From "substring probability × boundary events" to the generative refinement
+
+Introduce an explicit end-of-word probability $`q(h) = P(\mathrm{EOW} \mid h) \in (0,1)`$ (a context-dependent generalization of Eq. (4) in Goldwater et al., 2006), so continuation has probability $`1 - q(h)`$. By the chain rule, the joint probability of observing substring $`w = c_1\cdots c_k`$ as a complete word starting at a random byte position factorizes as:
+
+$$P(c_1,\dots,c_k) \times \underbrace{P(\mathrm{BOW} \mid c_1)}_{\text{word-start event}} \times \underbrace{\prod_{j=1}^{k-1}\big(1 - q(h_j)\big) \cdot q(h_k)}_{\text{continuation and termination events}}$$
+
+where $`h_j = c_1\cdots c_j`$ (truncated to the most recent $`n`$ bytes for $`j \ge n`$). By Bayes' rule, the first two factors combine into $`P(c_1)P(\mathrm{BOW} \mid c_1) = P(c_1, \mathrm{BOW}) = P(\mathrm{BOW})\,P(c_1 \mid \mathrm{BOW})`$. Dividing by the global word-start density constant $`q_0 := P(\mathrm{BOW}) = N_{\text{tokens}}/N_{\text{bytes}}`$ yields the **conditional probability of generating word $`w`$ given a word start**. Writing $`p_{\text{bow}}(c) := P(c \mid \mathrm{BOW})`$:
+
+$$P_{\text{gen}}(w) = p_{\text{bow}}(c_1) \prod_{j=2}^{k} p(c_j \mid c_1 \cdots c_{j-1}) \times \left[\prod_{j=1}^{k-1} \big(1 - q(c_1 \cdots c_j)\big)\right] \times q(c_1 \cdots c_k)$$
+
+Under this substring-times-boundary factorization, interior bytes **should indeed retain raw substring N-grams** (naturally preserving corpus-wide statistical sharing), while all boundary constraints are carried explicitly by $`q(h)`$, with no extra approximation required.
+
+#### Substituting into the Viterbi recurrence
+
+Keep all $`n`$ states and the recurrence $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ unchanged, modifying only:
+- **Token-start emission**: $`E(i, 0) = \log p_{\text{bow}}(c_i)`$;
+- **Transition matrix**: with $`h_u = c_{i-u-1}\cdots c_{i-1}`$ (the most recent $`n`$ bytes when $`u = n-1`$),
+  $$T_{u, v} = \begin{cases}
+  \log q(h_u), & v = 0 \quad (\text{end previous word}) \\
+  \log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{continue current word}) \\
+  -\infty, & \text{otherwise}
+  \end{cases}$$
+
+The log-score advantage of cutting from state $`u`$ over continuing is $`\log\frac{p_{\text{bow}}(c_i)}{p(c_i \mid h_u)} + \log\frac{q(h_u)}{1-q(h_u)}`$, placing boundary cuts and continuations on the same probabilistic scale.
+
+> **Emissions vs. transitions**: Any emission independent of the predecessor state $`u`$ can equivalently be folded into position-dependent transitions $`T'_{u,v}(i) = T_{u,v} + E(i,v)`$, giving the pure-transition recurrence $`H(i,v) = \max_u [H(i-1,u) + T'_{u,v}(i)]`$. We keep $`\log p_{\text{bow}}(c_i)`$ in $`E(i,0)`$ only because it does not depend on $`u`$ and thus factors out of $`\max_u`$. If the token-initial distribution is instead conditioned on the previous word's ending as $`P(c_i \mid h_u, \mathrm{EOW})`$, it no longer factors out and must reside inside $`T_{u,0}(i)`$.
+
+#### Calibration & three-pass training
+
+Estimating $`q(h)`$ from the raw first-pass BNLM fragments creates a positive-feedback loop that reinforces gluing errors. BytePiece instead uses **cross-model calibration**:
+1. **Pass 1**: Count $`1\sim n`$ byte N-grams (Section 3.3).
+2. **Pass 2**: Run classic BNLM ($`T=0`$) pre-segmentation and prune to the largest requested size $`K_0 = \max(\text{max\_vocab\_size})`$ via Section 3.5, yielding a clean intermediate Unigram vocabulary $`V_0`$ with Viterbi usage counts $`N(w)`$.
+3. **Analytic boundary estimation** (computed purely over $`V_0`$, with no extra corpus scan):
+   - **BOW**: $`p_{\text{bow}}(b) = \dfrac{N_{\text{first}}(b) + 256\,p(b)}{\sum_{w \in V_0} N(w) + 256}`$, where $`N_{\text{first}}(b)`$ sums counts of words in $`V_0`$ starting with byte $`b`$, smoothed with a Dirichlet prior proportional to the raw byte distribution $`p(b)`$;
+   - **EOW (hierarchical suffix-backoff smoothing)**: for every byte position $`j`$ of each word $`w = c_1\cdots c_k`$ in $`V_0`$, define its **state context** $`h_j = c_{\max(1, j-n+1)}\cdots c_j`$ of length $`\min(j, n)`$ (isomorphic to the context key of DP state $`\min(j-1, n-1)`$: a word-initial prefix when $`|h| < n`$, and a rolling intra-word $`n`$-byte window when $`|h| = n`$). Let $`N_{\text{prefix}}(h) = \sum_{w,\, j:\, h_j = h} N(w)`$ be the total count of visits to context $`h`$, and $`N_{\text{word}}(h) = \sum_{w:\, h_k = h} N(w)`$ the count of words terminating at context $`h`$. For lengths $`1`$ through $`n`$:
+     $$q(h) = \frac{N_{\text{word}}(h) + q(h[1:])}{N_{\text{prefix}}(h) + 1}, \qquad q_0 = \frac{\sum_{w \in V_0} N(w)}{\sum_{w \in V_0} |w|\,N(w)}$$
+     Here $`q_0`$ is the global average termination rate $`P(\mathrm{BOW})`$ above, and $`q(h[1:])`$ follows the **exact same suffix-backoff chain** used at DP query time (falling back through $`h[1:], h[2:], \dots`$ when unseen, down to $`q_0`$).
+4. **Pass 3**: Re-run BNLM Viterbi over the corpus with the calibrated $`E(i,0)`$ and $`T_{u,v}`$ to generate a cleaner candidate pool, then export the final vocabulary via Section 3.5.
+
+Here BOW/EOW denote **token-level word boundaries**, independent of the optional sequence-level `<bos>`/`<eos>` control tokens at inference. Boundary calibration affects only **training-time candidate generation**; the exported model remains a standard Unigram vocabulary, leaving **inference speed, model format, and randomized sampling completely unchanged**. Pass `boundary_calibration=False` to restore the classic two-pass pipeline.
+
+### 3.5 Candidate Counting & Multi-Stage Pruning
+
+During the second pass (or the third pass when boundary calibration is enabled), the BNLM Viterbi tagger segments the corpus and counts all candidate pieces, followed by three pruning stages:
 
 1. **Count & length filtering**: Keep all 256 single bytes, plus pieces satisfying $`\mathrm{len}(w) \le L_{\max}`$ (`max_piece_length`) and $`\mathrm{count}(w) \ge c_{\min}`$ (`min_count`). Discarded pieces are re-segmented with the currently retained vocabulary, and their counts are redistributed to the resulting sub-pieces.
 2. **Wasted-piece elimination**: Build a Unigram model over the retained vocabulary with $`s(w) = \log \mathrm{count}(w) - \log \sum_{w'} \mathrm{count}(w')`$, and Viterbi-decode each piece $`w`$ itself. If the optimal segmentation of $`w`$ is not $`w`$ (i.e., there exists $`w = w_1 \circ w_2 \circ \cdots`$ with $`\prod_i p(w_i) > p(w)`$), then $`w`$ can never appear in any optimal segmentation and is redundant. Remove it, redistribute its count to its sub-pieces, and repeat until convergence.
@@ -169,3 +219,4 @@ This is **perfect sampling**: it is exactly equivalent to enumerating all segmen
 3. Su, J. [Random Segmentation Revisited: From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), 2023. (in Chinese)
 4. Su, J. [Unsupervised Word Segmentation Based on Language Models](https://kexue.fm/archives/3956), 2016. (in Chinese)
 5. Kudo, T. [Subword Regularization: Improving Neural Network Translation Models with Multiple Subword Candidates](https://arxiv.org/abs/1804.10959), 2018.
+6. Goldwater, S., Griffiths, T. L., & Johnson, M. [Contextual Dependencies in Unsupervised Word Segmentation](https://aclanthology.org/P06-1085/), COLING-ACL 2006.
