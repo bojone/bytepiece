@@ -39,7 +39,7 @@ Two optional training constraints are also available:
 
 Given a vocabulary $`\mathcal{V}`$ where each token $`w \in \mathcal{V}`$ has probability $`p(w)`$ (estimated from normalized counts during training), let $`\Omega(\boldsymbol{c})`$ be the set of all valid segmentations of $`\boldsymbol{c} = c_1 c_2 \cdots c_l`$. Unigram tokenization selects the segmentation $`\boldsymbol{w} = (w_1, w_2, \dots, w_k)`$ with the highest joint probability:
 
-$$\boldsymbol{w}^* = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)$$
+$$\boldsymbol{w}^{\ast} = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)$$
 
 From an information-theoretic perspective, $`-\log P(\boldsymbol{w}) = \sum_i [-\log p(w_i)]`$ is the minimum description length of the sequence under this segmentation. Maximizing probability is therefore equivalent to **maximizing compression**, aligning naturally with the maximum-likelihood objective of large language models.
 
@@ -47,9 +47,9 @@ From an information-theoretic perspective, $`-\log P(\boldsymbol{w}) = \sum_i [-
 
 ### 2.2 Dynamic Programming
 
-In log space, let $`s(w) = \log p(w)`$ (with $`s(w) = -\infty`$ for $`w \notin \mathcal{V}`$). Let $`S^*(e)`$ denote the optimal segmentation score of the prefix $`c_1 c_2 \cdots c_e`$, with $`S^*(0) = 0`$. The Bellman recurrence is:
+In log space, let $`s(w) = \log p(w)`$ (with $`s(w) = -\infty`$ for $`w \notin \mathcal{V}`$). Let $`S^{\ast}(e)`$ denote the optimal segmentation score of the prefix $`c_1 c_2 \cdots c_e`$, with $`S^{\ast}(0) = 0`$. The Bellman recurrence is:
 
-$$S^*(e) = \max_{0 \le s < e} \Big[ S^*(s) + s(c_{s+1} \cdots c_e) \Big]$$
+$$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Big]$$
 
 Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows backtracking from $`e = l`$ to recover the optimal segmentation. If the longest token in the vocabulary has $`m`$ bytes, enumerating all vocabulary prefix matches at each start position via a Trie or Double-Array Trie yields a total time complexity of $`\mathcal{O}(l \cdot m)`$, which is strictly linear in the text length $`l`$.
 

@@ -39,7 +39,7 @@ BytePiece 是一个基于字节（Byte-based）的一元文法（Unigram）分�
 
 设词表为 $`\mathcal{V}`$，每个 token $`w \in \mathcal{V}`$ 具有概率 $`p(w)`$（训练中由归一化频次估计）。对于字节序列 $`\boldsymbol{c} = c_1 c_2 \cdots c_l`$，记其所有可能切分方案的集合为 $`\Omega(\boldsymbol{c})`$。Unigram 分词选择联合概率最大的切分方案 $`\boldsymbol{w} = (w_1, w_2, \dots, w_k)`$：
 
-$$\boldsymbol{w}^* = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)$$
+$$\boldsymbol{w}^{\ast} = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)$$
 
 从信息论角度看，$`-\log P(\boldsymbol{w}) = \sum_i [-\log p(w_i)]`$ 正是该切分方案的最短编码长度（最小描述长度），因此最大化概率等价于**最大化压缩率**，也与大语言模型的最大似然训练目标一致。
 
@@ -47,9 +47,9 @@ $$\boldsymbol{w}^* = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c}
 
 ### 2.2 动态规划求解
 
-在对数空间下，令 $`s(w) = \log p(w)`$（若 $`w \notin \mathcal{V}`$，则 $`s(w) = -\infty`$）。记 $`S^*(e)`$ 为前缀 $`c_1 c_2 \cdots c_e`$ 的最优切分得分，$`S^*(0) = 0`$，则有递推式：
+在对数空间下，令 $`s(w) = \log p(w)`$（若 $`w \notin \mathcal{V}`$，则 $`s(w) = -\infty`$）。记 $`S^{\ast}(e)`$ 为前缀 $`c_1 c_2 \cdots c_e`$ 的最优切分得分，$`S^{\ast}(0) = 0`$，则有递推式：
 
-$$S^*(e) = \max_{0 \le s < e} \Big[ S^*(s) + s(c_{s+1} \cdots c_e) \Big]$$
+$$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Big]$$
 
 同时记录取得最大值的起点 $`r(e) = \arg\max_s [\cdots]`$，从 $`e = l`$ 回溯即可还原最优切分。若词表中最长 token 的字节数为 $`m`$，利用 Trie 或双数组 Trie 在每个起点扫描所有在词表中的前缀匹配，总时间复杂度为 $`\mathcal{O}(l \cdot m)`$，关于文本长度 $`l`$ 是严格线性的。
 
