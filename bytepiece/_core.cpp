@@ -1657,7 +1657,6 @@ struct ShardedNGramModel {
     ShardedTable<FlatU64Map> eow_len[8];
     bool has_boundaries = false;
     double prior_le = -3.0, prior_lc = -0.02;
-    double bos_uni[kNumBytes] = {};
 
     explicit ShardedNGramModel(int ord) : order(ord) {}
 
@@ -1674,19 +1673,15 @@ struct ShardedNGramModel {
     }
 
     void calibrate_boundaries(const PieceCounts& init_pieces, int n_threads) {
-        struct ThreadStats {
-            std::array<uint64_t, kNumBytes> first{};
-            uint64_t n_tok = 0, n_byte = 0;
-        };
+        uint64_t n_tok = 0, n_byte = 0;
+        for (const auto& [s, f] : init_pieces) {
+            n_tok += f;
+            n_byte += f * s.size();
+        }
         ShardedTable<FlatU64Map> tot, end;
-        std::vector<ThreadStats> stats(n_threads);
-        parallel_for(init_pieces.size(), n_threads, [&](size_t idx, int tid) {
+        parallel_for(init_pieces.size(), n_threads, [&](size_t idx, int) {
             const auto& [s, f] = init_pieces[idx];
             if (s.empty() || f == 0) return;
-            auto& st = stats[tid];
-            st.first[uint8_t(s[0])] += f;
-            st.n_tok += f;
-            st.n_byte += f * s.size();
             FlatU64Map lt(1 << 14), le(1 << 14);
             uint64_t w = 0;
             for (size_t i = 0; i < s.size(); ++i) {
@@ -1702,19 +1697,21 @@ struct ShardedNGramModel {
             tot.flush_local(lt);
             end.flush_local(le);
         });
-        uint64_t n_tok = 0, n_byte = 0, first_cnt[kNumBytes] = {};
-        for (const auto& st : stats) {
-            n_tok += st.n_tok;
-            n_byte += st.n_byte;
-            for (size_t b = 0; b < kNumBytes; ++b) first_cnt[b] += st.first[b];
-        }
         const double prior_q = std::clamp(double(n_tok) / double(std::max<uint64_t>(1, n_byte)), 1e-4, 0.9999);
         prior_le = std::log(prior_q);
         prior_lc = std::log1p(-prior_q);
         constexpr double bos_prior = 256.0;
         const double bos_denom = double(n_tok) + bos_prior;
         for (size_t b = 0; b < kNumBytes; ++b) {
-            bos_uni[b] = std::log((double(first_cnt[b]) + bos_prior * std::exp(lookup(pack_ngram(b, 1)))) / bos_denom);
+            const uint64_t key = pack_ngram(b, 1);
+            auto& shard = table.shards[FlatU64Map::shard_of(key)];
+            const uint64_t* first = tot.shards[FlatU64Map::shard_of(key)].find(key);
+            if (!first || shard.empty()) continue;
+            U64Entry& e = shard.table[shard.find_slot(key, key)];
+            if (e.key == key) {
+                const double p_bow = (double(*first) + bos_prior * std::exp(bits_to_double(e.count))) / bos_denom;
+                e.count = double_to_bits(std::log(p_bow));
+            }
         }
         for (int len = 1; len <= order; ++len) {
             const uint64_t mask = (1ULL << (len * 8)) - 1;
@@ -1865,14 +1862,13 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
             double prev[8], curr[8], nodes[8];
             routes.resize((m - 1) * ord);
             uint64_t w = p[0];
-            prev[0] = model.has_boundaries ? model.bos_uni[p[0]] : model.lookup(pack_ngram(w, 1));
+            prev[0] = model.lookup(pack_ngram(w, 1));
             for (int j = 1; j < ord; ++j) prev[j] = NEG_INF;
             for (size_t i = 1; i < m; ++i) {
                 uint8_t b = p[i];
                 w = (w << 8) | b;
                 bool bad_start = ensure_unicode && is_utf8_continuation(b);
-                double bos_sc = model.has_boundaries ? model.bos_uni[b] : model.lookup(pack_ngram(w, 1));
-                nodes[0] = bad_start ? NEG_INF : bos_sc;
+                nodes[0] = bad_start ? NEG_INF : model.lookup(pack_ngram(w, 1));
                 int max_j = std::min<int>(ord - 1, static_cast<int>(i));
                 for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
                 for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;

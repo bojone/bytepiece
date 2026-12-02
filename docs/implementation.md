@@ -119,7 +119,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 - **开放寻址**：泛型模板 `FlatMap<Entry>` 统一实现线性探测与扩容（负载因子 0.7），N-gram 表（`U64Entry`，16 字节单缓存行槽位）与候选词表（`StrEntry`）共用同一套内核，热路径全部内联。默认 `order=6` 通过模板参数 `count_ngrams_chunk<6>` 在编译期完全展开内层循环。
 - **本地缓冲 + 256 分片全局表（`ShardedTable<Map>`）**：每个线程持有固定大小（$`2^{17}`$ 槽）的本地表，每 256 字节预检一次容量，热循环内使用无分支 `add_fast`。刷出时由通用模板 `ShardedTable<Map>::flush_local` 按 `Map::shard_of(entry)` 聚合后逐分片加锁合并（N-gram 表与候选词表共用同一套分片逻辑），每次刷出最多 256 次锁。
 - **原地剪枝与降序条件概率（`ShardedNGramModel::prune`）**：并行过滤低于 `min_count` 的项并原地改写为 `log(count)`；随后按阶数 $`n \to 2`$ 降序，用 `pack_ngram(k >> 8, len - 1)` 取出**前缀键**并减去其 `log(count)`，无锁并行且避免读写冲突。
-- **边界概率校准（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：在初版剪枝词表 $`V_0`$ 上并行统计前缀到达频次、词尾频次与词首字节分布，直接算出 256 维 `bos_uni` 数组（存储词首对数概率 $`\log p_{\text{bow}}(b)`$）；EOW 采用**按阶分表** `eow_len[1..n]`，按阶数 $`1 \to n`$ 升序递推——第 `len` 阶并行写入自身分片时，仅通过 `lookup_eow` 只读已定稿的 `1..len-1` 阶表做后缀回退平滑（与 DP 查询同一条回退链），天然无锁无竞争。每个前缀的 `log(q)` 与 `log1p(-q)` 在 `double` 下计算后转为两个 `float` 打包进单个 `uint64_t` 槽位，兼顾精度与缓存密度。
+- **边界概率校准（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：在初版剪枝词表 $`V_0`$ 上并行统计前缀到达频次与词尾频次，将 `table` 的 256 个 1-gram 槽位**原地覆写**为词首对数概率 $`\log p_{\text{bow}}(b)`$（无需额外数组）；EOW 采用**按阶分表** `eow_len[1..n]`，按阶数 $`1 \to n`$ 升序递推——第 `len` 阶并行写入自身分片时，仅通过 `lookup_eow` 只读已定稿的 `1..len-1` 阶表做后缀回退平滑（与 DP 查询同一条回退链），天然无锁无竞争。每个前缀的 `log(q)` 与 `log1p(-q)` 在 `double` 下计算后转为两个 `float` 打包进单个 `uint64_t` 槽位，兼顾精度与缓存密度。
 
 ### 3. 寄存器级 BNLM Viterbi（`bnlm_count_chunk`，`_core.cpp`）
 
@@ -129,7 +129,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 - 延续状态：`curr[j] = prev[j-1] + nodes[j]`（$`1 \le j < n-1`$）；
 - 截断状态：`curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`。
 
-开启 `boundary_calibration`（`has_boundaries=True`）时，`nodes[0]` 直接数组索引读取 `bos_uni[byte]`（省去一次哈希查询），并在进入转移前对每个活跃状态 `j` 查 `lookup_eow(ctx, j+1)`（未命中逐级回退后缀）将 `prev[j]` 分别修正为“延续分 `prev[j] + log(1-q)`”与“切刀分 `prev[j] + log(q)`”；`NEG_INF` 死状态直接跳过查表。回溯指针 `routes` 与 8 KB 汇聚滑窗逻辑完全不变。
+开启 `boundary_calibration`（`has_boundaries=True`）时，各阶发射分统一查表 `table`（1-gram 已是校准后的 $`\log p_{\text{bow}}(b)`$），并在进入转移前对每个活跃状态 `j` 查 `lookup_eow(ctx, j+1)`（未命中逐级回退后缀）将 `prev[j]` 分别修正为“延续分 `prev[j] + log(1-q)`”与“切刀分 `prev[j] + log(q)`”；`NEG_INF` 死状态直接跳过查表。回溯指针 `routes` 与 8 KB 汇聚滑窗逻辑完全不变。
 
 上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回 `MISSING_NGRAM_PENALTY`），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $`-\infty`$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。自 v0.8.2 起采用 **8 KB 状态汇聚滑窗**（将 `routes` 回溯表锁死在约 48 KB/线程）：非末窗将 `ord` 个状态沿 `routes` 同步回推，直至全部汇聚到同一 `(k, state)` 再退回词首（`state == 0`），仅提交已定型前缀；若未汇聚或回退至窗口起点仍未完成一个词（`k == 0`），则将窗口翻倍重算。死状态（`NEG_INF`）的哨兵指针只会使汇聚更保守，不会造成假汇聚。
 
