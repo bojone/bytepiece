@@ -1,7 +1,7 @@
 """Unsupervised Byte-based N-gram Language Model (BNLM) trainer.
 Streams the corpus through shared-memory C++ workers to count N-grams and candidate pieces,
-optionally calibrates byte boundary (BOS/EOW) probabilities from an intermediate Unigram
-vocabulary for a cleaner second-pass segmentation, then prunes multi-size vocabularies.
+optionally calibrates byte boundary (BOW/EOW) probabilities from an intermediate Unigram
+vocabulary for a cleaner final re-segmentation pass, then prunes multi-size vocabularies.
 
 Blogs:
 - https://kexue.fm/archives/9752

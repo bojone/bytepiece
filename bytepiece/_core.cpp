@@ -1678,25 +1678,31 @@ struct ShardedNGramModel {
             n_tok += f;
             n_byte += f * s.size();
         }
+        struct LocalCounts {
+            FlatU64Map tot{1 << 14}, end{1 << 14};
+        };
         ShardedTable<FlatU64Map> tot, end;
-        parallel_for(init_pieces.size(), n_threads, [&](size_t idx, int) {
+        std::vector<LocalCounts> locals(n_threads);
+        parallel_for(init_pieces.size(), n_threads, [&](size_t idx, int tid) {
             const auto& [s, f] = init_pieces[idx];
             if (s.empty() || f == 0) return;
-            FlatU64Map lt(1 << 14), le(1 << 14);
+            auto& [lt, le] = locals[tid];
             uint64_t w = 0;
             for (size_t i = 0; i < s.size(); ++i) {
                 w = (w << 8) | uint8_t(s[i]);
                 uint64_t key = pack_ngram(w, std::min<int>(order, int(i) + 1));
                 lt.insert_or_add(key, f);
                 if (i + 1 == s.size()) le.insert_or_add(key, f);
-                if (lt.count >= lt.grow_limit || le.count >= le.grow_limit) {
-                    tot.flush_local(lt);
-                    end.flush_local(le);
-                }
             }
+            if (lt.count >= lt.grow_limit || le.count >= le.grow_limit) {
+                tot.flush_local(lt);
+                end.flush_local(le);
+            }
+        });
+        for (auto& [lt, le] : locals) {
             tot.flush_local(lt);
             end.flush_local(le);
-        });
+        }
         const double prior_q = std::clamp(double(n_tok) / double(std::max<uint64_t>(1, n_byte)), 1e-4, 0.9999);
         prior_le = std::log(prior_q);
         prior_lc = std::log1p(-prior_q);
@@ -1704,13 +1710,13 @@ struct ShardedNGramModel {
         const double bos_denom = double(n_tok) + bos_prior;
         for (size_t b = 0; b < kNumBytes; ++b) {
             const uint64_t key = pack_ngram(b, 1);
-            auto& shard = table.shards[FlatU64Map::shard_of(key)];
-            const uint64_t* first = tot.shards[FlatU64Map::shard_of(key)].find(key);
+            const size_t s = FlatU64Map::shard_of(key);
+            auto& shard = table.shards[s];
+            const uint64_t* first = tot.shards[s].find(key);
             if (!first || shard.empty()) continue;
             U64Entry& e = shard.table[shard.find_slot(key, key)];
             if (e.key == key) {
-                const double p_bow = (double(*first) + bos_prior * std::exp(bits_to_double(e.count))) / bos_denom;
-                e.count = double_to_bits(std::log(p_bow));
+                e.count = double_to_bits(std::log((double(*first) + bos_prior * std::exp(bits_to_double(e.count))) / bos_denom));
             }
         }
         for (int len = 1; len <= order; ++len) {

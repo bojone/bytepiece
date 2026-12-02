@@ -119,7 +119,7 @@ pruned = engine.prune_pieces(max_vocab_sizes)  # 阶段 3：候选词多级剪�
 - **开放寻址**：泛型模板 `FlatMap<Entry>` 统一实现线性探测与扩容（负载因子 0.7），N-gram 表（`U64Entry`，16 字节单缓存行槽位）与候选词表（`StrEntry`）共用同一套内核，热路径全部内联。默认 `order=6` 通过模板参数 `count_ngrams_chunk<6>` 在编译期完全展开内层循环。
 - **本地缓冲 + 256 分片全局表（`ShardedTable<Map>`）**：每个线程持有固定大小（$`2^{17}`$ 槽）的本地表，每 256 字节预检一次容量，热循环内使用无分支 `add_fast`。刷出时由通用模板 `ShardedTable<Map>::flush_local` 按 `Map::shard_of(entry)` 聚合后逐分片加锁合并（N-gram 表与候选词表共用同一套分片逻辑），每次刷出最多 256 次锁。
 - **原地剪枝与降序条件概率（`ShardedNGramModel::prune`）**：并行过滤低于 `min_count` 的项并原地改写为 `log(count)`；随后按阶数 $`n \to 2`$ 降序，用 `pack_ngram(k >> 8, len - 1)` 取出**前缀键**并减去其 `log(count)`，无锁并行且避免读写冲突。
-- **边界概率校准（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：在初版剪枝词表 $`V_0`$ 上并行统计前缀到达频次与词尾频次，将 `table` 的 256 个 1-gram 槽位**原地覆写**为词首对数概率 $`\log p_{\text{bow}}(b)`$（无需额外数组）；EOW 采用**按阶分表** `eow_len[1..n]`，按阶数 $`1 \to n`$ 升序递推——第 `len` 阶并行写入自身分片时，仅通过 `lookup_eow` 只读已定稿的 `1..len-1` 阶表做后缀回退平滑（与 DP 查询同一条回退链），天然无锁无竞争。每个前缀的 `log(q)` 与 `log1p(-q)` 在 `double` 下计算后转为两个 `float` 打包进单个 `uint64_t` 槽位，兼顾精度与缓存密度。
+- **边界概率校准（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：在初版剪枝词表 $`V_0`$ 上按线程复用本地缓冲并行累积前缀到达频次与词尾频次（达到阈值或结束时统一刷出，避免按词反复分配清零），将 `table` 的 256 个 1-gram 槽位**原地覆写**为词首对数概率 $`\log p_{\text{bow}}(b)`$（无需额外数组）；EOW 采用**按阶分表** `eow_len[1..n]`，按阶数 $`1 \to n`$ 升序递推——第 `len` 阶并行写入自身分片时，仅通过 `lookup_eow` 只读已定稿的 `1..len-1` 阶表做后缀回退平滑（与 DP 查询同一条回退链），天然无锁无竞争。每个前缀的 `log(q)` 与 `log1p(-q)` 在 `double` 下计算后转为两个 `float` 打包进单个 `uint64_t` 槽位，兼顾精度与缓存密度。
 
 ### 3. 寄存器级 BNLM Viterbi（`bnlm_count_chunk`，`_core.cpp`）
 
