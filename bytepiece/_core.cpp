@@ -1639,21 +1639,15 @@ struct ShardedTable {
 
 constexpr double MISSING_NGRAM_PENALTY = -1000.0;
 
-static inline uint64_t pack_eow(double p) {
-    float le = float(std::log(p)), lc = float(std::log1p(-p));
-    uint32_t a, b;
-    std::memcpy(&a, &le, 4);
-    std::memcpy(&b, &lc, 4);
-    return (uint64_t(a) << 32) | b;
-}
+struct EowScore {
+    double end, cont;
+};
 
-static inline void unpack_eow(uint64_t v, double& log_end, double& log_cont) {
-    uint32_t a = uint32_t(v >> 32), b = uint32_t(v);
-    float le, lc;
-    std::memcpy(&le, &a, 4);
-    std::memcpy(&lc, &b, 4);
-    log_end = le;
-    log_cont = lc;
+static inline uint64_t pack_eow(double p) {
+    float pair[2] = {float(std::log(p)), float(std::log1p(-p))};
+    uint64_t bits;
+    std::memcpy(&bits, pair, sizeof(bits));
+    return bits;
 }
 
 struct ShardedNGramModel {
@@ -1667,33 +1661,32 @@ struct ShardedNGramModel {
 
     explicit ShardedNGramModel(int ord) : order(ord) {}
 
-    const uint64_t* find_eow(uint64_t ctx, int len) const {
-        uint64_t key = pack_ngram(ctx, len);
-        return eow_len[len].shards[FlatU64Map::shard_of(key)].find(key);
-    }
-
-    void lookup_eow(uint64_t ctx, int len, double& le, double& lc) const {
+    EowScore lookup_eow(uint64_t ctx, int len) const {
         for (int l = len; l >= 1; --l) {
-            const uint64_t* ev = find_eow(ctx, l);
-            if (ev) {
-                unpack_eow(*ev, le, lc);
-                return;
+            uint64_t key = pack_ngram(ctx, l);
+            if (const uint64_t* ev = eow_len[l].shards[FlatU64Map::shard_of(key)].find(key)) {
+                float pair[2];
+                std::memcpy(pair, ev, sizeof(pair));
+                return {double(pair[0]), double(pair[1])};
             }
         }
-        le = prior_le;
-        lc = prior_lc;
+        return {prior_le, prior_lc};
     }
 
     void calibrate_boundaries(const PieceCounts& init_pieces, int n_threads) {
+        struct ThreadStats {
+            std::array<uint64_t, kNumBytes> first{};
+            uint64_t n_tok = 0, n_byte = 0;
+        };
         ShardedTable<FlatU64Map> tot, end;
-        std::vector<std::array<uint64_t, kNumBytes>> first(n_threads);
-        std::vector<uint64_t> tok_sums(n_threads, 0), byte_sums(n_threads, 0);
+        std::vector<ThreadStats> stats(n_threads);
         parallel_for(init_pieces.size(), n_threads, [&](size_t idx, int tid) {
             const auto& [s, f] = init_pieces[idx];
             if (s.empty() || f == 0) return;
-            first[tid][uint8_t(s[0])] += f;
-            tok_sums[tid] += f;
-            byte_sums[tid] += f * s.size();
+            auto& st = stats[tid];
+            st.first[uint8_t(s[0])] += f;
+            st.n_tok += f;
+            st.n_byte += f * s.size();
             FlatU64Map lt(1 << 14), le(1 << 14);
             uint64_t w = 0;
             for (size_t i = 0; i < s.size(); ++i) {
@@ -1709,12 +1702,11 @@ struct ShardedNGramModel {
             tot.flush_local(lt);
             end.flush_local(le);
         });
-        uint64_t n_tok = 0, n_byte = 0;
-        double first_cnt[kNumBytes] = {};
-        for (int t = 0; t < n_threads; ++t) {
-            n_tok += tok_sums[t];
-            n_byte += byte_sums[t];
-            for (size_t b = 0; b < kNumBytes; ++b) first_cnt[b] += double(first[t][b]);
+        uint64_t n_tok = 0, n_byte = 0, first_cnt[kNumBytes] = {};
+        for (const auto& st : stats) {
+            n_tok += st.n_tok;
+            n_byte += st.n_byte;
+            for (size_t b = 0; b < kNumBytes; ++b) first_cnt[b] += st.first[b];
         }
         const double prior_q = std::clamp(double(n_tok) / double(std::max<uint64_t>(1, n_byte)), 1e-4, 0.9999);
         prior_le = std::log(prior_q);
@@ -1722,7 +1714,7 @@ struct ShardedNGramModel {
         constexpr double bos_prior = 256.0;
         const double bos_denom = double(n_tok) + bos_prior;
         for (size_t b = 0; b < kNumBytes; ++b) {
-            bos_uni[b] = std::log((first_cnt[b] + bos_prior * std::exp(lookup(pack_ngram(b, 1)))) / bos_denom);
+            bos_uni[b] = std::log((double(first_cnt[b]) + bos_prior * std::exp(lookup(pack_ngram(b, 1)))) / bos_denom);
         }
         for (int len = 1; len <= order; ++len) {
             const uint64_t mask = (1ULL << (len * 8)) - 1;
@@ -1731,13 +1723,9 @@ struct ShardedNGramModel {
                 if (dst.empty()) dst.init(1024);
                 tot.shards[s].for_each([&](const U64Entry& e) {
                     if (ngram_len(e.key) != len) return;
-                    double le, lc;
-                    lookup_eow(e.key & mask, len - 1, le, lc);
-                    const double q_suf = -std::expm1(lc);
+                    const double q_suf = -std::expm1(lookup_eow(e.key & mask, len - 1).cont);
                     const uint64_t* ec = end.shards[s].find(e.key);
-                    const double c_end = ec ? double(*ec) : 0.0;
-                    const double p = (c_end + q_suf) / (double(e.count) + 1.0);
-                    dst.insert_or_add(e.key, pack_eow(p));
+                    dst.insert_or_add(e.key, pack_eow((double(ec ? *ec : 0) + q_suf) / (double(e.count) + 1.0)));
                 });
             });
         }
@@ -1889,25 +1877,15 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
                 for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
                 for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;
                 uint8_t* r = routes.data() + (i - 1) * ord;
-                double cont_buf[8], best_cut;
-                uint8_t best_from;
-                const double* cont = prev;
-                if (model.has_boundaries) {
-                    const uint64_t ctx = w >> 8;
-                    best_cut = NEG_INF;
-                    best_from = 0;
-                    for (int j = 0; j < ord; ++j) {
-                        cont_buf[j] = NEG_INF;
-                        if (prev[j] == NEG_INF) continue;
-                        double le, lc;
-                        model.lookup_eow(ctx, j + 1, le, lc);
-                        cont_buf[j] = prev[j] + lc;
-                        if (prev[j] + le > best_cut) { best_cut = prev[j] + le; best_from = uint8_t(j); }
-                    }
-                    cont = cont_buf;
-                } else {
-                    best_from = argmax_state(prev, ord);
-                    best_cut = prev[best_from];
+                double cont[8], best_cut = NEG_INF;
+                uint8_t best_from = 0;
+                const uint64_t ctx = w >> 8;
+                for (int j = 0; j < ord; ++j) {
+                    cont[j] = NEG_INF;
+                    if (prev[j] == NEG_INF) continue;
+                    const auto [le, lc] = model.has_boundaries ? model.lookup_eow(ctx, j + 1) : EowScore{0.0, 0.0};
+                    cont[j] = prev[j] + lc;
+                    if (prev[j] + le > best_cut) { best_cut = prev[j] + le; best_from = uint8_t(j); }
                 }
                 curr[0] = best_cut + nodes[0];
                 r[0] = (curr[0] == NEG_INF) ? 0 : best_from;
