@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 SUITES = [
+    'test_docs.py',
     'run_guide_examples.py',
     'test_innovations.py',
     'test_all_params.py',

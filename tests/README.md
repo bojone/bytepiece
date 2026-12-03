@@ -10,7 +10,7 @@
 
 ```bash
 pip install . sentencepiece protobuf tokenizers transformers jinja2
-python tests/run_all.py                  # 运行全部 10 套测试
+python tests/run_all.py                  # 运行全部 11 套测试
 python tests/run_all.py test_full_api.py # 运行指定测试
 ```
 
@@ -18,8 +18,9 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
+| `test_docs.py` | 全仓 Markdown 文档静态检查（行内 `$`...`$`、块级 `$$` 前后空行与多行禁缩进、LaTeX 括号/环境/上下标配对、中英文档公式一致性，含正反例自检） |
 | `run_guide_examples.py` | 自动提取并执行 `docs/guide.md` 与 `docs/guide_en.md` 中全部 32 个 Python 示例块 |
-| `test_all_params.py` | **53 组全参数矩阵**（所有公开类/方法的每一个参数、`boundary_calibration` 开关、边界值与非法输入校验） |
+| `test_all_params.py` | **91 组全参数矩阵**（所有公开类/方法的每一个参数、`boundary_calibration` / `cost_power` 开关、边界值与非法输入校验） |
 | `test_full_api.py` | **36 组 API 测试**（模块函数、Trainer、Tokenizer 加载/序列化、批量/Offset/截断/Padding/张量、生态导出） |
 | `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、BNLM 低频字不断流与 UTF-8 合法性 |
 | `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |

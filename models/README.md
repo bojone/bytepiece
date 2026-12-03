@@ -89,4 +89,5 @@ for k, v in pieces2.items():
     if k not in pieces:
         pieces[k] = v
 
-convert_to_bytepiece(pieces, 'bytepiece.jieba.410k.model')```
+convert_to_bytepiece(pieces, 'bytepiece.jieba.410k.model')
+```
