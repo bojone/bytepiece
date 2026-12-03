@@ -143,15 +143,13 @@ $$P_{\text{gen}}(w) = p_{\text{bow}}(c_1) \prod_{j=2}^{k} p(c_j \mid c_1 \cdots 
 
 #### Substituting into the Viterbi recurrence
 
-Keep all $`n`$ states and the recurrence $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ unchanged, modifying only:
-- **Token-start emission**: $`E(i, 0) = \log p_{\text{bow}}(c_i)`$;
-- **Transition matrix**: with $`h_u = c_{i-u-1}\cdots c_{i-1}`$ (the most recent $`n`$ bytes when $`u = n-1`$),
+Keep all $`n`$ states and the recurrence $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ unchanged, modifying only the token-start emission to $`E(i, 0) = \log p_{\text{bow}}(c_i)`$ and the transition matrix to the following (with $`h_u = c_{i-u-1}\cdots c_{i-1}`$, the most recent $`n`$ bytes when $`u = n-1`$):
 
-  $$T_{u, v} = \begin{cases}
-  \log q(h_u), & v = 0 \quad (\text{end previous word}) \\
-  \log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{continue current word}) \\
-  -\infty, & \text{otherwise}
-  \end{cases}$$
+$$T_{u, v} = \begin{cases}
+\log q(h_u), & v = 0 \quad (\text{end previous word}) \\
+\log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{continue current word}) \\
+-\infty, & \text{otherwise}
+\end{cases}$$
 
 The log-score advantage of cutting from state $`u`$ over continuing is $`\log\frac{p_{\text{bow}}(c_i)}{p(c_i \mid h_u)} + \log\frac{q(h_u)}{1-q(h_u)}`$, placing boundary cuts and continuations on the same probabilistic scale.
 

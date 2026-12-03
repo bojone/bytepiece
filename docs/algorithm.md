@@ -143,15 +143,13 @@ $$P_{\text{gen}}(w) = p_{\text{bow}}(c_1) \prod_{j=2}^{k} p(c_j \mid c_1 \cdots 
 
 #### 代入 Viterbi 递推
 
-保持 $`n`$ 个状态与递推公式 $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ 完全不变，仅修正两处打分：
-- **词首发射分**：$`E(i, 0) = \log p_{\text{bow}}(c_i)`$；
-- **转移矩阵**：记 $`h_u = c_{i-u-1}\cdots c_{i-1}`$（$`u = n-1`$ 时为最近 $`n`$ 字节），则
+保持 $`n`$ 个状态与递推公式 $`H(i, v) = E(i, v) + \max_u [H(i-1, u) + T_{u, v}]`$ 完全不变，仅修正两处打分：词首发射分改为 $`E(i, 0) = \log p_{\text{bow}}(c_i)`$；转移矩阵改为下式（记 $`h_u = c_{i-u-1}\cdots c_{i-1}`$，$`u = n-1`$ 时为最近 $`n`$ 字节）：
 
-  $$T_{u, v} = \begin{cases}
-  \log q(h_u), & v = 0 \quad (\text{结束上一个词}) \\
-  \log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{延续当前词}) \\
-  -\infty, & \text{其他}
-  \end{cases}$$
+$$T_{u, v} = \begin{cases}
+\log q(h_u), & v = 0 \quad (\text{结束上一个词}) \\
+\log\big(1 - q(h_u)\big), & v = \min(u+1, n-1) \quad (\text{延续当前词}) \\
+-\infty, & \text{其他}
+\end{cases}$$
 
 此时“从状态 $`u`$ 切刀”相对“延续”的得分差为 $`\log\frac{p_{\text{bow}}(c_i)}{p(c_i \mid h_u)} + \log\frac{q(h_u)}{1-q(h_u)}`$，切刀与延续在统一的概率天平上竞争。
 
