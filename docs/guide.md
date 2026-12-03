@@ -38,10 +38,7 @@ corpus = [
     '这是一家不错的餐厅',
     '这个主意不错，大家都觉得可行。',
 ]
-trainer = Trainer(max_vocab_size=1000, min_count=2)
-trainer.train(corpus, workers=4, verbose=False)
-
-tokenizer = trainer.to_tokenizer()
+tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 print(ids)
 print(tokenizer.decode(ids))
@@ -105,13 +102,11 @@ class JsonlCorpus:
 from bytepiece import Trainer, AddedToken
 
 corpus = ['今天天气不错，hello world！'] * 100
-trainer = Trainer(
+tokenizer = Trainer(
     max_vocab_size=1000,
     special_tokens=['<|im_start|>', '<|im_end|>', AddedToken('<|endoftext|>', atomic=False)],
-)
-trainer.train(corpus, workers=4, verbose=False)
+).train(corpus, workers=4, verbose=False)
 
-tokenizer = trainer.to_tokenizer()
 print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bos>/<eos> 之后）
 ```
 
@@ -121,17 +116,19 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 ### 4. 从外部词频表导入
 
-已有统计好的 `{词: 频次}` 字典时，无需重新训练，可直接转换：
+已有统计好的 `{词: 频次}` 字典（频次须为正整数）时，无需重新训练，向 `Tokenizer` 传入 `prune=True` 即可自动完成 Unigram 冗余词消除并补齐全部 256 个单字节（保证任意文本可无损编码），直接得到可用的 `Tokenizer`：
 
 ```python
-from bytepiece import convert_to_bytepiece, Tokenizer
+from bytepiece import Tokenizer
 import tempfile, os
 
+tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, prune=True)
+assert tok.decode(tok.encode('你好世界')) == '你好世界'
+
 with tempfile.TemporaryDirectory() as d:
-    path = os.path.join(d, 'external.model')
-    convert_to_bytepiece({'你好': 100, '世界': 80, 'hello': 50}, path)
-    tok = Tokenizer(path)
-    print(tok.tokenize('你好世界'))
+    path = os.path.join(d, 'external.bpk')
+    tok.save(path)
+    assert Tokenizer(path).encode('你好世界') == tok.encode('你好世界')
 ```
 
 ---
@@ -396,19 +393,27 @@ assert ''.join(chunks) == '你好世界'
 
 | 方式 | 保存内容 | 加载速度 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| `trainer.save('x.model')` | 仅普通词片与频次（旧版 JSON 格式） | 慢（需现场建 Trie） | 兼容旧版工具、人工查看词表 |
-| `tok.save_binary('x.bpk')` | 词表 + 预建双数组 Trie + 全部 Added Token | **毫秒级（默认 mmap 零拷贝）** | 单文件部署、大词表 |
+| `tok.save('x.bpk')` | 词表 + 预建双数组 Trie + 全部 Added Token（原生二进制，逐位无损） | **毫秒级（默认 mmap 零拷贝）** | 单文件部署、大词表 |
+| `tok.save('x.json')` | 可读 JSON：`{base64词片: [id, 可读文本, 概率]}` | 较慢（需现场建 Trie） | **用文本编辑器人工审查生成了哪些词**（旧版 `.model` 文件也可直接读取） |
 | `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + 配置/后处理器/Chat 模板（可选导出 `tokenizer.json`） | **毫秒级** | 完整分发、对接 HF 生态（**推荐**） |
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
-tok = Tokenizer()
+tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
 tok.add_special_tokens(['<|im_start|>'])
-tok.post_processor = TemplateProcessor('<bos> $A <eos>')
 
 with tempfile.TemporaryDirectory() as d:
+    bpk = os.path.join(d, 'model.bpk')
+    tok.save(bpk)
+    assert Tokenizer(bpk).encode('今天天气不错') == tok.encode('今天天气不错')
+
+    js = os.path.join(d, 'model.json')
+    tok.save(js)  # 可直接用文本编辑器打开查看词片、ID 与概率
+    assert Tokenizer(js).encode('今天天气不错') == tok.encode('今天天气不错')
+
+    tok.post_processor = TemplateProcessor('<bos> $A <eos>')
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
     assert loaded.encode('你好') == tok.encode('你好')
@@ -418,7 +423,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。
+> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。JSON 导出（`.json` 后缀或 `format='json'`）采用**每行一个词条**的紧凑排版（8 万词表约 8 万行，方便在编辑器中搜索浏览），第三列为归一化概率 $`p_w`$（重新加载时自动归一化为同一模型；旧版含原始频次的 `.model` 文件同样兼容读取）。
 
 ### 2. 导出 HuggingFace 与 SentencePiece
 
@@ -450,10 +455,9 @@ with tempfile.TemporaryDirectory() as d:
 
 | 名称 | 作用 |
 | :--- | :--- |
-| `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | 训练词表、预留特殊符号、导出模型或直接构建分词器 |
-| `convert_to_bytepiece(pieces, path)` | 将外部 `{词: 频次}` 字典转为 BytePiece 模型 |
-| `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从字典、JSON、二进制缓冲区或目录加载分词器 |
-| `save_binary()` / `to_bytes()` / `save_pretrained()` | 保存紧凑二进制或完整配置目录 |
+| `Trainer(...)` / `train()` | 训练词表并直接返回 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`） |
+| `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去冗）、JSON、二进制缓冲区或目录加载分词器 |
+| `save()` / `to_bytes()` / `save_pretrained()` | 保存 `.bpk` 二进制、可读 JSON 词表或完整配置目录 |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
 | `tokenize()` / `tokenize_batch()` | 返回 `bytes` 词片序列 |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 批量或流式增量解码 |

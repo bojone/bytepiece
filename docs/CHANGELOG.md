@@ -16,6 +16,12 @@
   - **训练开销与推理零改动**：96 MB 训练 **6.66 秒**（峰值内存 **910 MB**）；支持以最大档词表校准一次后一键导出多尺寸词表（96 MB / 300 MB 导出 50k 仅损失 0.15%～0.22% BPB）；最终模型仍为纯 Unigram 词表，推理速度、模型格式与完美采样完全不变；传入 `boundary_calibration=False` 时与 `0.8.3` 训练结果逐位一致。
   - **SP 基线公平性扩展（默认配置与压缩调优并列对比）**：经超参消融排查，`docs/run_benchmark.py` 默认同时评测 SP **默认切分配置**（`sp_unigram_default` / `sp_bpe_default` / `sp_bpe_raw_default`）与**压缩调优配置**（`sp_unigram` / `sp_bpe` / `sp_bpe_raw`，启用 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`）。压缩调优使 SP-BPE 混合压缩率提升 31%、SP-Unigram 提升 36%；调优后 SP-BPE-Raw 在等权压缩率上反超 BytePiece（96 MB `4.892 vs 4.627`），SP-Unigram 在单域小语料 BPB 上领先；BytePiece `0.9.0` 在 96 MB～900 MB 混合语料上保持**混合 BPB 第一（`2.7987 / 2.7657 / 2.6254`）**，且训练比调优 SP-Unigram 快 **12.4～21.9 倍**、峰值内存低 1.5～6.8 GB。
 
+### API 精简与职责归位（破坏性变更）
+- **`Trainer` 直接返回 `Tokenizer`**：`Trainer.train()` 不再缓存中间词频字典 `trainer.pieces`，而是直接返回训练好的 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`，同时存于 `trainer.tokenizers`）；移除 `Trainer.to_tokenizer()`、`Trainer.save()` 与 `Trainer.dump()`。
+- **保存统一收口到 `Tokenizer.save()`**：`Tokenizer.save_binary()` 更名为 `Tokenizer.save()`，按扩展名（或 `format=`）支持写出原生 `.bpk` 二进制（含预建 Trie 与全部 Added Token，逐位无损、毫秒级 mmap 加载）与**可读 JSON**（统一使用 `.json` 后缀或 `format='json'`，`{base64词片: [id, 可读文本, 概率]}`，方便用文本编辑器人工审查词表；`models/` 下全部预训练模型压缩包内文件已同步更名为 `.json`，旧版 `.model` 文件仍按内容自动识别读取）。
+- **外部词频导入并入 `Tokenizer(..., prune=True)`**：移除模块级 `convert_to_bytepiece()`；向 `Tokenizer` 传入 `{词: 频次}` 字典并设 `prune=True`，即可自动完成 Unigram 冗余词消除与 256 单字节兜底补齐。
+- **移除 C++ 侧被遮蔽的 `CoreTokenizer.from_bytes`**：Python 的 `Tokenizer.from_bytes()` 保持不变；训练产出的 `.bpk` 与旧版 `to_tokenizer().to_bytes()` 逐位一致。
+
 ### 优化与工程加固
 - **按阶无锁 EOW 表与死状态跳过**：`calibrate_boundaries` 采用按阶分表 `eow_len[1..n]`，升序构建时仅读已定稿的低阶表做后缀平滑，消除跨分片读写竞争；`log(q)` 与 `log1p(-q)` 以双 `float` 打包进 `uint64_t`；DP 中对 `NEG_INF` 死状态跳过哈希查表，并为 `FlatU64Map::find` 补充空表保护；统一经典/校准 DP 状态递推，校准词表保底覆盖 256 单字节；内部 C++ 训练接口由有状态的 `CoreTrainer` 三方法收敛为单个无状态函数 `_core.train`，利用局部作用域（RAII）在重切与最终剪枝前自动释放未剪枝候选池和 N-gram 表以降低峰值内存；Python 侧 `_Corpus` 自动为各遍切换进度条标题，`docs/run_benchmark.py` 新增 `--no-boundary-calibration` 消融开关。
 - **测试与文档**：`test_regression.py` 同时锁定经典两遍模式（`0.8.3` 锚点）与校准三遍模式的新锚点；`test_audit_round2.py` 新增经典/校准 BNLM（含 >8 KB 滑窗）的纯 Python 数学参考实现逐位对照，`test_all_params.py` 与 LeakSanitizer 纯 C++ 压测覆盖新参数与边界校准路径；中英文档（`algorithm`、`implementation`、`guide`、`benchmarks`、`README`）同步补充数学推导与开源实测。

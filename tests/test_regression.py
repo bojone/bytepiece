@@ -23,14 +23,15 @@ from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, SAMPLE_
 OPEN_SHA256 = '5f92cdaa3edf0374dd90077c08a66473e1a8847b88ecacc88bce0be65d4671af'
 # JSON models score via np.log; differs from glibc std::log only on a 1-ULP tie ('ppp' -> 'p','pp' vs 'pp','p').
 LEGACY_SHA256 = '477be14c4e1a2a3667114096750f66b4cea1ac601696ec2d8bb4c99962b8ea98'
-# WuDao 10k training anchors (order=6, max_vocab_size=50000, min_count=32): classic 2-pass BNLM vs calibrated BOW/EOW.
+# WuDao 10k training anchors (.bpk SHA256; order=6, max_vocab_size=50000, min_count=32):
+# classic 2-pass BNLM vs calibrated BOW/EOW, verified bit-identical to the v0.8.3 count-based anchors.
 TRAIN_CLASSIC_SHA256 = {
-    True: '4758a9d1104d7c5b82b2771e0d7e78b9565073435784ec144994a0d413d27617',
-    False: 'f8eba96c78e1e59908f967560fdbffd81aca4f79bc38897489e66bf86c03d225',
+    True: 'f0e28caa87a835b53cd17d9a70b548155c8ffa8f2e3cddc8f9918ca775942898',
+    False: '453b5a146b28d803ee91b8f6bcf188f7854d1639a52789d3220637d10b554f69',
 }
 TRAIN_CALIBRATED_SHA256 = {
-    True: '80b6b62e6c3ebe069d04ee5d1e838419dd4dd61a6077ce1ec72c8fb6f324e20a',
-    False: '4abde9cda5ede2128d33a2fd778945f3b44c8cc1acb590ab84b51a4b195c386f',
+    True: '6e0102516437c0a270383b4320f9cb5ba76be31cffd7668b778ce43816da2661',
+    False: '4f50c1711d94969bb0e3002d996665af09b6ce7fe2a932b423e0dd193714bdcd',
 }
 
 
@@ -42,13 +43,6 @@ def digest_docs(tok, docs):
     h = hashlib.sha256()
     for t in docs:
         h.update(b','.join(str(i).encode() for i in tok.encode(t)) + b';')
-    return h.hexdigest()
-
-
-def digest_pieces(pieces):
-    h = hashlib.sha256()
-    for p, c in sorted(pieces.items()):
-        h.update(p + b':' + str(c).encode() + b';')
     return h.hexdigest()
 
 
@@ -96,17 +90,16 @@ if __name__ == '__main__':
         for bc, table in ((False, TRAIN_CLASSIC_SHA256), (True, TRAIN_CALIBRATED_SHA256)):
             for eu, expected in table.items():
                 kw = dict(order=6, max_vocab_size=50000, min_count=32, ensure_unicode=eu)
-                tr = Trainer(boundary_calibration=bc, **kw).train(texts, workers=32, verbose=False)
-                digest = digest_pieces(tr.pieces[0])
+                tok = Trainer(boundary_calibration=bc, **kw).train(texts, workers=32, verbose=False)
+                digest = hashlib.sha256(tok.to_bytes()).hexdigest()
                 assert digest == expected, f'training hash mismatch (bc={bc}, eu={eu}): {digest}'
-                print(f'[legacy] Train 10k (bc={bc}, eu={eu}): {len(tr.pieces[0])} pieces OK')
+                print(f'[legacy] Train 10k (bc={bc}, eu={eu}): {tok.vocab_size - 3} pieces OK')
         ran += 1
     else:
         print('[skip] legacy WuDao corpus/model not present')
 
     if not ran:
-        tr = Trainer(max_vocab_size=500, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
-        tok = tr.to_tokenizer()
+        tok = Trainer(max_vocab_size=500, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
         for d in SAMPLE_DOCS:
             assert tok.decode(tok.encode(d)) == unicodedata.normalize('NFC', d)
         print('[fallback] Offline mini-train roundtrip OK!')

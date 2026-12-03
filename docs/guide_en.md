@@ -38,10 +38,7 @@ corpus = [
     '这是一家不错的餐厅',
     '这个主意不错，大家都觉得可行。',
 ]
-trainer = Trainer(max_vocab_size=1000, min_count=2)
-trainer.train(corpus, workers=4, verbose=False)
-
-tokenizer = trainer.to_tokenizer()
+tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 print(ids)
 print(tokenizer.decode(ids))
@@ -105,13 +102,11 @@ If you plan to add Chat/FIM control tokens, declare them directly in `Trainer(sp
 from bytepiece import Trainer, AddedToken
 
 corpus = ['今天天气不错，hello world！'] * 100
-trainer = Trainer(
+tokenizer = Trainer(
     max_vocab_size=1000,
     special_tokens=['<|im_start|>', '<|im_end|>', AddedToken('<|endoftext|>', atomic=False)],
-)
-trainer.train(corpus, workers=4, verbose=False)
+).train(corpus, workers=4, verbose=False)
 
-tokenizer = trainer.to_tokenizer()
 print(tokenizer.special_tokens['<|im_start|>'])  # 3 (fixed right after <pad>/<bos>/<eos>)
 ```
 
@@ -121,17 +116,19 @@ This has two benefits:
 
 ### 4. Importing an External Frequency Dictionary
 
-If you already have a `{word: count}` dictionary, convert it directly without retraining:
+If you already have a `{word: count}` dictionary with positive integer counts, pass `prune=True` to `Tokenizer` to eliminate wasted Unigram pieces and add all 256 single-byte fallbacks automatically—returning a ready-to-use `Tokenizer` without retraining:
 
 ```python
-from bytepiece import convert_to_bytepiece, Tokenizer
+from bytepiece import Tokenizer
 import tempfile, os
 
+tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, prune=True)
+assert tok.decode(tok.encode('你好世界')) == '你好世界'
+
 with tempfile.TemporaryDirectory() as d:
-    path = os.path.join(d, 'external.model')
-    convert_to_bytepiece({'你好': 100, '世界': 80, 'hello': 50}, path)
-    tok = Tokenizer(path)
-    print(tok.tokenize('你好世界'))
+    path = os.path.join(d, 'external.bpk')
+    tok.save(path)
+    assert Tokenizer(path).encode('你好世界') == tok.encode('你好世界')
 ```
 
 ---
@@ -396,19 +393,27 @@ assert ''.join(chunks) == '你好世界'
 
 | Method | Contents | Load Speed | Best For |
 | :--- | :--- | :--- | :--- |
-| `trainer.save('x.model')` | Normal pieces and counts only (legacy JSON format) | Slow (rebuilds Trie on load) | Legacy tool compatibility, inspecting vocabularies |
-| `tok.save_binary('x.bpk')` | Vocabulary + prebuilt Double-Array Trie + all added tokens | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
+| `tok.save('x.bpk')` | Vocabulary + prebuilt Double-Array Trie + all added tokens (native binary, bit-exact) | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
+| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, probability]}` | Slower (rebuilds Trie on load) | **Inspecting learned tokens in a text editor** (legacy `.model` files remain readable) |
 | `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + config / post-processor / chat template (optional `tokenizer.json` export) | **Millisecond** | Full distribution & HF ecosystem integration (**recommended**) |
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
-tok = Tokenizer()
+tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
 tok.add_special_tokens(['<|im_start|>'])
-tok.post_processor = TemplateProcessor('<bos> $A <eos>')
 
 with tempfile.TemporaryDirectory() as d:
+    bpk = os.path.join(d, 'model.bpk')
+    tok.save(bpk)
+    assert Tokenizer(bpk).encode('今天天气不错') == tok.encode('今天天气不错')
+
+    js = os.path.join(d, 'model.json')
+    tok.save(js)  # open in any text editor to inspect pieces, IDs, and probabilities
+    assert Tokenizer(js).encode('今天天气不错') == tok.encode('今天天气不错')
+
+    tok.post_processor = TemplateProcessor('<bos> $A <eos>')
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
     assert loaded.encode('你好') == tok.encode('你好')
@@ -418,7 +423,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead.
+> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. JSON exports (`.json` extension or `format='json'`) use a **one-entry-per-line** layout (~80k lines for an 80k vocabulary, easy to search in any editor), and the third column stores the normalized probability $`p_w`$ (renormalized to the same model on reload; legacy `.model` files with raw integer counts load identically).
 
 ### 2. Exporting to HuggingFace & SentencePiece
 
@@ -450,10 +455,9 @@ Semantic mapping on export:
 
 | Name | Purpose |
 | :--- | :--- |
-| `Trainer(...)` / `train()` / `save()` / `to_tokenizer()` | Train vocabularies, reserve special tokens, save models, or build a tokenizer directly |
-| `convert_to_bytepiece(pieces, path)` | Convert an external `{word: count}` dict into a BytePiece model |
-| `Tokenizer(pieces)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load a tokenizer from a dict, JSON, binary buffer, or directory |
-| `save_binary()` / `to_bytes()` / `save_pretrained()` | Save compact binary models or full config directories |
+| `Trainer(...)` / `train()` | Train a vocabulary and return a `Tokenizer` directly (`list[Tokenizer]` for multiple sizes) |
+| `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load from a count dict (optional pruning), JSON, binary buffer, or directory |
+| `save()` / `to_bytes()` / `save_pretrained()` | Save `.bpk` binary, inspectable JSON vocabularies, or full config directories |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |
 | `tokenize()` / `tokenize_batch()` | Return `bytes` piece sequences |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | Batch or streaming incremental decoding |

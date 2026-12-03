@@ -20,8 +20,8 @@ python tests/run_all.py test_full_api.py # run a specific suite
 | :--- | :--- |
 | `test_docs.py` | Repository-wide Markdown lint (inline `$`...`$` spans, blank lines around `$$` blocks, no indented/quoted multiline `$$`, balanced LaTeX braces/environments/scripts, CN/EN display-math parity, plus positive/negative self-tests) |
 | `run_guide_examples.py` | Automatically extracts and executes all 32 Python example blocks across `docs/guide.md` (16) and `docs/guide_en.md` (16) |
-| `test_all_params.py` | **56-group full parameter matrix** (every parameter, the `boundary_calibration` switch, boundary values, and invalid-input checks on all public classes/methods) |
-| `test_full_api.py` | **36 API test groups** (module functions, Trainer, Tokenizer loading/serialization, batching/offsets/truncation/padding/tensors, ecosystem export) |
+| `test_all_params.py` | **65-group full parameter matrix** (every parameter, the `boundary_calibration` / `prune` switches, boundary values, and invalid-input checks on all public classes/methods) |
+| `test_full_api.py` | **33 API test groups** (Trainer returning Tokenizer directly, Tokenizer loading/saving/serialization, batching/offsets/truncation/padding/tensors, ecosystem export) |
 | `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, BNLM rare-char fallback & UTF-8 validity |
 | `test_roadmap.py` | Millisecond binary `mmap` loading, `pickle`, per-document lossless HF export parity, templates/FIM/chat, char & byte offsets, streaming decode |
 | `test_audit_round2.py` | Batch error-state reset across calls, added-token removal cleanup, empty/mixed/duplicate piece inputs, `order=1` training, exact deletion-NLL pruning, and **classic & calibrated BNLM (BOW + hierarchical EOW, incl. >8 KB windows) cross-checked bit-for-bit against a pure-Python mathematical reference** |

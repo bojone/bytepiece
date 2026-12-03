@@ -6,12 +6,12 @@ Blogs:
 - https://kexue.fm/archives/9752
 """
 
-from .trainer import Trainer, convert_to_bytepiece
+from .trainer import Trainer
 from .tokenizer import Tokenizer
 from .pipeline import AddedToken, TemplateProcessor, FIMProcessor, IncrementalDecoder
 
 __version__ = '0.9.0'
 __all__ = [
     'Trainer', 'Tokenizer', 'AddedToken', 'TemplateProcessor', 'FIMProcessor', 'IncrementalDecoder',
-    'convert_to_bytepiece', '__version__'
+    '__version__'
 ]

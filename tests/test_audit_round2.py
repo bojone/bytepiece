@@ -88,8 +88,7 @@ def test_build_items_and_order1():
     assert t_dup.piece_score(b'a') > t_dup.piece_score(b'ab')
 
     docs = ['今天天气不错，我们一起去公园散步。', '今天天气真好！'] * 30
-    tr = Trainer(order=1, max_vocab_size=300, min_count=2).train(docs, workers=4, verbose=False)
-    tk = tr.to_tokenizer()
+    tk = Trainer(order=1, max_vocab_size=300, min_count=2).train(docs, workers=4, verbose=False)
     for d in docs[:5]:
         assert tk.decode(tk.encode(d)) == d
     print('PASS 3. Empty/mixed/dup piece inputs & BNLM order=1 training roundtrip')
@@ -333,8 +332,10 @@ def test_calibrated_bnlm_reference():
             kw = dict(order=order, max_vocab_size=400, min_count=2, ensure_unicode=eu)
             t_off = Trainer(boundary_calibration=False, **kw).train(docs, workers=4, verbose=False)
             t_on = Trainer(boundary_calibration=True, **kw).train(docs, workers=4, verbose=False)
-            assert t_off.pieces[0] == exp_classic, f'classic mismatch (order={order}, eu={eu})'
-            assert t_on.pieces[0] == exp_calib, f'calibrated mismatch (order={order}, eu={eu})'
+            assert t_off.to_bytes() == Tokenizer(
+                exp_classic).to_bytes(), f'classic mismatch ({order}, {eu})'
+            assert t_on.to_bytes() == Tokenizer(
+                exp_calib).to_bytes(), f'calib mismatch ({order}, {eu})'
     print('PASS 5. Classic & calibrated BNLM match Python reference (incl. >8KB window)')
 
 

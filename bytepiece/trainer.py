@@ -1,7 +1,7 @@
 """Unsupervised Byte-based N-gram Language Model (BNLM) trainer.
 Streams the corpus through shared-memory C++ workers to count N-grams and candidate pieces,
 optionally calibrates byte boundary (BOW/EOW) probabilities from an intermediate Unigram
-vocabulary for a cleaner final re-segmentation pass, then prunes multi-size vocabularies.
+vocabulary for a cleaner final re-segmentation pass, and returns trained Tokenizer objects.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -13,12 +13,11 @@ from __future__ import annotations
 import os
 import sys
 import math
-from base64 import b64encode
 
 from tqdm import tqdm
 
 from . import _core
-from .tokenizer import Tokenizer, FIRST_PIECE_ID, _write_json
+from .tokenizer import Tokenizer, FIRST_PIECE_ID
 from .pipeline import AddedToken, _added_entries, _assign_ids
 
 
@@ -38,7 +37,7 @@ class _Corpus:
 
 
 class Trainer:
-    """BNLM-based unsupervised trainer for BytePiece Unigram models."""
+    """BNLM-based unsupervised trainer producing BytePiece Tokenizer objects."""
 
     def __init__(self,
                  order: int = 6,
@@ -59,15 +58,18 @@ class Trainer:
         self.boundary_calibration = boundary_calibration
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved = [tuple(e) for e in _assign_ids(entries, overwrite=False)[0]]
-        sizes = max_vocab_size if isinstance(max_vocab_size, (list, tuple)) else [max_vocab_size]
+        self._multi = isinstance(max_vocab_size, (list, tuple))
+        if self._multi and not max_vocab_size:
+            raise ValueError('max_vocab_size list must not be empty')
+        sizes = max_vocab_size if self._multi else [max_vocab_size]
         self.max_vocab_size = sorted(sizes, reverse=True)
 
     def train(self,
               texts,
               workers: int = 1,
               batch_size: int = 1000,
-              verbose: bool = True) -> Trainer:
-        """Train on a re-iterable corpus using shared-memory C++ worker threads."""
+              verbose: bool = True) -> Tokenizer | list[Tokenizer]:
+        """Train on a re-iterable corpus and return the trained Tokenizer(s)."""
         if iter(texts) is texts:
             raise TypeError('texts must be a re-iterable collection (not a one-shot generator), '
                             'because training reads the corpus multiple times')
@@ -85,38 +87,11 @@ class Trainer:
                               boundary_calibration=self.boundary_calibration,
                               workers=workers,
                               batch_size=batch_size)
-        self.pieces = [dict(p) for p in trained]
-        return self
-
-    @staticmethod
-    def dump(pieces: dict, reserved=()) -> dict:
-        items = sorted(pieces.items(), key=lambda t: (len(t[0]), t[0]))
-        entries = [(k, None, k.decode(errors='ignore'), v) for k, v in items]
-        assigned = _assign_ids(entries, reserved)[0]
-        return {
-            b64encode(k).decode(): [tid, text, v]
-            for k, tid, text, v, *_ in assigned if isinstance(k, bytes)
-        }
-
-    def to_tokenizer(self, index: int = 0) -> Tokenizer:
-        """Build a Tokenizer with trained pieces and reserved special tokens."""
-        tok = Tokenizer(self.dump(self.pieces[index], self._reserved))
-        tok._set_added_tokens(self._reserved)
-        return tok
-
-    def save(self, path: str | os.PathLike, format: str | None = None) -> None:
-        """Save trained model(s) as JSON (default) or binary ('binary' / '.bpk')."""
-        paths = [path] if len(self.pieces) == 1 else [f'{path}.{s}' for s in self.max_vocab_size]
-        for idx, (pieces, out_path) in enumerate(zip(self.pieces, paths)):
-            if format == 'binary' or (format is None and str(out_path).endswith('.bpk')):
-                self.to_tokenizer(idx).save_binary(out_path)
-            else:
-                _write_json(out_path, self.dump(pieces, self._reserved), indent=4)
-
-
-def convert_to_bytepiece(pieces: dict, path: str | os.PathLike) -> None:
-    counts = {k.encode() if isinstance(k, str) else k: v for k, v in pieces.items()}
-    pruned = _core.prune(counts, [len(counts) + FIRST_PIECE_ID + 256],
-                         max_piece_length=sys.maxsize,
-                         min_count=1)[0]
-    _write_json(path, Trainer.dump(dict(pruned)), indent=4)
+        self.tokenizers = []
+        for pieces in trained:
+            entries = [(k, None, v) for k, v in sorted(pieces, key=lambda t: (len(t[0]), t[0]))]
+            assigned = _assign_ids(entries, self._reserved)[0]
+            tok = Tokenizer({e[0]: (e[1], e[2]) for e in assigned if isinstance(e[0], bytes)})
+            tok._set_added_tokens(self._reserved)
+            self.tokenizers.append(tok)
+        return self.tokenizers if self._multi else self.tokenizers[0]

@@ -204,8 +204,8 @@ def train_worker(args):
             corpus = JsonlCorpus(train_file)
             t0 = time.perf_counter()
             if args.worker == 'bytepiece':
-                trainer.train(corpus, workers=args.threads, verbose=False)
-                trainer.save(str(out_dir / 'bytepiece.model'))
+                tok = trainer.train(corpus, workers=args.threads, verbose=False)
+                tok.save(str(out_dir / 'bytepiece.bpk'))
             else:
                 trainer.train(corpus, workers=args.threads, batch_size=1000)
                 trainer.save(str(out_dir / 'bytepiece_legacy.model'))
@@ -293,8 +293,6 @@ def train_worker(args):
 
         dt = time.perf_counter() - t0
     fit_bpe_counts(args.worker, out_dir, train_file, args.threads)
-    if args.worker == 'bytepiece':
-        trainer.save(str(out_dir / 'bytepiece.bpk'), format='binary')
     stats = {
         'lib': args.worker,
         'train_seconds': round(dt, 2),
@@ -342,7 +340,7 @@ def fit_bpe_counts(lib: str, out_dir: Path, train_file: Path, threads: int) -> N
 def model_path(out_dir: Path, lib: str) -> Path:
     if lib == 'tiktoken_o200k':
         return Path(__file__)  # inference-only baseline, no local model file
-    ext = '.json' if lib.startswith('hf_') else '.model'
+    ext = '.json' if lib.startswith('hf_') else ('.bpk' if lib == 'bytepiece' else '.model')
     return out_dir / f'{lib}{ext}'
 
 
@@ -581,10 +579,6 @@ def evaluate(args, slice_dir: Path, train_stats: dict):
             repo = args.legacy_repo if lib == 'bytepiece_legacy' else None
             extra['load_ms'] = measure_load_ms(lib, path, repo)
             extra['model_mb'] = round(path.stat().st_size / 1024**2, 2)
-            bpk = out_dir / 'bytepiece.bpk'
-            if lib == 'bytepiece' and bpk.exists():
-                extra['bpk_load_ms'] = measure_load_ms(lib, bpk)
-                extra['bpk_mb'] = round(bpk.stat().st_size / 1024**2, 2)
         for domain in ('zh', 'en', 'code'):
             for doc in eval_sets[domain][:200]:
                 norm = unicodedata.normalize('NFC', doc)

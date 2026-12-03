@@ -43,7 +43,7 @@ BytePiece exposes two main classes, `Trainer` (training) and `Tokenizer` (tokeni
 from bytepiece import Trainer
 
 corpus = ['今天天气还行', '今天的天气真好！', '这是一家不错的餐厅', '这个主意不错，大家都觉得可行。']
-tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False).to_tokenizer()
+tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 assert tokenizer.decode(ids) == '今天天气不错'
 print([p.decode() for p in tokenizer.ids_to_pieces(ids)])  # ['今天', '天气', '不错']
@@ -62,15 +62,15 @@ class corpus:
             for l in f:
                 yield json.loads(l)['text']
 
-trainer = Trainer(order=6, max_vocab_size=100000, min_count=32)
-trainer.train(corpus(), workers=64, batch_size=1000)
-trainer.save('bytepiece.bpk')            # compact binary (recommended); use 'bytepiece.model' for JSON
+tokenizer = Trainer(order=6, max_vocab_size=100000, min_count=32).train(corpus(), workers=64)
+tokenizer.save('bytepiece.bpk')          # compact binary (recommended); use 'bytepiece.json' for inspectable JSON
 ```
 
-- `order`: N-gram order (`1~7`, default `6`); `max_vocab_size`: target vocabulary cap (may be slightly smaller after pruning; pass a list like `[100000, 50000]` to export multiple sizes in one run); `min_count`: minimum piece count.
+- `order`: N-gram order (`1~7`, default `6`); `max_vocab_size`: target vocabulary cap (may be slightly smaller after pruning; pass a list like `[100000, 50000]` to get a `list[Tokenizer]` in one run); `min_count`: minimum piece count.
 - `workers`: shared-memory C++ threads; results are fully deterministic regardless of thread count.
 - Optional constraints: `boundary_calibration=True` (default) calibrates BOW/EOW boundary probabilities from an intermediate vocabulary and re-segments to reduce phrase gluing; `isolate_digits=True` splits digits into single characters; `ensure_unicode=True` (default) keeps multi-byte tokens valid standalone Unicode.
-- Reserved control tokens: pass `special_tokens=['<|im_start|>', '<|im_end|>']` to count them within `max_vocab_size` at fixed consecutive IDs `3, 4, ...`; `trainer.to_tokenizer()` returns a tokenizer with them pre-registered.
+- Reserved control tokens: pass `special_tokens=['<|im_start|>', '<|im_end|>']` to count them within `max_vocab_size` at fixed consecutive IDs `3, 4, ...`, pre-registered on the returned tokenizer.
+- External frequency dicts: `Tokenizer({'你好': 100, '世界': 80}, prune=True)` prunes wasted pieces and adds full 256-byte fallback directly, without retraining.
 
 ### Tokenization & Batching
 

@@ -10,7 +10,7 @@ This document walks through BytePiece's engineering implementation alongside the
 bytepiece/
 ├── bytepiece/
 │   ├── __init__.py        # Public exports
-│   ├── trainer.py         # Trainer wrapper (C++ train call, model saving, external vocab import)
+│   ├── trainer.py         # Trainer wrapper (C++ train call, reserved-ID merge, returns Tokenizer)
 │   ├── tokenizer.py       # Tokenizer (encode/batch pipeline, offset alignment, truncation/padding, special tokens, mmap)
 │   ├── pipeline.py        # Sequence & pipeline utilities (_Encoded, AddedToken, TemplateProcessor, FIM, IncrementalDecoder)
 │   ├── converters.py      # Ecosystem export (SentencePiece, HuggingFace tokenizers, Transformers)
@@ -98,11 +98,7 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 
 ## 2. Training Engine
 
-The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. The entire C++ training pipeline is exposed as **a single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric to `_core.prune` for external frequency dictionaries. Python only validates arguments and wraps the corpus in `_Corpus`, a re-iterable progress-bar view:
-
-```python
-self.pieces = [dict(p) for p in _core.train(_Corpus(texts, verbose), sizes, **params)]
-```
+The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. The entire C++ training pipeline is exposed as **a single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric to `_core.prune` (used by `Tokenizer(..., prune=True)` for external frequency dictionaries). Python only validates arguments, wraps the corpus in the re-iterable `_Corpus` progress-bar view, and merges reserved special-token IDs via `_assign_ids` to build and return `Tokenizer` objects directly (`Tokenizer` for a single size, `list[Tokenizer]` for multiple sizes), with no intermediate JSON / base64 serialization.
 
 All stage scheduling and memory lifetimes are managed by C++ lexical scopes (RAII), with no cross-call state or ordering constraints:
 1. **Pass 1 (N-gram counting)**: Creates a local `ShardedNGramModel model`, streams the corpus through `feed_texts_pipeline`, then releases the GIL to run `model.prune`;
@@ -170,5 +166,5 @@ When the surviving vocabulary still exceeds the target size (since v0.8.3), `del
 | `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` wraps `ids`, `type_ids`, `offsets` through the pipeline (supporting slicing and `padded`), generating `attention_mask` only at the output boundary; `TemplateProcessor` precompiles template steps for single/pair inputs |
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | PSM/SPM code infilling; streaming decode calls C++ `utf8_valid_prefix_len` (checking at most the last 3 bytes) to buffer incomplete UTF-8 tails |
 | `apply_chat_template` | `tokenizer.py` | Jinja2 sandbox or Python callable rendering; native AST extension `GenerationExtension` parses `{% generation %}` without regex rewriting or sentinel strings, producing `assistant_masks` in one pass from streamed char spans and `_Encoded.offsets` |
-| `Trainer` reserved special tokens | `trainer.py` | `special_tokens` occupy fixed slots `3..3+K-1`, deducting `K` from the pruning budget so final vocab size equals `max_vocab_size` exactly and IDs stay stable across sizes; `to_tokenizer()` builds a ready-to-use tokenizer |
+| `Trainer` reserved special tokens | `trainer.py` | `special_tokens` occupy fixed slots `3..3+K-1`, deducting `K` from the pruning budget so final vocab size equals `max_vocab_size` exactly and IDs stay stable across sizes; `train()` returns a ready-to-use `Tokenizer` directly |
 | Ecosystem export | `converters.py` | `convert_to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical across full segments); `to_transformers` wraps `PreTrainedTokenizerFast` |

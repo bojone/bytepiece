@@ -19,10 +19,10 @@ import numpy as np
 
 import bytepiece
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
-                       IncrementalDecoder, convert_to_bytepiece)
+                       IncrementalDecoder)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import write_sample_json_model
+from _common import write_sample_json
 
 passed = []
 
@@ -54,46 +54,36 @@ def test_module_and_helpers():
 
 def test_trainer_and_save(tmp):
     docs = ["今天天气不错，我们一起去公园散步。今天天气真好！"] * 30
-    dumped = Trainer.dump({b"a": 3, "中".encode(): 5})
-    assert list(dumped.values())[0][-1] in (3, 5)
-    ok("Trainer.dump")
-
-    tr = Trainer(order=6, max_vocab_size=[400, 200], min_count=5)
-    tr.train(docs, workers=4, batch_size=10, verbose=False)
-    assert len(tr.pieces) == 2
-    ok("Trainer.train (multi-vocab, workers, batch_size)")
-
-    json_base = os.path.join(tmp, "multi.model")
-    tr.save(json_base)
-    assert os.path.exists(json_base + ".400") and os.path.exists(json_base + ".200")
-    t400 = Tokenizer(json_base + ".400")
-    t200 = Tokenizer(json_base + ".200")
+    t400, t200 = Trainer(order=6, max_vocab_size=[400, 200], min_count=5).train(docs,
+                                                                                workers=4,
+                                                                                batch_size=10,
+                                                                                verbose=False)
     assert t400.vocab_size > t200.vocab_size
-    ok("Trainer.save (multi JSON)")
+    for s, tok in ((400, t400), (200, t200)):
+        p = os.path.join(tmp, f"multi.{s}.bpk")
+        tok.save(p)
+        assert Tokenizer(p).to_bytes() == tok.to_bytes()
+        jp = os.path.join(tmp, f"multi.{s}.json")
+        tok.save(jp)
+        assert Tokenizer(jp).encode("今天天气不错") == tok.encode("今天天气不错")
+    ok("Trainer.train (multi-vocab -> list[Tokenizer]) & Tokenizer.save (.bpk/.json)")
 
-    tr_single = Trainer(order=4, max_vocab_size=300, min_count=5)
-    tr_single.train(docs, workers=1, verbose=False)
+    t_single = Trainer(order=4, max_vocab_size=300, min_count=5).train(docs,
+                                                                       workers=1,
+                                                                       verbose=False)
     bpk_path = os.path.join(tmp, "single.bpk")
-    tr_single.save(bpk_path)
+    t_single.save(bpk_path)
     with open(bpk_path, "rb") as f:
         assert f.read(8) == b"BPC20002"
     t_bpk = Tokenizer(bpk_path)
-    t_json = Tokenizer(tr_single.pieces[0])
-    assert t_bpk.encode("今天天气不错") == t_json.encode("今天天气不错")
     t_nommap = Tokenizer(bpk_path, mmap=False)
-    assert t_nommap.encode("今天天气不错") == t_json.encode("今天天气不错")
-    ok("Trainer.save (.bpk binary) + Tokenizer(mmap=True/False)")
-
-    bpk_fmt = os.path.join(tmp, "fmt.model")
-    tr_single.save(bpk_fmt, format="binary")
-    assert Tokenizer(bpk_fmt).encode("今天天气") == t_json.encode("今天天气")
-    ok("Trainer.save (format='binary')")
+    assert t_bpk.encode("今天天气不错") == t_nommap.encode("今天天气不错") == t_single.encode("今天天气不错")
+    ok("Tokenizer.save (.bpk binary) + Tokenizer(mmap=True/False)")
 
     for iso in (True, False):
         for eu in (True, False):
-            tr_opt = Trainer(max_vocab_size=250, min_count=2, isolate_digits=iso, ensure_unicode=eu)
-            tr_opt.train(["abc123中文１２３"] * 10, workers=2, verbose=False)
-            tk = Tokenizer(tr_opt.pieces[0])
+            tk = Trainer(max_vocab_size=250, min_count=2, isolate_digits=iso,
+                         ensure_unicode=eu).train(["abc123中文１２３"] * 10, workers=2, verbose=False)
             assert tk.decode(tk.encode("abc123中文")) == "abc123中文"
     ok("Trainer (isolate_digits x ensure_unicode combinations)")
 
@@ -109,18 +99,16 @@ def test_trainer_and_save(tmp):
         pass
     ok("Trainer error checks")
 
-    bp_conv1 = os.path.join(tmp, "conv_bytes.model")
-    bp_conv2 = os.path.join(tmp, "conv_str.model")
     freq = {"你好": 100, "世界": 80, "hello": 50}
-    convert_to_bytepiece(freq, bp_conv1)
-    convert_to_bytepiece({k.encode(): v for k, v in freq.items()}, bp_conv2)
-    tc1, tc2 = Tokenizer(bp_conv1), Tokenizer(bp_conv2)
-    assert tc1.encode("你好世界hello") == tc2.encode("你好世界hello")
-    ok("convert_to_bytepiece (str & bytes keys)")
+    tc1 = Tokenizer(freq, prune=True)
+    tc2 = Tokenizer({k.encode(): v for k, v in freq.items()}, prune=True)
+    assert tc1.to_bytes() == tc2.to_bytes()
+    assert tc1.decode(tc1.encode("你好世界hello")) == "你好世界hello"
+    ok("Tokenizer(prune=True) (str & bytes keys)")
 
 
 def test_tokenizer_loading_and_serialization(tmp):
-    model_path = str(write_sample_json_model(Path(tmp) / "sample.model"))
+    model_path = str(write_sample_json(Path(tmp) / "sample.json"))
     text = "今天天气不错，Hello world! 123 😀\n\n第二行测试"
 
     with open(model_path, encoding="utf-8") as f:
@@ -139,7 +127,7 @@ def test_tokenizer_loading_and_serialization(tmp):
     ok("Tokenizer(dumped dict & (bytes, count) list)")
 
     bpk = os.path.join(tmp, "m.bpk")
-    tok_path.save_binary(bpk)
+    tok_path.save(bpk)
     tok_mm = Tokenizer.load_mmap(bpk)
     with open(bpk, "rb") as f:
         raw_bpk = f.read()
@@ -147,7 +135,7 @@ def test_tokenizer_loading_and_serialization(tmp):
     tok_ba = Tokenizer.from_bytes(bytearray(raw_bpk))
     for t in (tok_mm, tok_bytes, tok_ba):
         assert t.encode(text) == tok_path.encode(text)
-    ok("save_binary / load_mmap / from_bytes (bytes & bytearray)")
+    ok("save / load_mmap / from_bytes (bytes & bytearray)")
 
     tok_cp = pickle.loads(pickle.dumps(tok_mm))
     assert tok_cp.encode(text) == tok_path.encode(text)

@@ -1,5 +1,7 @@
 # 共享模型
 
+> 所有压缩包内均为可直接用文本编辑器打开的 `.json` 词表文件（每行一个词条，通过 `Tokenizer('xxx.json')` 加载；旧版 `.model` 后缀文件同样兼容读取）。
+
 ## 基础版
 
 在38G中英混合语料（中英比为3:5）上训练的两个模型：
@@ -67,7 +69,7 @@ import os
 import re
 from base64 import b64decode
 import jieba
-from bytepiece import convert_to_bytepiece
+from bytepiece import Tokenizer
 
 pieces = {}
 with open(os.path.join(os.path.dirname(jieba.__file__), 'dict.txt'), encoding='utf-8') as f:
@@ -75,7 +77,7 @@ with open(os.path.join(os.path.dirname(jieba.__file__), 'dict.txt'), encoding='u
         k, v = l.strip().split(' ')[:2]
         pieces[k.encode()] = int(v)
 
-with open('bytepiece.eu.plus.320k.model', encoding='utf-8') as f:
+with open('bytepiece.eu.plus.320k.json', encoding='utf-8') as f:
     model = json.load(f)
 
 pieces2 = {}
@@ -91,10 +93,10 @@ for k, (_, _, v) in model.items():
                 pieces2[w] = pieces2.get(w, 0) + v
 
 r = pieces2['的'.encode()] / pieces['的'.encode()]
-pieces = {k: int(round(v * r)) for k, v in pieces.items()}
+pieces = {k: max(1, int(round(v * r))) for k, v in pieces.items()}
 for k, v in pieces2.items():
     if k not in pieces:
         pieces[k] = v
 
-convert_to_bytepiece(pieces, 'bytepiece.jieba.410k.model')
+Tokenizer(pieces, prune=True).save('bytepiece.jieba.410k.bpk')
 ```

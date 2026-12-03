@@ -43,7 +43,7 @@ BytePiece 对外主要包含 `Trainer`（训练）和 `Tokenizer`（分词）两
 from bytepiece import Trainer
 
 corpus = ['今天天气还行', '今天的天气真好！', '这是一家不错的餐厅', '这个主意不错，大家都觉得可行。']
-tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False).to_tokenizer()
+tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 assert tokenizer.decode(ids) == '今天天气不错'
 print([p.decode() for p in tokenizer.ids_to_pieces(ids)])  # ['今天', '天气', '不错']
@@ -62,15 +62,15 @@ class corpus:
             for l in f:
                 yield json.loads(l)['text']
 
-trainer = Trainer(order=6, max_vocab_size=100000, min_count=32)
-trainer.train(corpus(), workers=64, batch_size=1000)
-trainer.save('bytepiece.bpk')            # 紧凑二进制（推荐）；用 'bytepiece.model' 则保存 JSON
+tokenizer = Trainer(order=6, max_vocab_size=100000, min_count=32).train(corpus(), workers=64)
+tokenizer.save('bytepiece.bpk')          # 紧凑二进制（推荐）；用 'bytepiece.json' 则导出可读 JSON 便于查看词表
 ```
 
-- `order`：N-gram 阶数（`1~7`），默认 `6`；`max_vocab_size`：目标词表上限（去冗后可能略少；传列表如 `[100000, 50000]` 可一次导出多档词表）；`min_count`：最低频次。
+- `order`：N-gram 阶数（`1~7`），默认 `6`；`max_vocab_size`：目标词表上限（去冗后可能略少；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`min_count`：最低频次。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
 - 可选约束：`boundary_calibration=True`（默认）用初版词表校准 BOW/EOW 边界概率并重切分，显著减少短语粘连；`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
-- 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，训练后用 `trainer.to_tokenizer()` 直接获得已注册好的分词器。
+- 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，返回的分词器已完成注册。
+- 外部词频表：`Tokenizer({'你好': 100, '世界': 80}, prune=True)` 可直接将已有词频字典去冗并补齐 256 单字节，无需重新训练。
 
 ### 分词与批处理
 

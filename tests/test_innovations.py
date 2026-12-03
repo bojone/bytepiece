@@ -144,10 +144,8 @@ def test_trainer_reservation():
     words = sorted({''.join(rand_chr() for _ in range(3)) for _ in range(600)})
     docs = [' '.join(rng.choice(words) for _ in range(15)) for _ in range(500)]
     specials = ['<|im_start|>', '<|im_end|>', AddedToken('<|eot|>', atomic=False)]
-    tr = Trainer(max_vocab_size=[500, 300], min_count=2, special_tokens=specials)
-    tr.train(docs, workers=4, verbose=False)
-
-    t400, t200 = tr.to_tokenizer(0), tr.to_tokenizer(1)
+    t400, t200 = Trainer(max_vocab_size=[500, 300], min_count=2,
+                         special_tokens=specials).train(docs, workers=4, verbose=False)
     assert t400.vocab_size == 500 and t200.vocab_size == 300
     for t in (t400, t200):
         assert t.special_tokens['<|im_start|>'] == 3
@@ -159,7 +157,8 @@ def test_trainer_reservation():
 
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, 'model.bpk')
-        tr.save(p, format='binary')
+        t400.save(p + '.500')
+        t200.save(p + '.300')
         b400, b200 = Tokenizer(p + '.500'), Tokenizer(p + '.300')
         assert b400.vocab_size == 500 and b200.vocab_size == 300
         assert b400.special_tokens == t400.special_tokens
@@ -229,20 +228,20 @@ def test_bnlm_unicode_rare_chars():
         '这是一家不错的餐厅',
         '这个主意不错，大家都觉得可行。',
     ]
-    tr = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
-    tok = tr.to_tokenizer()
+    tok = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
     expected = ['今天'.encode(), '天气'.encode(), '不错'.encode()]
     assert tok.tokenize('今天天气不错') == expected
 
     # Rare chars sharing prefixes ('个'/'不'/'一' share E4 B8) + orphan continuation bytes in raw bytes:
     # no dead paths, and every learned multi-byte piece must be valid standalone UTF-8.
     raw_docs = [t.encode() for t in corpus] + [b'\x80\x81abc', '今天天气不错'.encode()]
-    tr = Trainer(max_vocab_size=1000, min_count=2, ensure_unicode=True)
-    tr.train(raw_docs, workers=4, verbose=False)
-    for p in tr.pieces[0]:
-        if len(p) > 1:
+    tk = Trainer(max_vocab_size=1000, min_count=2, ensure_unicode=True).train(raw_docs,
+                                                                              workers=4,
+                                                                              verbose=False)
+    for i in range(3, tk.vocab_size):
+        p = tk.id_to_piece(i)
+        if isinstance(p, bytes) and len(p) > 1:
             p.decode('utf-8')
-    tk = tr.to_tokenizer()
     for b in raw_docs:
         assert b''.join(tk.ids_to_pieces(tk.encode(b))) == b
     for s in corpus:

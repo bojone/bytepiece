@@ -10,7 +10,7 @@
 bytepiece/
 ├── bytepiece/
 │   ├── __init__.py        # 对外导出入口
-│   ├── trainer.py         # 训练器封装（调用 C++ train、模型保存、外部词表转换）
+│   ├── trainer.py         # 训练器封装（调用 C++ train、合并预留符号 ID 并返回 Tokenizer）
 │   ├── tokenizer.py       # 分词器本体（编码/批量管线、偏移对齐、截断填充、特殊 Token、二进制 mmap）
 │   ├── pipeline.py        # 序列与管线工具（_Encoded、AddedToken、TemplateProcessor、FIM、IncrementalDecoder）
 │   ├── converters.py      # 第三方生态导出（SentencePiece、HuggingFace tokenizers、Transformers）
@@ -98,11 +98,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ## 二、训练引擎实现
 
-训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频导入用的 `_core.prune` 对称，Python 侧只负责参数校验与包装带进度条的可重复迭代视图 `_Corpus`：
-
-```python
-self.pieces = [dict(p) for p in _core.train(_Corpus(texts, verbose), sizes, **params)]
-```
+训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去冗用的 `_core.prune`（由 `Tokenizer(..., prune=True)` 调用）对称；Python 侧只负责参数校验、包装带进度条的可重复迭代视图 `_Corpus`，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后，直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。
 
 所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束：
 1. **第 1 遍（N-gram 统计）**：在局部作用域内创建 `ShardedNGramModel model`，经 `feed_texts_pipeline` 统计 N-gram，随后释放 GIL 执行 `model.prune`；
@@ -170,5 +166,5 @@ for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(con
 | `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` 仅封装随管线变化的 `ids`、`type_ids`、`offsets`（支持切片与 `padded`），`attention_mask` 在输出边界按需生成；`TemplateProcessor` 预编译模板步骤并拼装双句 |
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |
 | `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
-| `Trainer` 预留特殊符号 | `trainer.py` | `special_tokens` 固定占用 `3..3+K-1` 槽位，剪枝预算自动扣除 `K`，保证总词表精确等于 `max_vocab_size` 且跨尺寸 ID 稳定；`to_tokenizer()` 一键构建完整分词器 |
+| `Trainer` 预留特殊符号 | `trainer.py` | `special_tokens` 固定占用 `3..3+K-1` 槽位，剪枝预算自动扣除 `K`，保证总词表精确等于 `max_vocab_size` 且跨尺寸 ID 稳定；`train()` 直接返回已注册好的 `Tokenizer` |
 | 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（整段逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |

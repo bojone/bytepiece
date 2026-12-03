@@ -19,18 +19,18 @@ import bytepiece
 from bytepiece import Tokenizer, AddedToken, TemplateProcessor, FIMProcessor
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import write_sample_json_model, WUDAO_00000, SAMPLE_DOCS
+from _common import write_sample_json, WUDAO_00000, SAMPLE_DOCS
 
 print('version:', bytepiece.__version__)
 ref_text = '今天天气不错，Hello world! 123 😀\n\n第二行测试'
 
 with tempfile.TemporaryDirectory() as d:
-    tok = Tokenizer(str(write_sample_json_model(Path(d) / 'sample.model')))
+    tok = Tokenizer(str(write_sample_json(Path(d) / 'sample.json')))
     ref_ids = tok.encode(ref_text)
 
     # ============ Point 1: Engineering & Ecosystem ============
     bpk = os.path.join(d, 'model.bpk')
-    tok.save_binary(bpk)
+    tok.save(bpk)
     t0 = time.perf_counter()
     tok_mm = Tokenizer(bpk)
     print(f'[1] mmap load: {(time.perf_counter() - t0) * 1000:.2f} ms')

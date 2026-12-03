@@ -11,12 +11,14 @@ Blogs:
 from __future__ import annotations
 
 import os
+import sys
 import json
+import math
 import time
 import mmap as _mmap
 import unicodedata
 from builtins import iter as _iter
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -237,7 +239,12 @@ class Tokenizer(_core.CoreTokenizer):
                      bos_token_id=BOS_ID,
                      eos_token_id=EOS_ID)
 
-    def __init__(self, pieces=None, seed: int | None = None, mmap: bool | None = None, **config):
+    def __init__(self,
+                 pieces=None,
+                 seed: int | None = None,
+                 mmap: bool | None = None,
+                 prune: bool = False,
+                 **config):
         self._init_config(**config)
         if isinstance(pieces, (str, os.PathLike)):
             path = os.fspath(pieces)
@@ -245,6 +252,8 @@ class Tokenizer(_core.CoreTokenizer):
             pieces = buf if buf is not None else _read_json(path)
         elif hasattr(pieces, 'read') and not isinstance(pieces, _mmap.mmap):
             pieces = json.load(pieces)
+        if prune:
+            pieces = self._prune_counts(pieces)
         if isinstance(pieces, (bytes, bytearray, _mmap.mmap)):
             self._load_buffer(bytes(pieces) if isinstance(pieces, bytearray) else pieces)
         else:
@@ -252,6 +261,21 @@ class Tokenizer(_core.CoreTokenizer):
                 pieces = {bytes([i]): 1 for i in range(NUM_BYTES)}
             super().__init__(self._build_items(pieces))
         self.set_seed(seed)
+
+    @staticmethod
+    def _prune_counts(pieces):
+        if not isinstance(pieces, dict):
+            raise ValueError('prune=True requires a piece-count dict')
+        first = next(iter(pieces.values()), None)
+        if isinstance(first, (list, tuple)):
+            counts = {(b64decode(k) if isinstance(k, str) else k): v[-1] for k, v in pieces.items()}
+        else:
+            counts = {_to_bytes(p): c for p, c in pieces.items()}
+        if any(not (isinstance(c, (int, np.integer)) and c > 0) for c in counts.values()):
+            raise ValueError('prune=True requires positive integer counts')
+        return _core.prune(counts, [len(counts) + FIRST_PIECE_ID + NUM_BYTES],
+                           max_piece_length=sys.maxsize,
+                           min_count=1)[0]
 
     def _init_config(self, **kwargs):
         if unknown := kwargs.keys() - self._DEFAULTS.keys():
@@ -297,8 +321,21 @@ class Tokenizer(_core.CoreTokenizer):
             raise ValueError(f'not a binary BytePiece model: {path}')
         return cls.from_bytes(buf, **config)
 
-    def save_binary(self, path: str | os.PathLike) -> None:
-        Path(path).write_bytes(self.to_bytes())
+    def save(self, path: str | os.PathLike, format: str | None = None) -> None:
+        """Save as native binary (.bpk) or human-readable JSON (.json)."""
+        if format not in (None, 'binary', 'json'):
+            raise ValueError("format must be None, 'binary', or 'json'")
+        if format == 'json' or (format is None and str(path).endswith('.json')):
+            lines = []
+            for i in range(FIRST_PIECE_ID, self.vocab_size):
+                p = self.id_to_piece(i)
+                if isinstance(p, bytes) and p:
+                    key = b64encode(p).decode()
+                    val = [i, p.decode('utf-8', errors='replace'), math.exp(self.piece_score(p))]
+                    lines.append(f'  {json.dumps(key)}: {json.dumps(val, ensure_ascii=False)}')
+            Path(path).write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
+        else:
+            Path(path).write_bytes(self.to_bytes())
 
     def _config_dict(self, for_json=False):
         cfg = {k: getattr(self, k) for k in self._DEFAULTS}
@@ -320,7 +357,7 @@ class Tokenizer(_core.CoreTokenizer):
     def save_pretrained(self, directory: str | os.PathLike, save_hf: bool = False) -> None:
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
-        self.save_binary(d / 'bytepiece.bpk')
+        self.save(d / 'bytepiece.bpk')
         _write_json(d / 'tokenizer_config.json', {
             'model_type': 'bytepiece',
             **self._config_dict(for_json=True)

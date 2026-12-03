@@ -13,7 +13,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 WORK = Path(os.environ.get('BYTEPIECE_WORK', REPO.parent / 'tmp'))
-MODEL_80K = WORK / 'models' / 'bytepiece.eu.plus.80k.model'
+_M80_JSON = WORK / 'models' / 'bytepiece.eu.plus.80k.json'
+MODEL_80K = _M80_JSON if _M80_JSON.exists() else WORK / 'models' / 'bytepiece.eu.plus.80k.model'
 OPEN_50K_BPK = WORK / 'models' / 'open_50k_anchor.bpk'
 OPEN_EVAL_DIR = WORK / 'data' / 'open_bench_data' / 't32_e8'
 WUDAO_00000 = Path('/data/WuDaoCorpus_me_shuf/00000.json')
@@ -42,11 +43,18 @@ SAMPLE_DOCS = [
 ]
 
 
-def write_sample_json_model(path: Path) -> Path:
-    """Use the cached 80k JSON model if present; otherwise train a tiny JSON model offline."""
+def write_sample_json(path: Path) -> Path:
+    """Return a legacy JSON model fixture (cached 80k model if present, else a tiny offline one)."""
     if MODEL_80K.exists():
         return MODEL_80K
-    from bytepiece import Trainer
-    tr = Trainer(max_vocab_size=1000, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
-    tr.save(str(path))
+    import json
+    from base64 import b64encode
+    pieces = {bytes([i]): 1 for i in range(256)}
+    for w in ('今天', '天气', '不错', 'Hello', ' world', '!', '\n\n', '😀'):
+        pieces[w.encode()] = 10
+    data = {
+        b64encode(k).decode(): [i + 3, k.decode(errors='ignore'), v]
+        for i, (k, v) in enumerate(sorted(pieces.items(), key=lambda t: (len(t[0]), t[0])))
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
     return path

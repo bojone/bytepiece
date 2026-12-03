@@ -12,7 +12,7 @@ import pickle
 import tempfile
 import numpy as np
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
-                       IncrementalDecoder, convert_to_bytepiece)
+                       IncrementalDecoder)
 from bytepiece.pipeline import _Encoded
 
 VOCAB = {b'hello': 100, b' world': 80, b'\n\n': 50, **{bytes([i]): 1 for i in range(256)}}
@@ -33,13 +33,39 @@ def raises(exc, fn, name):
         raise AssertionError(f'{name}: expected {exc.__name__}')
 
 
-def test_module_functions(tmp):
-    print('[1] Module functions')
-    p = os.path.join(tmp, 'ext.model')
-    convert_to_bytepiece({'你好': 10, b'hello': 20}, p)
-    t = Tokenizer(p)
-    assert t.decode(t.encode('你好hello')) == '你好hello'
-    ok('convert_to_bytepiece(str & bytes keys)')
+def test_prune_option(tmp):
+    print('[1] Tokenizer(prune=True)')
+    counts = {'你好': 10, b'hello': 20, b'ab': 1, b'a': 100, b'b': 100}
+    t = Tokenizer(counts, prune=True)
+    assert t.vocab_size == 261 and Tokenizer(counts).vocab_size == 8
+    raises(KeyError, lambda: t.piece_to_id(b'ab'), 'prune=True removes wasted piece')
+    assert isinstance(Tokenizer(counts).piece_to_id(b'ab'), int)
+    p = os.path.join(tmp, 'ext.bpk')
+    t.save(p)
+    assert Tokenizer(p).decode(Tokenizer(p).encode('你好hello ab')) == '你好hello ab'
+    raises(ValueError, lambda: Tokenizer(list(counts.items()), prune=True), 'prune=True with list')
+    ok('Tokenizer(prune=True) removes wasted pieces & saves .bpk')
+
+    import json
+    cases = [
+        (os.path.join(tmp, 'ext.json'), {}),
+        (os.path.join(tmp, 'ext.dat'), dict(format='json')),
+        (os.path.join(tmp, 'old_ext.model'), dict(format='json')),
+    ]
+    for jp, kw in cases:
+        t.save(jp, **kw)
+        raw = json.loads(open(jp, encoding='utf-8').read())
+        assert any(v[1] == '你好' and 0 < v[2] < 1 for v in raw.values())
+        assert Tokenizer(jp).encode('你好hello ab') == t.encode('你好hello ab')
+    bp = os.path.join(tmp, 'default.model')
+    t.save(bp)
+    assert open(bp, 'rb').read(8) == b'BPC20002'
+    ok('Tokenizer.save(.json/format=json) export; other extensions default to binary')
+    raises(ValueError, lambda: t.save(p, format='bad'), 'save invalid format')
+    raises(ValueError, lambda: Tokenizer(None, prune=True), 'prune=True with None')
+    raises(ValueError, lambda: Tokenizer(t.to_bytes(), prune=True), 'prune=True with binary')
+    raises(ValueError, lambda: Tokenizer({'a': 0}, prune=True), 'prune=True with zero count')
+    raises(ValueError, lambda: Tokenizer({'a': 1.5}, prune=True), 'prune=True with float count')
 
 
 def test_added_token_and_processors():
@@ -108,10 +134,11 @@ def test_trainer_params(tmp):
                      isolate_digits=True,
                      ensure_unicode=False,
                      special_tokens={'<sp>': 3})
-        tr.train(docs, workers=0, batch_size=1, verbose=True)
-        assert tr.to_tokenizer(index=0).piece_to_id('<sp>') == 3
-    ok('Trainer(order, tuple size, mpl=None/inf/float, workers=0, batch_size=1, verbose)')
+        tok, = tr.train(docs, workers=0, batch_size=1, verbose=True)
+        assert tok.piece_to_id('<sp>') == 3
+    ok('Trainer(order, 1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0, batch_size=1)')
 
+    raises(ValueError, lambda: Trainer(max_vocab_size=[]), 'Trainer empty max_vocab_size list')
     raises(ValueError, lambda: Trainer(order=0), 'Trainer order=0')
     raises(ValueError, lambda: Trainer(order=8), 'Trainer order=8')
     raises(ValueError, lambda: Trainer(max_piece_length=-1), 'Trainer negative max_piece_length')
@@ -119,19 +146,19 @@ def test_trainer_params(tmp):
     raises(TypeError, lambda: Trainer().train((x for x in docs), verbose=False),
            'Trainer one-shot generator')
 
-    tr = Trainer(max_vocab_size=[400, 300], min_count=2).train(docs, workers=-1, verbose=False)
-    p_bin = os.path.join(tmp, 'multi.bpk')
-    tr.save(p_bin, format='binary')
-    assert os.path.exists(p_bin + '.400') and os.path.exists(p_bin + '.300')
-    assert Tokenizer(p_bin + '.400').vocab_size <= 400
-    ok('Trainer.save(format=binary, multi-vocab naming) & workers=-1')
+    toks = Trainer(max_vocab_size=[400, 300], min_count=2).train(docs, workers=-1, verbose=False)
+    for s, tok in zip((400, 300), toks):
+        p_bin = os.path.join(tmp, f'multi.{s}.bpk')
+        tok.save(p_bin)
+        assert Tokenizer(p_bin).vocab_size <= s
+    ok('Trainer multi-vocab list[Tokenizer] & Tokenizer.save & workers=-1')
 
-    tr_off = Trainer(max_vocab_size=400, min_count=2, boundary_calibration=False)
-    tr_off.train(docs, verbose=False)
-    assert tr_off.pieces[0] != tr.pieces[1]
+    t_off = Trainer(max_vocab_size=400, min_count=2,
+                    boundary_calibration=False).train(docs, verbose=False)
+    assert t_off.to_bytes() != toks[1].to_bytes()
     from bytepiece import _core
     direct = _core.train(docs, [400, 300], min_count=2, workers=2)
-    assert [dict(p) for p in direct] == tr.pieces
+    assert [Tokenizer(dict(p)).to_bytes() for p in direct] == [t.to_bytes() for t in toks]
     raises(ValueError, lambda: _core.train(docs, [400], order=0), 'train order=0')
     raises(ValueError, lambda: _core.train(docs, [400], order=8), 'train order=8')
     raises(TypeError, lambda: _core.train(iter(docs), [400]), 'train one-shot iterator')
@@ -162,7 +189,7 @@ def test_tokenizer_init_and_serialization(tmp):
     raises(ValueError, lambda: Tokenizer(truncation_side='bad'), 'invalid truncation_side')
 
     bpk = os.path.join(tmp, 'm.bpk')
-    t.save_binary(bpk)
+    t.save(bpk)
     assert Tokenizer(bpk, mmap=False).encode('ab') == t.encode('ab')
     assert Tokenizer.load_mmap(bpk, padding_side='left').padding_side == 'left'
     bad_json = os.path.join(tmp, 'not_bpk.json')
@@ -326,7 +353,7 @@ def test_lookup_decode_chat_export(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        test_module_functions(tmp)
+        test_prune_option(tmp)
         test_added_token_and_processors()
         test_trainer_params(tmp)
         test_tokenizer_init_and_serialization(tmp)
