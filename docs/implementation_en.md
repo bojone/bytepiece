@@ -98,13 +98,20 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 
 ## 2. Training Engine
 
-The training entry point is `Trainer.train()` in `bytepiece/trainer.py`, which invokes three stages on the C++ `CoreTrainer`:
+The training entry point is `Trainer.train()` in `bytepiece/trainer.py`, which invokes three methods on the C++ `CoreTrainer`:
 
 ```python
-engine.count_ngrams(corpus_1)                  # Stage 1: N-gram counting & conditional-probability pruning
-engine.count_pieces(corpus_2)                  # Stage 2: BNLM pre-segmentation & candidate counting
-pruned = engine.prune_pieces(max_vocab_sizes)  # Stage 3: Multi-stage candidate pruning
+engine.count_ngrams(corpus_1)                 # Pass 1: N-gram counting & conditional-probability pruning
+engine.count_pieces(corpus_2, calib_vocab_size=sizes[0])  # Pass 2 classic BNLM + calibration + Pass 3 re-segmentation
+pruned = engine.prune_pieces(max_vocab_sizes) # Multi-stage candidate pruning (multi-size export)
 ```
+
+With `boundary_calibration=True` (the default), the three-pass schedule lives entirely inside C++ `PyTrainer_count_pieces` (`_core.cpp`), with no intermediate data round-trips through Python:
+1. **Pass 2 (classic BNLM)**: The first `run_pass` call segments the corpus with classic BNLM ($`T_{u,v}=0`$) and counts candidates;
+2. **Intermediate pruning & calibration**: Extracts the candidate pool and immediately destroys the old sharded counter (`counter = std::make_unique<ShardedPieceCounter>()`, **releasing the unpruned arena before the final pass to cap peak RSS**), then releases the GIL to run `cpp_prune_pieces` at the largest target size (floored at 3 meta tokens + 256 single bytes) to obtain $`V_0`$. It then calls `ngrams->calibrate_boundaries(ref, workers)` over $`V_0`$ and sets `has_boundaries = true`;
+3. **Pass 3 (calibrated BNLM)**: Re-invokes the same `run_pass`, where `bnlm_count_chunk` now applies BOW/EOW-weighted transitions to build a cleaner candidate pool. On completion, `c->ngrams.reset()` frees both N-gram and EOW tables immediately, leaving only the candidate pool for `prune_pieces`.
+
+Passing `boundary_calibration=False` skips calibration and the third pass, reproducing the classic two-pass pipeline bit-for-bit identically to `0.8.3`.
 
 ### 1. Streaming Multithreaded Pipeline (`feed_texts_pipeline`, `_core.cpp`)
 
@@ -119,17 +126,29 @@ The legacy trainer used multiple processes and pickled giant Python dicts throug
 - **Open addressing**: The generic template `FlatMap<Entry>` implements linear probing and resizing (load factor 0.7), shared by both the N-gram table (`U64Entry`, a single 16-byte cache-line slot) and the candidate table (`StrEntry`), with hot paths fully inlined. The default `order=6` uses the template instantiation `count_ngrams_chunk<6>` to fully unroll the inner loop at compile time.
 - **Thread-local buffers + 256-shard global table (`ShardedTable<Map>`)**: Each thread owns a fixed-size local table ($`2^{17}`$ slots), checks capacity once per 256 bytes, and uses branch-free `add_fast` in the hot loop. On flush, `ShardedTable<Map>::flush_local` groups entries by `Map::shard_of(entry)` and merges each shard under its lock (shared by both N-gram and candidate tables), taking at most 256 lock acquisitions per flush.
 - **In-place pruning & descending conditional probabilities (`ShardedNGramModel::prune`)**: Entries below `min_count` are filtered in parallel and overwritten in place with `log(count)`. Then, for orders $`n \to 2`$ in descending order, the **prefix key** is fetched via `pack_ngram(k >> 8, len - 1)` and its `log(count)` is subtracted—lock-free and free of read-write hazards.
-- **Boundary calibration (`ShardedNGramModel::calibrate_boundaries`, since v0.9.0)**: Accumulates prefix visits and word endings over the intermediate vocabulary $`V_0`$ in parallel using reusable per-thread local buffers (flushed only at capacity thresholds or completion, avoiding per-word allocation/zeroing), then overwrites the 256 unigram slots of `table` **in place** with token-initial log-probabilities $`\log p_{\text{bow}}(b)`$ (no extra array needed). EOW probabilities use **per-order tables** `eow_len[1..n]` built in ascending order: while writing order `len` shards in parallel, threads only read the finalized `1..len-1` tables via `lookup_eow` for suffix-backoff smoothing (sharing the exact backoff chain used during DP queries), making the hierarchy lock-free and race-free. Each entry packs `float` `log(q)` and `log1p(-q)` (computed in `double`) into a single `uint64_t` slot for cache density without numerical cancellation.
+- **Boundary calibration tables (`ShardedNGramModel::calibrate_boundaries`, since v0.9.0)**: Estimated analytically over the intermediate vocabulary $`V_0`$ without rescanning the corpus:
+  - **Dual parallel counters**: Each thread owns two $`2^{14}`$-slot local maps, `tot` (prefix visit counts $`N_{\mathrm{pre}}(h)`$) and `end` (word-ending counts $`N_{\mathrm{eow}}(h)`$), flushed to global 256-shard tables at capacity thresholds or completion. Scanning each word rolls `w = (w << 8) | byte` and packs `pack_ngram(w, min(order, i + 1))`—accumulating **word-initial prefixes** for the first `order` bytes and **rolling `order`-byte windows** thereafter, strictly isomorphic to the DP state `j` context key `(w >> 8, j + 1)`;
+  - **In-place BOW overwrite**: After `prune()`, the 256 unigram slots of `table` hold unconditional $`\ln p(b)`$. Calibration recovers $`p(b)`$ via `exp(bits_to_double(e.count))` as the Dirichlet prior and overwrites the slot in place with $`\ln\frac{N_{\mathrm{pre}}(b) + 256\,p(b)}{n_{\mathrm{tok}} + 256}`$, using **zero extra memory**;
+  - **Lock-free per-order EOW recurrence**: Computes the fallback prior `prior_le / prior_lc` from $`q_0 = \mathrm{clamp}(n_{\mathrm{tok}} / n_{\mathrm{byte}}, 10^{-4}, 0.9999)`$, then builds `eow_len[len]` in ascending `len = 1..order`. While writing order `len` shards in parallel, threads only read the finalized `1..len-1` tables via `lookup_eow` for the suffix termination rate `q_suf = -expm1(lookup_eow(..., len-1).cont)`, storing $`(N_{\mathrm{eow}}(h) + q_{\mathrm{suf}}) / (N_{\mathrm{pre}}(h) + 1)`$ with no cross-shard races;
+  - **Compact storage & backoff lookup**: `pack_eow` evaluates `log(q)` and `log1p(-q)` in `double` (avoiding cancellation near $`q \to 1`$) and packs two `float`s into one `uint64_t` slot. `lookup_eow(ctx, len)` probes `eow_len[l]` from `len` down to `1`, returning `{prior_le, prior_lc}` if every order misses.
 
 ### 3. Register-Level BNLM Viterbi (`bnlm_count_chunk`, `_core.cpp`)
 
-Each row of the mathematical $`n \times n`$ transition matrix has only two non-$`-\infty`$ entries, so matrix operations reduce to a fixed-length register recurrence:
+Each row of the mathematical $`n \times n`$ transition matrix has only two non-$`-\infty`$ entries, so matrix operations reduce to a fixed-length register recurrence. Classic and calibrated modes **share the exact same inner loop**, differing only in the transition weights selected by `has_boundaries`:
 
-- New-token state: `curr[0] = max(prev[0..n-1]) + nodes[0]`;
-- Continuation states: `curr[j] = prev[j-1] + nodes[j]` ($`1 \le j < n-1`$);
-- Saturating state: `curr[n-1] = max(prev[n-2], prev[n-1]) + nodes[n-1]`.
+```cpp
+for (int j = 0; j < ord; ++j) {
+    if (prev[j] == NEG_INF) continue;  // dead states skip hash lookups
+    const auto [le, lc] = model.has_boundaries ? model.lookup_eow(ctx, j + 1) : EowScore{0.0, 0.0};
+    cont[j] = prev[j] + lc;            // continuation score (lc = 0 in classic mode)
+    best_cut = max(best_cut, prev[j] + le);  // cut score (le = 0 in classic mode, i.e. T_{u,v} = 0)
+}
+curr[0] = best_cut + nodes[0];                         // start a new token
+curr[j] = cont[j - 1] + nodes[j];                      // continue token (1 <= j < ord-1)
+curr[ord - 1] = max(cont[ord - 2], cont[ord - 1]) + nodes[ord - 1];  // saturating context state
+```
 
-With `boundary_calibration` enabled (`has_boundaries=True`), all emission orders read uniformly from `table` (whose unigrams already hold $`\log p_{\text{bow}}(b)`$). Before transitioning, each live state `j` queries `lookup_eow(ctx, j+1)` (backing off to shorter suffixes on a miss) to split `prev[j]` into a continuation score `prev[j] + log(1-q)` and a cut score `prev[j] + log(q)`; `NEG_INF` dead states skip the lookup entirely. The `routes` backpointers and 8 KB coalescing-window logic remain identical.
+Here `ctx = w >> 8` captures the `j + 1` bytes preceding position `i`, matching the calibration table keys exactly. The unigram emission `nodes[0]` uniformly calls `model.lookup(pack_ngram(w, 1))`, which automatically returns $`\log p_{\text{bow}}(c_i)`$ once calibrated without touching emission logic. The `routes` backpointers and 8 KB coalescing-window logic remain identical.
 
 Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. Introduced in v0.8.1 and unified in v0.8.2 via `MISSING_NGRAM_PENALTY`, `model.lookup` returns a finite `-1000.0` penalty for pruned N-grams, working with `ensure_unicode`'s continuation-byte start ban so rare characters never kill the DP path or split mid-character (with `ensure_unicode=False`, results are equivalent to $`-\infty`$). Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`. Since v0.8.2, BNLM uses **8 KB survivor-coalescing windows** (capping `routes` at ~48 KB per thread): for non-final windows, all `ord` states are traced back along `routes` until they coalesce at a single `(k, state)` and reach a token start (`state == 0`), committing only that finalized prefix; if they fail to coalesce or reach `k == 0` (an ultra-long token spanning the window), the window doubles and recomputes. Dead-state (`NEG_INF`) sentinel backpointers only make coalescence more conservative, never premature.
 
