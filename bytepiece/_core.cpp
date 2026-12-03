@@ -1463,13 +1463,6 @@ static PyObject* PyTokenizer_load_buffer(PyTokenizer* self, PyObject* buf_obj) {
     Py_RETURN_NONE;
 }
 
-static PyObject* PyTokenizer_from_bytes(PyObject* cls, PyObject* buf_obj) {
-    PyRef self(py_alloc<PyTokenizer>(reinterpret_cast<PyTypeObject*>(cls), nullptr, nullptr));
-    if (!self) return nullptr;
-    PyRef res(PyTokenizer_load_buffer(reinterpret_cast<PyTokenizer*>(self.p), buf_obj));
-    return res ? self.release() : nullptr;
-}
-
 static PyObject* PyTokenizer_get_vocab_size(PyTokenizer* self, void*) {
     return PyLong_FromSize_t(self->core->pieces.size());
 }
@@ -1493,7 +1486,6 @@ static PyMethodDef PyTokenizer_methods[] = {
     {"is_special_token_id", BP_CFUNC_CAST(PyTokenizer_is_special_token_id), METH_O, nullptr},
     {"to_bytes", BP_CFUNC_CAST(PyTokenizer_to_bytes), METH_NOARGS, nullptr},
     {"_load_buffer", BP_CFUNC_CAST(PyTokenizer_load_buffer), METH_O, nullptr},
-    {"from_bytes", BP_CFUNC_CAST(PyTokenizer_from_bytes), METH_O | METH_CLASS, nullptr},
     {nullptr, nullptr, 0, nullptr}
 };
 

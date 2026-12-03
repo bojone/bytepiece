@@ -36,7 +36,7 @@
 | [bytepiece.id.eu.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.240k.zip) | 239,884 | 5.55 |
 | [bytepiece.id.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.320k.zip) | 319,811 | 5.61 |
 
-其中id指的是isolate digits，即将阿拉伯数字单独分开；eu指的是eusure unicode，保证每一个多字节token都可以decode为unicode。可以看到，在固定的语料配比上，当vocab_size到大一定程度后，增大vocab_size也无法带来明显的压缩率提高。
+其中id指的是isolate digits，即将阿拉伯数字单独分开；eu指的是ensure unicode，保证每一个多字节token都可以decode为unicode。可以看到，在固定的语料配比上，当vocab_size大到一定程度后，增大vocab_size也无法带来明显的压缩率提高。
 
 ## 中文版
 
@@ -58,30 +58,37 @@
 | :----: | :----: | :----: | :----: |
 | [bytepiece.jieba.410k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.jieba.410k.zip) | 409,629 | 2.87 | 4.43 |
 
-转换该模型的目的，是得到一个中文分词结果跟我们常规认知的中文分词一致的tokenizer，而不是追求压缩率，可以理解为这是一个简单的有监督bytepiece模型，也可以理解为一个带有id转换功能的jieba分词。bytepiece版本分词速度大概是原始jieba（HMM=False）的两倍，跟[jieba_fast](https://github.com/deepcs233/jieba_fast)持平（当输入进一步增长时，jieba和jieba_fast都会明显下降，最终则明显慢于bytepiece）。
+转换该模型的目的，是得到一个中文分词结果跟我们常规认知的中文分词一致的tokenizer，而不是追求压缩率，可以理解为这是一个简单的有监督bytepiece模型，也可以理解为一个带有id转换功能的jieba分词。在单线程中文分词（`HMM=False`）实测中，新版BytePiece结巴模型在32～16384字符的不同输入长度下吞吐达40～52 MB/s，约为同机原始jieba（1.6～1.7 MB/s）的25～30倍、[jieba_fast](https://github.com/deepcs233/jieba_fast)（2.9～3.3 MB/s）的14～16倍，且长文本下吞吐保持稳定，此外还支持多线程批量分词（`tokenize_batch`）。
 
 转换代码：
 ```python
-from bytepiece import Tokenizer, convert_to_bytepiece
+import json
+import os
 import re
+from base64 import b64decode
+import jieba
+from bytepiece import convert_to_bytepiece
 
 pieces = {}
-with open('/root/miniconda3/lib/python3.10/site-packages/jieba/dict.txt') as f:
+with open(os.path.join(os.path.dirname(jieba.__file__), 'dict.txt'), encoding='utf-8') as f:
     for l in f:
         k, v = l.strip().split(' ')[:2]
         pieces[k.encode()] = int(v)
 
-tokenizer = Tokenizer('bytepiece.eu.plus.320k.model')
+with open('bytepiece.eu.plus.320k.model', encoding='utf-8') as f:
+    model = json.load(f)
+
 pieces2 = {}
-for k, v in tokenizer._pieces.items():
+for k, (_, _, v) in model.items():
+    k = b64decode(k)
     if len(k) == 1:
         pieces2[k] = pieces2.get(k, 0) + v
     elif len(k.decode()) == 1:
         pieces2[k] = pieces2.get(k, 0) + v
     else:
-        for k in k.split():
-            if len(re.findall(b'[a-zA-Z0-9]', k)) == len(k):
-                pieces2[k] = pieces2.get(k, 0) + v
+        for w in k.split():
+            if len(re.findall(b'[a-zA-Z0-9]', w)) == len(w):
+                pieces2[w] = pieces2.get(w, 0) + v
 
 r = pieces2['的'.encode()] / pieces['的'.encode()]
 pieces = {k: int(round(v * r)) for k, v in pieces.items()}
