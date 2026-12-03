@@ -175,8 +175,8 @@ def test_exact_deletion_nll_pruning():
           (b'ab' * 130, 40)], [262], 1000, [259]),
     ]
     for pieces, sizes, max_len, expected_lens in cases:
-        got1 = _core.prune_pieces(pieces, sizes, max_piece_length=max_len, min_count=1, workers=1)
-        got4 = _core.prune_pieces(pieces, sizes, max_piece_length=max_len, min_count=1, workers=4)
+        got1 = _core.prune(pieces, sizes, max_piece_length=max_len, min_count=1, workers=1)
+        got4 = _core.prune(pieces, sizes, max_piece_length=max_len, min_count=1, workers=4)
         assert got1 == got4, 'pruning must be thread-count independent'
         assert [dict(o) for o in got4] == _ref_prune_nll(pieces, sizes, max_len)
         assert [len(o) for o in got4] == expected_lens
@@ -265,8 +265,8 @@ def _ref_calibrated_train(docs, order, vocab_size, min_count, ensure_unicode):
     for p in chunks:
         pass2.update(bnlm_segment(p, uni_bos, None))
     prune_kw = dict(max_piece_length=36, min_count=min_count, workers=1)
-    classic = dict(_core.prune_pieces(pass2, [vocab_size], **prune_kw)[0])
-    ref_vocab = dict(_core.prune_pieces(pass2, [max(vocab_size, 259)], **prune_kw)[0])
+    classic = dict(_core.prune(pass2, [vocab_size], **prune_kw)[0])
+    ref_vocab = dict(_core.prune(pass2, [max(vocab_size, 259)], **prune_kw)[0])
 
     n_tok = sum(f for s, f in ref_vocab.items() if s and f > 0)
     n_byte = sum(len(s) * f for s, f in ref_vocab.items() if s and f > 0)
@@ -313,7 +313,7 @@ def _ref_calibrated_train(docs, order, vocab_size, min_count, ensure_unicode):
     pass3 = Counter()
     for p in chunks:
         pass3.update(bnlm_segment(p, lambda b: bos_arr[b], lookup_eow))
-    calibrated = dict(_core.prune_pieces(pass3, [vocab_size], **prune_kw)[0])
+    calibrated = dict(_core.prune(pass3, [vocab_size], **prune_kw)[0])
     return classic, calibrated
 
 

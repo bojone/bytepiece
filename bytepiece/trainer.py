@@ -23,15 +23,18 @@ from .pipeline import AddedToken, _added_entries, _assign_ids
 
 
 class _Corpus:
-    """Re-iterable progress-bar view so C++ can scan the corpus multiple times."""
+    """Re-iterable progress-bar view labeling successive C++ corpus passes."""
 
-    def __init__(self, texts, desc: str, verbose: bool):
-        self.texts, self.desc, self.verbose = texts, desc, verbose
+    DESCS = ('Count Ngrams', 'Count Pieces', 'Recount Pieces')
+
+    def __init__(self, texts, verbose: bool):
+        self.texts, self.verbose = texts, verbose
+        self.passes = 0
 
     def __iter__(self):
-        if not self.verbose:
-            return iter(self.texts)
-        return iter(tqdm(self.texts, desc=self.desc))
+        desc = self.DESCS[min(self.passes, len(self.DESCS) - 1)]
+        self.passes += 1
+        return iter(tqdm(self.texts, desc=desc)) if self.verbose else iter(self.texts)
 
 
 class Trainer:
@@ -72,17 +75,17 @@ class Trainer:
         mpl = self.max_piece_length
         limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
         sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
-        engine = _core.CoreTrainer(self.order, self.min_count, limit, self.isolate_digits,
-                                   self.ensure_unicode)
-        engine.count_ngrams(_Corpus(texts, 'Count Ngrams', verbose),
-                            workers=workers,
-                            batch_size=batch_size)
-        engine.count_pieces(_Corpus(texts, 'Count Pieces', verbose),
-                            workers=workers,
-                            batch_size=batch_size,
-                            boundary_calibration=self.boundary_calibration,
-                            calib_vocab_size=sizes[0])
-        self.pieces = [dict(p) for p in engine.prune_pieces(sizes, workers=workers)]
+        trained = _core.train(_Corpus(texts, verbose),
+                              sizes,
+                              order=self.order,
+                              min_count=self.min_count,
+                              max_piece_length=limit,
+                              isolate_digits=self.isolate_digits,
+                              ensure_unicode=self.ensure_unicode,
+                              boundary_calibration=self.boundary_calibration,
+                              workers=workers,
+                              batch_size=batch_size)
+        self.pieces = [dict(p) for p in trained]
         return self
 
     @staticmethod
@@ -113,7 +116,7 @@ class Trainer:
 
 def convert_to_bytepiece(pieces: dict, path: str | os.PathLike) -> None:
     counts = {k.encode() if isinstance(k, str) else k: v for k, v in pieces.items()}
-    pruned = _core.prune_pieces(counts, [len(counts) + FIRST_PIECE_ID + 256],
-                                max_piece_length=sys.maxsize,
-                                min_count=1)[0]
+    pruned = _core.prune(counts, [len(counts) + FIRST_PIECE_ID + 256],
+                         max_piece_length=sys.maxsize,
+                         min_count=1)[0]
     _write_json(path, Trainer.dump(dict(pruned)), indent=4)

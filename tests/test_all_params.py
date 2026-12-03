@@ -130,11 +130,14 @@ def test_trainer_params(tmp):
     tr_off.train(docs, verbose=False)
     assert tr_off.pieces[0] != tr.pieces[1]
     from bytepiece import _core
-    eng = _core.CoreTrainer(6, 2, 36, False, True)
-    eng.count_ngrams(docs, workers=2)
-    raises(ValueError, lambda: eng.count_pieces(docs, calib_vocab_size=0), 'calib_vocab_size=0')
-    eng.count_pieces(docs, boundary_calibration=False, calib_vocab_size=0, workers=2)
-    ok('Trainer(boundary_calibration=True/False) & CoreTrainer calib_vocab_size validation')
+    direct = _core.train(docs, [400, 300], min_count=2, workers=2)
+    assert [dict(p) for p in direct] == tr.pieces
+    raises(ValueError, lambda: _core.train(docs, [400], order=0), 'train order=0')
+    raises(ValueError, lambda: _core.train(docs, [400], order=8), 'train order=8')
+    raises(TypeError, lambda: _core.train(iter(docs), [400]), 'train one-shot iterator')
+    raises(OverflowError, lambda: _core.prune(VOCAB, [300], max_piece_length=-1),
+           'prune negative max_piece_length')
+    ok('Trainer(boundary_calibration=True/False) & stateless _core.train parity/validation')
 
 
 def test_tokenizer_init_and_serialization(tmp):

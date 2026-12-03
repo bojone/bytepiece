@@ -10,7 +10,7 @@ This document walks through BytePiece's engineering implementation alongside the
 bytepiece/
 ├── bytepiece/
 │   ├── __init__.py        # Public exports
-│   ├── trainer.py         # Trainer wrapper (C++ CoreTrainer scheduling, model saving, external vocab import)
+│   ├── trainer.py         # Trainer wrapper (C++ train call, model saving, external vocab import)
 │   ├── tokenizer.py       # Tokenizer (encode/batch pipeline, offset alignment, truncation/padding, special tokens, mmap)
 │   ├── pipeline.py        # Sequence & pipeline utilities (_Encoded, AddedToken, TemplateProcessor, FIM, IncrementalDecoder)
 │   ├── converters.py      # Ecosystem export (SentencePiece, HuggingFace tokenizers, Transformers)
@@ -98,20 +98,18 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 
 ## 2. Training Engine
 
-The training entry point is `Trainer.train()` in `bytepiece/trainer.py`, which invokes three methods on the C++ `CoreTrainer`:
+The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. The entire C++ training pipeline is exposed as **a single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric to `_core.prune` for external frequency dictionaries. Python only validates arguments and wraps the corpus in `_Corpus`, a re-iterable progress-bar view:
 
 ```python
-engine.count_ngrams(corpus_1)                 # Pass 1: N-gram counting & conditional-probability pruning
-engine.count_pieces(corpus_2, calib_vocab_size=sizes[0])  # Pass 2 classic BNLM + calibration + Pass 3 re-segmentation
-pruned = engine.prune_pieces(max_vocab_sizes) # Multi-stage candidate pruning (multi-size export)
+self.pieces = [dict(p) for p in _core.train(_Corpus(texts, verbose), sizes, **params)]
 ```
 
-With `boundary_calibration=True` (the default), the three-pass schedule lives entirely inside C++ `PyTrainer_count_pieces` (`_core.cpp`), with no intermediate data round-trips through Python:
-1. **Pass 2 (classic BNLM)**: The first `run_pass` call segments the corpus with classic BNLM ($`T_{u,v}=0`$) and counts candidates;
-2. **Intermediate pruning & calibration**: Extracts the candidate pool and immediately destroys the old sharded counter (`counter = std::make_unique<ShardedPieceCounter>()`, **releasing the unpruned arena before the final pass to cap peak RSS**), then releases the GIL to run `cpp_prune_pieces` at the largest target size (floored at 3 meta tokens + 256 single bytes) to obtain $`V_0`$. It then calls `ngrams->calibrate_boundaries(ref, workers)` over $`V_0`$ and sets `has_boundaries = true`;
-3. **Pass 3 (calibrated BNLM)**: Re-invokes the same `run_pass`, where `bnlm_count_chunk` now applies BOW/EOW-weighted transitions to build a cleaner candidate pool. On completion, `c->ngrams.reset()` frees both N-gram and EOW tables immediately, leaving only the candidate pool for `prune_pieces`.
+All stage scheduling and memory lifetimes are managed by C++ lexical scopes (RAII), with no cross-call state or ordering constraints:
+1. **Pass 1 (N-gram counting)**: Creates a local `ShardedNGramModel model`, streams the corpus through `feed_texts_pipeline`, then releases the GIL to run `model.prune`;
+2. **Pass 2 (classic BNLM) & boundary calibration** (`boundary_calibration=True` by default): Inside a nested scope, `init_counter` runs classic BNLM ($`T_{u,v}=0`$), extracts candidates, and releases the GIL to prune $`V_0`$ at `max(sizes)` (floored at 3 meta tokens + 256 single bytes) via `cpp_prune`. Exiting that scope destroys `init_counter`, **releasing the unpruned arena before the final pass to cap peak RSS**. The GIL is then released again to run `model.calibrate_boundaries(ref)` and set `has_boundaries = true`;
+3. **Pass 3 (calibrated BNLM) & multi-stage pruning**: Reuses `bnlm_pass` with BOW/EOW-weighted transitions to build the final candidate pool. After extracting counts, leaving the outer scope destroys both `model` (N-gram and EOW tables) and the candidate counter; `run_prune` then releases the GIL to run multi-size exact deletion-NLL pruning and returns the vocabularies.
 
-Passing `boundary_calibration=False` skips calibration and the third pass, reproducing the classic two-pass pipeline bit-for-bit identically to `0.8.3`.
+Passing `boundary_calibration=False` skips calibration and Pass 3, reproducing the classic two-pass pipeline bit-for-bit identically to `0.8.3`.
 
 ### 1. Streaming Multithreaded Pipeline (`feed_texts_pipeline`, `_core.cpp`)
 
@@ -143,16 +141,16 @@ for (int j = 0; j < ord; ++j) {
     cont[j] = prev[j] + lc;            // continuation score (lc = 0 in classic mode)
     best_cut = max(best_cut, prev[j] + le);  // cut score (le = 0 in classic mode, i.e. T_{u,v} = 0)
 }
-curr[0] = best_cut + nodes[0];                         // start a new token
-curr[j] = cont[j - 1] + nodes[j];                      // continue token (1 <= j < ord-1)
-curr[ord - 1] = max(cont[ord - 2], cont[ord - 1]) + nodes[ord - 1];  // saturating context state
+curr[0] = best_cut + nodes[0];  // start a new token
+for (int j = 1; j < ord; ++j)   // continue token; saturates via max(cont[j-1], cont[j]) at j == ord - 1
+    curr[j] = cont[j - 1] + nodes[j];
 ```
 
 Here `ctx = w >> 8` captures the `j + 1` bytes preceding position `i`, matching the calibration table keys exactly. The unigram emission `nodes[0]` uniformly calls `model.lookup(pack_ngram(w, 1))`, which automatically returns $`\log p_{\text{bow}}(c_i)`$ once calibrated without touching emission logic. The `routes` backpointers and 8 KB coalescing-window logic remain identical.
 
 Context keys roll forward byte-by-byte via `w = (w << 8) | byte`. Introduced in v0.8.1 and unified in v0.8.2 via `MISSING_NGRAM_PENALTY`, `model.lookup` returns a finite `-1000.0` penalty for pruned N-grams, working with `ensure_unicode`'s continuation-byte start ban so rare characters never kill the DP path or split mid-character (with `ensure_unicode=False`, results are equivalent to $`-\infty`$). Extracted candidate pieces are stored in a `FlatStrMap` backed by an arena allocator, avoiding per-string `malloc`. Since v0.8.2, BNLM uses **8 KB survivor-coalescing windows** (capping `routes` at ~48 KB per thread): for non-final windows, all `ord` states are traced back along `routes` until they coalesce at a single `(k, state)` and reach a token start (`state == 0`), committing only that finalized prefix; if they fail to coalesce or reach `k == 0` (an ultra-long token spanning the window), the window doubles and recomputes. Dead-state (`NEG_INF`) sentinel backpointers only make coalescence more conservative, never premature.
 
-### 4. Parallel Candidate Pruning (`cpp_prune_pieces`, `_core.cpp`)
+### 4. Parallel Candidate Pruning (`cpp_prune`, `_core.cpp`)
 
 Each pruning round only needs deterministic Viterbi over "short pieces already in the vocabulary" (decoding each piece whole, naturally matching cross-line inference): `retokenize_counts` and `deletion_costs` share `build_unigram_trie` to construct a read-only Double-Array Trie scored by `log(count) - log(sum)`. Re-tokenization reuses `unigram_decode<false, false>` (order-independent counting skips the final reverse) and distributes count accumulation across threads with `parallel_for`; `compact` handles count redistribution and iterates wasted-piece elimination until convergence.
 

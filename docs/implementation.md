@@ -10,7 +10,7 @@
 bytepiece/
 ├── bytepiece/
 │   ├── __init__.py        # 对外导出入口
-│   ├── trainer.py         # 训练器封装（调度 C++ CoreTrainer、模型保存、外部词表转换）
+│   ├── trainer.py         # 训练器封装（调用 C++ train、模型保存、外部词表转换）
 │   ├── tokenizer.py       # 分词器本体（编码/批量管线、偏移对齐、截断填充、特殊 Token、二进制 mmap）
 │   ├── pipeline.py        # 序列与管线工具（_Encoded、AddedToken、TemplateProcessor、FIM、IncrementalDecoder）
 │   ├── converters.py      # 第三方生态导出（SentencePiece、HuggingFace tokenizers、Transformers）
@@ -98,20 +98,18 @@ std::reverse(out.begin() + old_size, out.end());
 
 ## 二、训练引擎实现
 
-训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`，依次调用 C++ `CoreTrainer` 的三个方法：
+训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频导入用的 `_core.prune` 对称，Python 侧只负责参数校验与包装带进度条的可重复迭代视图 `_Corpus`：
 
 ```python
-engine.count_ngrams(corpus_1)                 # 第 1 遍：N-gram 统计与条件概率剪枝
-engine.count_pieces(corpus_2, calib_vocab_size=sizes[0])  # 第 2 遍经典 BNLM + 边界校准 + 第 3 遍重切
-pruned = engine.prune_pieces(max_vocab_sizes) # 候选池多级剪枝（支持一次导出多尺寸）
+self.pieces = [dict(p) for p in _core.train(_Corpus(texts, verbose), sizes, **params)]
 ```
 
-默认开启 `boundary_calibration=True` 时，三遍流程的调度封装在 C++ 的 `PyTrainer_count_pieces` 内部（`_core.cpp`），全程无需 Python 参与中间数据搬运：
-1. **第 2 遍（经典 BNLM）**：首次调用 `run_pass`，用 $`T_{u,v}=0`$ 的经典 BNLM 预分词并统计候选池；
-2. **中间剪枝与校准**：取出候选池后立即销毁原分片计数器（`counter = std::make_unique<ShardedPieceCounter>()`，**在最终重切前释放未剪枝 Arena 以压低峰值内存**），释放 GIL 调用 `cpp_prune_pieces` 剪出最大目标尺寸（保底覆盖 3 个元符号 + 256 单字节）的初版词表 $`V_0`$；随后在 $`V_0`$ 上调用 `ngrams->calibrate_boundaries(ref, workers)` 并置 `has_boundaries = true`；
-3. **第 3 遍（校准 BNLM）**：再次调用同一个 `run_pass`，此时 `bnlm_count_chunk` 自动切换到带 BOW/EOW 权重的转移，生成高质量候选池；结束时 `c->ngrams.reset()` 立即释放 N-gram 与 EOW 表，仅保留候选池交给 `prune_pieces`。
+所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束：
+1. **第 1 遍（N-gram 统计）**：在局部作用域内创建 `ShardedNGramModel model`，经 `feed_texts_pipeline` 统计 N-gram，随后释放 GIL 执行 `model.prune`；
+2. **第 2 遍（经典 BNLM）与边界校准**（默认 `boundary_calibration=True`）：在内层花括号作用域中用 `init_counter` 跑经典 BNLM（$`T_{u,v}=0`$），提取候选池并释放 GIL 调 `cpp_prune` 剪出 `max(sizes)`（保底覆盖 3 个元符号 + 256 单字节）的初版词表 $`V_0`$；离开该作用域时 `init_counter` 自动析构，**在最终重切前释放未剪枝 Arena 以压低峰值内存**；随后释放 GIL 调 `model.calibrate_boundaries(ref)` 并置 `has_boundaries = true`；
+3. **第 3 遍（校准 BNLM）与多级剪枝**：复用同一个 `bnlm_pass` 以校准后的 BOW/EOW 权重重切语料生成候选池；提取候选频次后离开外层作用域，`model`（N-gram 与 EOW 表）与候选计数器一并析构，最后由 `run_prune` 释放 GIL 执行多尺寸精确删除熵损剪枝并返回结果。
 
-若传入 `boundary_calibration=False`，则跳过第 2、3 步中的校准与重切，保持与 `0.8.3` 逐位一致的经典两遍流程。
+若传入 `boundary_calibration=False`，则跳过第 2 步的校准与第 3 遍重切，保持与 `0.8.3` 逐位一致的经典两遍流程。
 
 ### 1. 流式多线程流水线（`feed_texts_pipeline`，`_core.cpp`）
 
@@ -143,16 +141,16 @@ for (int j = 0; j < ord; ++j) {
     cont[j] = prev[j] + lc;            // 延续分（经典模式 lc = 0）
     best_cut = max(best_cut, prev[j] + le);  // 切刀分（经典模式 le = 0，即 T_{u,v} = 0）
 }
-curr[0] = best_cut + nodes[0];                         // 开始新词
-curr[j] = cont[j - 1] + nodes[j];                      // 延续当前词（1 <= j < ord-1）
-curr[ord - 1] = max(cont[ord - 2], cont[ord - 1]) + nodes[ord - 1];  // 上下文饱和状态
+curr[0] = best_cut + nodes[0];  // 开始新词
+for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(cont[j-1], cont[j]) 饱和
+    curr[j] = cont[j - 1] + nodes[j];
 ```
 
 其中 `ctx = w >> 8` 是位置 `i` 之前最近 `j + 1` 个字节，与建表时的上下文键完全一致；1-gram 发射 `nodes[0]` 统一读 `model.lookup(pack_ngram(w, 1))`，校准后自动变为 $`\log p_{\text{bow}}(c_i)`$，无需修改发射逻辑。回溯指针 `routes` 与 8 KB 汇聚滑窗逻辑完全不变。
 
 上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回 `MISSING_NGRAM_PENALTY`），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $`-\infty`$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。自 v0.8.2 起采用 **8 KB 状态汇聚滑窗**（将 `routes` 回溯表锁死在约 48 KB/线程）：非末窗将 `ord` 个状态沿 `routes` 同步回推，直至全部汇聚到同一 `(k, state)` 再退回词首（`state == 0`），仅提交已定型前缀；若未汇聚或回退至窗口起点仍未完成一个词（`k == 0`），则将窗口翻倍重算。死状态（`NEG_INF`）的哨兵指针只会使汇聚更保守，不会造成假汇聚。
 
-### 4. 并行候选词剪枝（`cpp_prune_pieces`，`_core.cpp`）
+### 4. 并行候选词剪枝（`cpp_prune`，`_core.cpp`）
 
 每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）：`retokenize_counts` 与 `deletion_costs` 共用 `build_unigram_trie` 构建分值为 `log(count) - log(sum)` 的只读双数组 Trie。重切分复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。
 

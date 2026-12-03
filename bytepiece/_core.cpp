@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <queue>
 #include <string>
 #include <string_view>
@@ -2089,7 +2090,7 @@ static double build_unigram_trie(const PieceCounts& vocab, DoubleArrayTrie& trie
     return total;
 }
 
-static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
+static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
                                                  size_t max_piece_length, uint64_t min_count, int n_threads) {
     n_threads = std::clamp(n_threads, 1, 32);
     bool present[kNumBytes] = {false};
@@ -2228,52 +2229,6 @@ static std::vector<PieceCounts> cpp_prune_pieces(PieceCounts pieces, const std::
     return finals;
 }
 
-struct TrainerCore {
-    int order = 6;
-    uint64_t min_count = 2;
-    size_t max_piece_length = 36;
-    bool isolate_digits = false, ensure_unicode = true;
-    std::shared_ptr<ShardedNGramModel> ngrams;
-    std::unique_ptr<ShardedPieceCounter> pieces;
-
-    template <typename F>
-    bool run_pipeline(const Call& c, int& n_workers, F&& fn) {
-        if (!need_args(c.nargs, "missing required argument 'texts'")) return false;
-        long workers = 1, batch_size = 1000;
-        if (!parse_args(c, {{"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}})) return false;
-        n_workers = static_cast<int>(std::max(1L, workers));
-        return feed_texts_pipeline(c.args[0], isolate_digits, n_workers,
-                                   size_t(std::max(1L, batch_size)), fn) == 0;
-    }
-};
-
-struct PyTrainer {
-    PyObject_HEAD
-    TrainerCore* core;
-};
-
-static PyObject* PyTrainer_new(PyTypeObject* type, PyObject*, PyObject*) {
-    auto* self = reinterpret_cast<PyTrainer*>(py_alloc<PyTrainer>(type, nullptr, nullptr));
-    if (self) self->core = new TrainerCore();
-    return reinterpret_cast<PyObject*>(self);
-}
-
-static int PyTrainer_init(PyTrainer* self, PyObject* args, PyObject* kwds) {
-    auto* c = self->core;
-    int isolate_digits = c->isolate_digits, ensure_unicode = c->ensure_unicode;
-    static const char* kwlist[] = {"order", "min_count", "max_piece_length", "isolate_digits", "ensure_unicode", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iKKpp", const_cast<char**>(kwlist),
-                                     &c->order, &c->min_count, &c->max_piece_length,
-                                     &isolate_digits, &ensure_unicode)) return -1;
-    if (c->order < 1 || c->order > 7) {
-        PyErr_SetString(PyExc_ValueError, "order must be between 1 and 7");
-        return -1;
-    }
-    c->isolate_digits = isolate_digits != 0;
-    c->ensure_unicode = ensure_unicode != 0;
-    return 0;
-}
-
 static bool parse_int64_list(PyObject* obj, std::vector<int64_t>& out) {
     PyRef seq(PySequence_Fast(obj, "max_vocab_sizes must be a sequence"));
     if (!seq) return false;
@@ -2291,8 +2246,8 @@ static PyObject* run_prune(PieceCounts pieces, const std::vector<int64_t>& sizes
                            uint64_t min_count, long workers) {
     auto finals = [&]() {
         AllowThreads gil;
-        return cpp_prune_pieces(std::move(pieces), sizes, max_len, min_count,
-                                static_cast<int>(std::max(1L, workers)));
+        return cpp_prune(std::move(pieces), sizes, max_len, min_count,
+                         static_cast<int>(std::max(1L, workers)));
     }();
     return vec_to_list(finals, [](const PieceCounts& v) {
         return vec_to_list(v, [](const auto& kv) {
@@ -2318,103 +2273,87 @@ static void count_ngrams_chunk(ShardedNGramModel& model, int dyn_ord, const uint
     }
 }
 
-static PyObject* PyTrainer_count_ngrams(PyTrainer* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
-    auto model = std::make_shared<ShardedNGramModel>(self->core->order);
-    const int ord = self->core->order;
-    int workers = 1;
-    if (!self->core->run_pipeline({args, nargs, kwnames}, workers, [&](const std::vector<std::string>& batch, int) {
-        FlatU64Map local(LOCAL_NGRAM_CAP);
-        uint64_t local_bytes = 0;
-        for (const auto& chunk : batch) {
-            const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
-            if (ord == 6) count_ngrams_chunk<6>(*model, ord, p, chunk.size(), local, local_bytes);
-            else count_ngrams_chunk<0>(*model, ord, p, chunk.size(), local, local_bytes);
-        }
-        model->flush_local(local, local_bytes);
-    })) return nullptr;
-    self->core->ngrams = model;
+static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+    if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
+    PyObject* texts = args[0];
+    long order = 6, workers = 1, batch_size = 1000;
+    uint64_t min_count = 2, max_len = 36;
+    bool isolate_digits = false, ensure_unicode = true, boundary_calibration = true;
+    if (!parse_args({args, nargs, kwnames},
+                    {{"order", &order, 'i'}, {"min_count", &min_count, 'u'}, {"max_piece_length", &max_len, 'u'},
+                     {"isolate_digits", &isolate_digits, 'b'}, {"ensure_unicode", &ensure_unicode, 'b'},
+                     {"boundary_calibration", &boundary_calibration, 'b'},
+                     {"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}}, 2)) return nullptr;
+    if (order < 1 || order > 7) return py_err(PyExc_ValueError, "order must be between 1 and 7");
     {
-        AllowThreads gil;
-        model->prune(self->core->min_count, workers);
+        PyRef it(PyObject_GetIter(texts));
+        if (!it) return nullptr;
+        if (it.p == texts)
+            return py_err(PyExc_TypeError, "texts must be a re-iterable collection (not a one-shot generator)");
     }
-    Py_RETURN_NONE;
-}
+    std::vector<int64_t> sizes;
+    if (!parse_int64_list(args[1], sizes)) return nullptr;
+    const int n_workers = static_cast<int>(std::max(1L, workers));
+    const size_t n_batch = size_t(std::max(1L, batch_size));
 
-static PyObject* PyTrainer_count_pieces(PyTrainer* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
-    auto* c = self->core;
-    if (!c->ngrams) return py_err(PyExc_RuntimeError, "count_ngrams must be called before count_pieces");
-    if (!need_args(nargs, "missing required argument 'texts'")) return nullptr;
-    long workers_l = 1, batch_size_l = 1000, calib_vocab_size = 50000;
-    bool boundary_calibration = true;
-    if (!parse_args({args, nargs, kwnames}, {{"workers", &workers_l, 'i'}, {"batch_size", &batch_size_l, 'i'},
-                                            {"boundary_calibration", &boundary_calibration, 'b'},
-                                            {"calib_vocab_size", &calib_vocab_size, 'i'}})) return nullptr;
-    if (boundary_calibration && calib_vocab_size < 1) {
-        return py_err(PyExc_ValueError, "calib_vocab_size must be >= 1");
-    }
-    const int workers = int(std::max(1L, workers_l));
-    const size_t batch_size = size_t(std::max(1L, batch_size_l));
-    const bool ensure_unicode = c->ensure_unicode;
-
-    auto run_pass = [&](ShardedPieceCounter& counter) {
-        return feed_texts_pipeline(args[0], c->isolate_digits, workers, batch_size,
-                                   [&](const std::vector<std::string>& batch, int) {
-            FlatStrMap local(LOCAL_PIECE_CAP);
-            std::vector<uint8_t> routes;
+    auto candidates = [&]() -> std::optional<PieceCounts> {
+        const int ord = static_cast<int>(order);
+        ShardedNGramModel model(ord);
+        int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+                                     [&](const std::vector<std::string>& batch, int) {
+            FlatU64Map local(LOCAL_NGRAM_CAP);
+            uint64_t local_bytes = 0;
             for (const auto& chunk : batch) {
                 const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
-                const size_t n = chunk.size();
-                if (local.count + n > local.grow_limit) counter.flush_local(local);
-                bnlm_count_chunk(*c->ngrams, ensure_unicode, p, n, local, counter, routes);
+                if (ord == 6) count_ngrams_chunk<6>(model, ord, p, chunk.size(), local, local_bytes);
+                else count_ngrams_chunk<0>(model, ord, p, chunk.size(), local, local_bytes);
             }
-            counter.flush_local(local);
-        }) == 0;
-    };
-
-    auto counter = std::make_unique<ShardedPieceCounter>();
-    if (!run_pass(*counter)) return nullptr;
-    if (boundary_calibration) {
-        const int64_t calib_size = std::max<int64_t>(calib_vocab_size, kNumMetaTokens + kNumBytes);
-        PieceCounts raw = counter->extract();
-        counter = std::make_unique<ShardedPieceCounter>();
+            model.flush_local(local, local_bytes);
+        });
+        if (rc != 0) return std::nullopt;
         {
             AllowThreads gil;
-            PieceCounts ref = cpp_prune_pieces(std::move(raw), {calib_size},
-                                               c->max_piece_length, c->min_count, workers)[0];
-            c->ngrams->calibrate_boundaries(ref, workers);
-            c->ngrams->has_boundaries = true;
+            model.prune(min_count, n_workers);
         }
-        if (!run_pass(*counter)) return nullptr;
-    }
-    c->pieces = std::move(counter);
-    c->ngrams.reset();
-    Py_RETURN_NONE;
+
+        auto bnlm_pass = [&](ShardedPieceCounter& counter) {
+            return feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+                                       [&](const std::vector<std::string>& batch, int) {
+                FlatStrMap local(LOCAL_PIECE_CAP);
+                std::vector<uint8_t> routes;
+                for (const auto& chunk : batch) {
+                    const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
+                    const size_t n = chunk.size();
+                    if (local.count + n > local.grow_limit) counter.flush_local(local);
+                    bnlm_count_chunk(model, ensure_unicode, p, n, local, counter, routes);
+                }
+                counter.flush_local(local);
+            }) == 0;
+        };
+
+        ShardedPieceCounter counter;
+        if (boundary_calibration) {
+            PieceCounts ref;
+            {
+                ShardedPieceCounter init_counter;
+                if (!bnlm_pass(init_counter)) return std::nullopt;
+                int64_t calib_size = sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end());
+                calib_size = std::max<int64_t>(calib_size, kNumMetaTokens + kNumBytes);
+                AllowThreads gil;
+                ref = cpp_prune(init_counter.extract(), {calib_size}, size_t(max_len), min_count, n_workers)[0];
+            }
+            {
+                AllowThreads gil;
+                model.calibrate_boundaries(ref, n_workers);
+                model.has_boundaries = true;
+            }
+        }
+        if (!bnlm_pass(counter)) return std::nullopt;
+        return counter.extract();
+    }();
+    if (!candidates) return nullptr;
+    return run_prune(std::move(*candidates), sizes, size_t(max_len), min_count, n_workers);
 }
-
-static PyObject* PyTrainer_prune_pieces(PyTrainer* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
-    auto* c = self->core;
-    if (!c->pieces) return py_err(PyExc_RuntimeError, "count_pieces must be called before prune_pieces");
-    if (!need_args(nargs, "max_vocab_sizes is required")) return nullptr;
-    PyObject* mvs = args[0];
-    long workers = 1;
-    if (!parse_args({args, nargs, kwnames}, {{"max_vocab_sizes", &mvs, 'O'}, {"workers", &workers, 'i'}}, 0)) return nullptr;
-    std::vector<int64_t> sizes;
-    if (!parse_int64_list(mvs, sizes)) return nullptr;
-    auto pieces = c->pieces->extract();
-    c->pieces.reset();
-    return run_prune(std::move(pieces), sizes, c->max_piece_length, c->min_count, workers);
-}
-
-static PyMethodDef PyTrainer_methods[] = {
-    {"count_ngrams", BP_CFUNC_CAST(PyTrainer_count_ngrams), METH_FASTCALL | METH_KEYWORDS, nullptr},
-    {"count_pieces", BP_CFUNC_CAST(PyTrainer_count_pieces), METH_FASTCALL | METH_KEYWORDS, nullptr},
-    {"prune_pieces", BP_CFUNC_CAST(PyTrainer_prune_pieces), METH_FASTCALL | METH_KEYWORDS, nullptr},
-    {nullptr, nullptr, 0, nullptr}
-};
-
-static PyTypeObject PyTrainerType = make_type(
-    "bytepiece._core.CoreTrainer", sizeof(PyTrainer), reinterpret_cast<destructor>(py_dealloc<PyTrainer>),
-    reinterpret_cast<initproc>(PyTrainer_init), PyTrainer_new, PyTrainer_methods);
 
 static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
     auto parse_pair = [&](PyObject* k, PyObject* v) {
@@ -2448,11 +2387,11 @@ static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
     return true;
 }
 
-static PyObject* py_prune_pieces(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
-    if (nargs < 2) return py_err(PyExc_TypeError, "prune_pieces(pieces, max_vocab_sizes, ...) required");
-    long max_len = 36, workers = 1;
-    uint64_t min_count = 2;
-    if (!parse_args({args, nargs, kwnames}, {{"max_piece_length", &max_len, 'i'}, {"min_count", &min_count, 'u'},
+static PyObject* py_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+    if (nargs < 2) return py_err(PyExc_TypeError, "prune(pieces, max_vocab_sizes, ...) required");
+    uint64_t max_len = 36, min_count = 2;
+    long workers = 1;
+    if (!parse_args({args, nargs, kwnames}, {{"max_piece_length", &max_len, 'u'}, {"min_count", &min_count, 'u'},
                                             {"workers", &workers, 'i'}}, 2)) return nullptr;
     PieceCounts pieces;
     std::vector<int64_t> sizes;
@@ -2478,7 +2417,8 @@ static PyObject* py_utf8_valid_prefix_len(PyObject*, PyObject* bytes_obj) {
 }
 
 static PyMethodDef module_methods[] = {
-    {"prune_pieces", BP_CFUNC_CAST(py_prune_pieces), METH_FASTCALL | METH_KEYWORDS, nullptr},
+    {"train", BP_CFUNC_CAST(py_train), METH_FASTCALL | METH_KEYWORDS, nullptr},
+    {"prune", BP_CFUNC_CAST(py_prune), METH_FASTCALL | METH_KEYWORDS, nullptr},
     {"utf8_valid_prefix_len", BP_CFUNC_CAST(py_utf8_valid_prefix_len), METH_O, nullptr},
     {nullptr, nullptr, 0, nullptr}
 };
@@ -2507,7 +2447,6 @@ PyMODINIT_FUNC PyInit__core(void) {
     if (!bp::g_nfc_func || !bp::g_nfc_name) return nullptr;
     bp::PyRef m(PyModule_Create(&bp::core_module));
     if (!m) return nullptr;
-    if (bp::add_type(m.p, "CoreTokenizer", &bp::PyTokenizerType) < 0 ||
-        bp::add_type(m.p, "CoreTrainer", &bp::PyTrainerType) < 0) return nullptr;
+    if (bp::add_type(m.p, "CoreTokenizer", &bp::PyTokenizerType) < 0) return nullptr;
     return m.release();
 }

@@ -9,6 +9,7 @@ Blogs:
 
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -120,7 +121,8 @@ def self_test():
         'print("$not_math$", a * b)',
         '```',
     ])
-    assert lint_markdown(good)[0] == [], lint_markdown(good)[0]
+    good_errs, _ = lint_markdown(good)
+    assert good_errs == [], good_errs
     bad_cases = [
         'Bare $\\mathrm{BOW}$ inline',
         'Unclosed $`p_w$ inline',
@@ -145,7 +147,13 @@ def self_test():
     for snippet in bad_cases:
         errs, _ = lint_markdown(snippet)
         assert errs, f'linter missed bad snippet: {snippet!r}'
-    assert len(bad_cases) == 19
+    with tempfile.TemporaryDirectory() as tmp:
+        docs_dir = Path(tmp, 'docs')
+        docs_dir.mkdir()
+        (docs_dir / 'orphan_en.md').write_text('# Orphan\n', encoding='utf-8')
+        errs, _ = check_repo(Path(tmp))
+        assert any('orphan English doc' in e for e in errs), errs
+    return len(bad_cases)
 
 
 def check_repo(root=REPO):
@@ -160,7 +168,11 @@ def check_repo(root=REPO):
         parsed[rel] = blocks
     for rel, blocks in sorted(parsed.items()):
         parts = Path(rel).parts
-        if rel.endswith('_en.md') or (len(parts) > 1 and parts[0] not in ('docs', 'tests')):
+        if len(parts) > 1 and parts[0] not in ('docs', 'tests'):
+            continue
+        if rel.endswith('_en.md'):
+            if rel[:-6] + '.md' not in parsed:
+                errors.append(f'{rel}: orphan English doc without {rel[:-6]}.md')
             continue
         en_rel = rel[:-3] + '_en.md'
         if en_rel not in parsed:
@@ -172,8 +184,8 @@ def check_repo(root=REPO):
 
 
 if __name__ == '__main__':
-    self_test()
-    print('PASS doc linter self-test (valid doc + 19 bad patterns)')
+    n_bad = self_test()
+    print(f'PASS doc linter self-test (valid doc + {n_bad} bad patterns)')
     issues, n_docs = check_repo()
     for msg in issues:
         print('  FAIL', msg)
