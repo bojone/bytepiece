@@ -6,7 +6,7 @@
 
 ---
 
-## [0.9.0] - 开发中（Unreleased）
+## [0.9.0] - 2026-12-04
 
 ### 算法与训练
 - **BNLM 引入显式边界校准（BOW/EOW Calibration，`boundary_calibration=True` 默认开启）**：针对经典 BNLM 将合法转移恒置 $`T_{u,v}=0`$、词首发射分使用全局无条件字节频率 $`\log p(c_i)`$ 所导致的跨词短语粘连与词表长不满问题，借鉴 Goldwater et al. (2006) 式 (4) 的词结束生成模型与层级回退思想：

@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [0.9.0] - Unreleased (in development)
+## [0.9.0] - 2026-12-04
 
 ### Algorithm & Training
 - **Explicit boundary calibration for BNLM (BOW/EOW Calibration, `boundary_calibration=True` by default)**: Classic BNLM fixes legal transitions at $`T_{u,v}=0`$ and scores token starts with the unconditional byte frequency $`\log p(c_i)`$, which glues cross-word phrases and leaves vocabularies under-filled on single-domain corpora. Inspired by the end-of-word generative model (Eq. 4) and hierarchical backoff in Goldwater et al. (2006):
