@@ -13,7 +13,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 - [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md)）：最新版与主流库在训练、确定性/随机分词与压缩率上的开源实测，以及一键复现脚本（[`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)）。
 - [更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)）：自 `0.8.0` 起的版本变更记录。
 - [测试套件](https://github.com/bojone/bytepiece/blob/main/tests/README.md)（[English](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md)）：全参数矩阵、API 闭环、模糊压测、回归锚点与 Sanitizer 运行说明。
-- 博客文章：[BytePiece：更纯粹、更高压缩率的Tokenizer](https://kexue.fm/archives/9752)、[随机分词浅探](https://kexue.fm/archives/9768)、[随机分词再探](https://kexue.fm/archives/9811)。
+- 博客文章：[BytePiece：更纯粹、更高压缩率的Tokenizer](https://kexue.fm/archives/9752)、[随机分词浅探](https://kexue.fm/archives/9768)、[随机分词再探](https://kexue.fm/archives/9811)、[从子串到词：边界校准](https://kexue.fm/archives/12036)。
 
 ## 核心特性
 
@@ -24,7 +24,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 
 ## 算法原理
 
-BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设计的 **BNLM 训练算法**（最早源于[《基于语言模型的无监督分词》](https://kexue.fm/archives/3956)）：将任意切分映射为字节级 N-gram 条件概率的组合，结合显式 BOW/EOW 边界校准，用动态规划在无预边界的字节流上发现新词，再经频次过滤、冗余词消除与精确删除熵损剪枝得到紧凑词表。随机分词则基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)，在保持线性复杂度的同时实现精确的后验分布采样。数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
+BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设计的 **BNLM 训练算法**（最早源于[《基于语言模型的无监督分词》](https://kexue.fm/archives/3956)）：将任意切分映射为字节级 N-gram 条件概率的组合，结合[显式 BOW/EOW 边界校准](https://kexue.fm/archives/12036)，用动态规划在无预边界的字节流上发现新词，再经频次过滤、冗余词消除与精确删除熵损剪枝得到紧凑词表。随机分词则基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)，在保持线性复杂度的同时实现精确的后验分布采样。数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
 
 ## 安装
 

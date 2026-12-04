@@ -13,7 +13,7 @@ BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 
 - [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)): open-corpus comparisons of the latest release against mainstream libraries on training, deterministic/randomized tokenization, and compression, plus the one-command script ([`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)).
 - [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)): release notes since `0.8.0`.
 - [Test Suite](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md) ([中文](https://github.com/bojone/bytepiece/blob/main/tests/README.md)): full parameter matrix, API roundtrips, fuzzing, regression anchors, and Sanitizer instructions.
-- Blog posts: [BytePiece](https://kexue.fm/archives/9752), [Viterbi Sampling](https://kexue.fm/archives/9768), [Perfect Sampling](https://kexue.fm/archives/9811).
+- Blog posts: [BytePiece](https://kexue.fm/archives/9752), [Viterbi Sampling](https://kexue.fm/archives/9768), [Perfect Sampling](https://kexue.fm/archives/9811), [Boundary Calibration](https://kexue.fm/archives/12036).
 
 ## Key Features
 
@@ -24,7 +24,7 @@ BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 
 
 ## Algorithm Principles
 
-BytePiece's compression advantage comes from its **BNLM training algorithm** (originally introduced in [Unsupervised Word Segmentation Based on Language Models](https://kexue.fm/archives/3956)): it maps every segmentation to a combination of byte-level N-gram conditional probabilities, incorporates explicit BOW/EOW boundary calibration to discover words over boundary-free byte streams via dynamic programming, and applies frequency filtering, wasted-piece elimination, and exact deletion-NLL pruning. Randomized tokenization builds on [From Viterbi Decoding to Viterbi Sampling](https://kexue.fm/archives/9768) and [From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), achieving exact posterior sampling in linear time. See [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) for full derivations.
+BytePiece's compression advantage comes from its **BNLM training algorithm** (originally introduced in [Unsupervised Word Segmentation Based on Language Models](https://kexue.fm/archives/3956)): it maps every segmentation to a combination of byte-level N-gram conditional probabilities, incorporates [explicit BOW/EOW boundary calibration](https://kexue.fm/archives/12036) to discover words over boundary-free byte streams via dynamic programming, and applies frequency filtering, wasted-piece elimination, and exact deletion-NLL pruning. Randomized tokenization builds on [From Viterbi Decoding to Viterbi Sampling](https://kexue.fm/archives/9768) and [From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), achieving exact posterior sampling in linear time. See [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) for full derivations.
 
 ## Installation
 

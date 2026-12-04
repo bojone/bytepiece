@@ -86,7 +86,7 @@ class JsonlCorpus:
 | `min_count` | `2` | 最低出现频次，大语料建议调大到 `16~64` |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
 | `ensure_unicode` | `True` | `True` 时多字节词片不从 UTF-8 中间字节切开，保证可独立解码为合法字符 |
-| `boundary_calibration` | `True` | 用初版剪枝词表校准 BOW/EOW 边界概率并重切分一次，缓解短语粘连、提升压缩率与 BPB；`False` 恢复经典两遍流程 |
+| `boundary_calibration` | `True` | 用初版剪枝词表校准 BOW/EOW 边界概率并重切分一次，缓解短语粘连，提升压缩率并降低 BPB；`False` 恢复经典两遍流程 |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |
@@ -101,7 +101,7 @@ class JsonlCorpus:
 ```python
 from bytepiece import Trainer, AddedToken
 
-corpus = ['今天天气不错，hello world！'] * 100
+corpus = ['今天天气不错', 'Hello world!']
 tokenizer = Trainer(
     max_vocab_size=1000,
     special_tokens=['<|im_start|>', '<|im_end|>', AddedToken('<|endoftext|>', atomic=False)],

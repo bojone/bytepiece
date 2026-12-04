@@ -86,7 +86,7 @@ class JsonlCorpus:
 | `min_count` | `2` | Minimum occurrence count; increase to `16~64` for large corpora |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
 | `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
-| `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing and improve both `B/Tok` and `BPB`; `False` restores classic two-pass BNLM |
+| `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing, improve `B/Tok`, and lower `BPB`; `False` restores classic two-pass BNLM |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
@@ -101,7 +101,7 @@ If you plan to add Chat/FIM control tokens, declare them directly in `Trainer(sp
 ```python
 from bytepiece import Trainer, AddedToken
 
-corpus = ['今天天气不错，hello world！'] * 100
+corpus = ['今天天气不错', 'Hello world!']
 tokenizer = Trainer(
     max_vocab_size=1000,
     special_tokens=['<|im_start|>', '<|im_end|>', AddedToken('<|endoftext|>', atomic=False)],
