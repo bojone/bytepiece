@@ -337,6 +337,8 @@ ids = tok.encode_fim('def add(a, b):\n    ', 'return c', middle='a + b\n', fim_p
 print(tok.decode(ids, skip_special_tokens=False))
 ```
 
+> If `fim_processor` is omitted, `encode_fim` creates a default `FIMProcessor()` and registers `<|fim_prefix|>`, `<|fim_suffix|>`, and `<|fim_middle|>` on the tokenizer (the first call increases `vocab_size` by 3).
+
 ### 4. Chat Templates & SFT Assistant Masks (`apply_chat_template`)
 
 Supports HuggingFace-style Jinja2 templates (requires `pip install jinja2`) or Python callables. For SFT training, wrap assistant responses in the native `{% generation %}...{% endgeneration %}` tags to obtain `assistant_masks` that compute loss only on response tokens:
@@ -423,7 +425,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. JSON exports (`.json` extension or `format='json'`) use a **one-entry-per-line** layout (~80k lines for an 80k vocabulary, easy to search in any editor), and the third column stores the normalized probability $`p_w`$ (renormalized to the same model on reload; legacy `.model` files with raw integer counts load identically).
+> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. JSON exports (`.json` extension or `format='json'`) use a **one-entry-per-line** layout (~80k lines for an 80k vocabulary, easy to search in any editor), and the third column stores the normalized probability $`p_w`$ (renormalized on load via `math.log`—the same `libm` log used by the C++ engine—yielding scores bit-identical to `.bpk` regardless of NumPy version; legacy `.model` files with raw integer counts remain readable).
 
 ### 2. Exporting to HuggingFace & SentencePiece
 

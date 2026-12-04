@@ -422,7 +422,7 @@ Training time, peak memory, and single-thread ZH throughput across four scales *
 | | SP-BPE-Raw (no ws split) | Unsupported | **225.18 s** / 28,720 MB | - | 16.4 MB/s |
 
 - **BPE trainer rewrite**: `0.1.99` linearly scanned the active set every round, rescanned the full cache every 100 rounds, and tracked all corpus positions in a red-black tree (`std::set`). `0.2.3` switches to a priority queue + contiguous position arrays + Fenwick-tree global search pruning—speeding up BPE training **68×** at 96 MB and **26×** at 24 MB, and removing the 65,535-symbol sentence limit so `sp_bpe_raw` can run.
-- **Unigram memory & inference optimizations**: At 900 MB / 100k, `0.2.3` trains **2× faster** and cuts peak memory from 28.2 GB to **10.0 GB**. Both versions achieve nearly identical compression on the same input, while `0.2.3`'s C++ inference engine boosts single-thread ZH throughput by ~**2.7×**. In addition, `tokenizers 0.23.3` improves BPE batch throughput by **2.5–4×** over `0.21.1`, and `tiktoken 0.14.0` improves single-thread throughput by ~**2.8×** over `0.9.0`.
+- **Unigram memory & inference optimizations**: At 900 MB / 100k, `0.2.3` trains **2× faster** and cuts peak memory from 28.2 GB to **10.0 GB**. Both versions achieve nearly identical compression on the same input, while `0.2.3`'s C++ inference engine boosts single-thread ZH throughput by ~**2.7×**. In addition, `tokenizers 0.23.3` improves BPE batch throughput by **2.5–4×** over `0.21.1`, and `tiktoken 0.14.0` improves single-thread throughput by ~**2.8×** over legacy `tiktoken 0.9.0`.
 
 ---
 
@@ -450,12 +450,7 @@ See the [original blog post](https://kexue.fm/archives/9752#%E6%95%88%E6%9E%9C%E
 
 ---
 
-## 8. Roadmap
+## 8. Future Directions
 
-- [x] **High-performance C++17 engine & ecosystem (v0.8.0, upgraded from v0.6.3)**: Double-Array Trie forward Viterbi, compact flat-hash N-gram counting, shared-memory multithreaded pipeline; removed `pyahocorasick` and `Cython`; `pickle` serialization (multiprocessing DataLoader ready), compact binary format with millisecond `mmap` loading, lossless HuggingFace `tokenizer.json` export & `PreTrainedTokenizerFast` adapter, `cibuildwheel` cross-platform wheel CI.
-- [x] **Special tokens & templates (v0.8.0)**: Custom special-token registration (`lstrip`/`rstrip`) and `allowed_special`/`disallowed_special` matching controls; `TemplateProcessor`, FIM, and Jinja2/Callable chat templates.
-- [x] **Structured outputs (v0.8.0)**: Char-level and byte-level offset mapping (NFC-aligned); built-in left/right truncation, sliding-window overflow, padding, `attention_mask` / `token_type_ids`, and NumPy / PyTorch tensor output.
-- [x] **Streaming incremental decoding (v0.8.0)**: `IncrementalDecoder` / `decode_stream` with a built-in UTF-8 state machine buffering incomplete byte tails for autoregressive LLM generation.
-- [x] **Algorithmic & decoding refinements (v0.8.1–v0.9.0)**: Fixed `ensure_unicode` rare-character dead paths and sped up perfect sampling algebraically; removed hard newline boundaries for cross-line tokens, added 8 KB survivor-coalescing training windows, and upgraded inference to full-segment exact decoding via a score ring buffer and 1-byte length backpointers; upgraded vocabulary truncation to exact deletion-NLL ($`\Delta\mathrm{NLL}`$) 4-round geometric pruning; added explicit BOW/EOW boundary calibration with hierarchical suffix backoff to BNLM, improving compression and lowering `BPB` simultaneously.
-- [x] **Reproducible open-corpus benchmarks**: One-command training/tokenization comparison script (`docs/run_benchmark.py`) on HuggingFace Chinese/English Wikipedia and GitHub Python, including optional `--legacy-repo` generational comparison.
-- [ ] **Large-scale training & maintenance (under consideration)**: Optional disk-backed bucketing / approximate high-frequency pruning for bounded-memory training; incremental training and domain vocabulary expansion.
+- **Bounded-memory training at very large scales**: Optional disk-backed bucketing / approximate high-frequency pruning so training memory on tens-of-GB+ corpora no longer grows linearly with vocabulary and context size;
+- **Incremental training & domain adaptation**: Low-cost adaptation of an existing vocabulary to new domain corpora (see [CHANGELOG_en.md](CHANGELOG_en.md) for release history).

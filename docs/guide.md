@@ -337,6 +337,8 @@ ids = tok.encode_fim('def add(a, b):\n    ', 'return c', middle='a + b\n', fim_p
 print(tok.decode(ids, skip_special_tokens=False))
 ```
 
+> 若调用 `encode_fim` 时省略 `fim_processor`，会自动使用默认 `FIMProcessor()` 并向当前分词器注册 `<|fim_prefix|>`、`<|fim_suffix|>`、`<|fim_middle|>` 三个特殊符号（首次调用会使 `vocab_size` 增加 3）。
+
 ### 4. 对话模板与 SFT 回答掩码（`apply_chat_template`）
 
 支持 HuggingFace 风格的 Jinja2 模板（需 `pip install jinja2`）或 Python 函数。对于 SFT 训练，使用原生 `{% generation %}...{% endgeneration %}` 包裹 assistant 回复部分，即可直接拿到只对回答区间计算 loss 的 `assistant_masks`：
@@ -423,7 +425,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。JSON 导出（`.json` 后缀或 `format='json'`）采用**每行一个词条**的紧凑排版（8 万词表约 8 万行，方便在编辑器中搜索浏览），第三列为归一化概率 $`p_w`$（重新加载时自动归一化为同一模型；旧版含原始频次的 `.model` 文件同样兼容读取）。
+> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。JSON 导出（`.json` 后缀或 `format='json'`）采用**每行一个词条**的紧凑排版（8 万词表约 8 万行，方便在编辑器中搜索浏览），第三列为归一化概率 $`p_w`$（加载时通过与 C++ 引擎同源的 `math.log` 归一化，分数与 `.bpk` 逐位一致，不受 NumPy 版本影响；旧版含原始频次的 `.model` 文件同样兼容读取）。
 
 ### 2. 导出 HuggingFace 与 SentencePiece
 

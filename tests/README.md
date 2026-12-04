@@ -28,7 +28,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | `test_special_fix.py` | 特殊符号白/黑名单与 `split_special_tokens` 匹配控制 |
 | `test_sampling.py` | **完美采样统计检验**（穷举全切分对比 TVD / KL 散度）、跨线程种子确定性、极端 `alpha`（`1e308`/`NaN`/`inf`）防御、残缺/非 UTF-8/重名词表的 SP 导出回归 |
 | `stress_fuzz.py` | **13,000 轮模糊压测**（随机字节/采样/HF 对齐、特殊符号注入、截断填充、损坏二进制头、`order 1..7` 训练确定性） |
-| `test_regression.py` | **开源回归锚点**（1,500 条开源三域样本 `.bpk` SHA256，跨 NumPy 版本一致）；若本机存在悟道语料与旧版 80k 模型，额外校验旧模型推理 SHA256 与悟道 10k 训练（经典两遍 / 校准三遍 × `ensure_unicode` 开/关共 4 组）SHA256 |
+| `test_regression.py` | **回归锚点**（1,500 条开源三域样本 `.bpk` SHA256 与 `spawn` 多进程 pickle）；若本机存在悟道语料与旧版 80k 模型，额外校验旧 JSON 推理 SHA256、悟道 10k 训练（经典两遍 / 校准三遍 × `ensure_unicode` 开/关共 4 组）的纯 C++ 词频 SHA256 与最终 `.bpk` SHA256，以及 `Trainer` 产出 `Tokenizer` 的逐字节无损校验；全部哈希跨 Python / NumPy 版本逐位一致 |
 
 > 测试会自动探测仓库同级的 `../tmp/` 工作区（可用环境变量 `BYTEPIECE_WORK` 指定其他路径）并复用其中的缓存模型与语料；对外发布环境下若无缓存，会自动退化为内置语料迷你训练或跳过外部语料检查，不会报错。
 

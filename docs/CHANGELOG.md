@@ -20,9 +20,10 @@
 - **`Trainer` 直接返回 `Tokenizer`**：`Trainer.train()` 不再缓存中间词频字典 `trainer.pieces`，而是直接返回训练好的 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`，同时存于 `trainer.tokenizers`）；移除 `Trainer.to_tokenizer()`、`Trainer.save()` 与 `Trainer.dump()`。
 - **保存统一收口到 `Tokenizer.save()`**：`Tokenizer.save_binary()` 更名为 `Tokenizer.save()`，按扩展名（或 `format=`）支持写出原生 `.bpk` 二进制（含预建 Trie 与全部 Added Token，逐位无损、毫秒级 mmap 加载）与**可读 JSON**（统一使用 `.json` 后缀或 `format='json'`，`{base64词片: [id, 可读文本, 概率]}`，方便用文本编辑器人工审查词表；`models/` 下全部预训练模型压缩包内文件已同步更名为 `.json`，旧版 `.model` 文件仍按内容自动识别读取）。
 - **外部词频导入并入 `Tokenizer(..., prune=True)`**：移除模块级 `convert_to_bytepiece()`；向 `Tokenizer` 传入 `{词: 频次}` 字典并设 `prune=True`，即可自动完成 Unigram 冗余词消除与 256 单字节兜底补齐。
-- **移除 C++ 侧被遮蔽的 `CoreTokenizer.from_bytes`**：Python 的 `Tokenizer.from_bytes()` 保持不变；训练产出的 `.bpk` 与旧版 `to_tokenizer().to_bytes()` 逐位一致。
+- **移除 C++ 侧被遮蔽的 `CoreTokenizer.from_bytes`**：Python 的 `Tokenizer.from_bytes()` 保持不变。
 
 ### 优化与工程加固
+- **跨 Python / NumPy 版本严格确定性**：`Tokenizer` 从词频或 JSON 构建时的对数概率归一化由 `np.log` 改为标准库 `math.log`（与 C++ 引擎 `std::log` 同源，整数词频走任意精度求和），彻底消除 NumPy 1.x/2.x 间 1 ULP 舍入差导致的平局切分翻转；训练产出、JSON 加载与 `.bpk` 加载在同一平台上分数与切分逐位一致（与 `0.8.x` 仅存在 ≤1 ULP 的 `np.log` 舍入差异，纯 C++ 词表与频次仍与 `0.8.3` 逐位一致）。
 - **按阶无锁 EOW 表与死状态跳过**：`calibrate_boundaries` 采用按阶分表 `eow_len[1..n]`，升序构建时仅读已定稿的低阶表做后缀平滑，消除跨分片读写竞争；`log(q)` 与 `log1p(-q)` 以双 `float` 打包进 `uint64_t`；DP 中对 `NEG_INF` 死状态跳过哈希查表，并为 `FlatU64Map::find` 补充空表保护；统一经典/校准 DP 状态递推，校准词表保底覆盖 256 单字节；内部 C++ 训练接口由有状态的 `CoreTrainer` 三方法收敛为单个无状态函数 `_core.train`，利用局部作用域（RAII）在重切与最终剪枝前自动释放未剪枝候选池和 N-gram 表以降低峰值内存；Python 侧 `_Corpus` 自动为各遍切换进度条标题，`docs/run_benchmark.py` 新增 `--no-boundary-calibration` 消融开关。
 - **测试与文档**：`test_regression.py` 同时锁定经典两遍模式（`0.8.3` 锚点）与校准三遍模式的新锚点；`test_audit_round2.py` 新增经典/校准 BNLM（含 >8 KB 滑窗）的纯 Python 数学参考实现逐位对照，`test_all_params.py` 与 LeakSanitizer 纯 C++ 压测覆盖新参数与边界校准路径；中英文档（`algorithm`、`implementation`、`guide`、`benchmarks`、`README`）同步补充数学推导与开源实测。
 - **基准脚本健壮性**：`docs/run_benchmark.py` 的 `TreeRssMonitor` 在容器无 `/proc` 或未装 `psutil` 时自动回退到内核 `resource.getrusage` 峰值内存统计；SP-Unigram 长文下溢重试分块升级为“最多 32 行且不超过 2 KB（按 UTF-8 字符边界切分）”，避免超长单行维基表格/代码引发单线程病态格拖死训练。

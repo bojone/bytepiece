@@ -422,7 +422,7 @@ SP 默认开启 `split_by_unicode_script=True`、`split_by_number=True`、`allow
 | | SP-BPE-Raw（关空白切分） | 不支持 | **225.18 秒** / 28,720 MB | - | 16.4 MB/s |
 
 - **BPE 训练器重写**：`0.1.99` 每轮线性扫描活跃集合、每 100 轮全量重扫缓存，且用红黑树 `std::set` 记录全语料出现位置；`0.2.3` 改用优先队列 + 连续位置数组 + Fenwick 树全局搜索剪枝，96 MB 训练提速 **68 倍**，24 MB 提速 **26 倍**，且解除了单句 65,535 符号上限，使 `sp_bpe_raw` 得以运行。
-- **Unigram 内存与推理优化**：`0.2.3` 在 900 MB / 100k 下训练快 **2 倍**、峰值内存从 28.2 GB 降至 **10.0 GB**；两版在相同输入下压缩率几乎一致，但 `0.2.3` 的 C++ 推理引擎使中文单线程吞吐提升约 **2.7 倍**。此外 `tokenizers 0.23.3` 的 BPE 批量吞吐较 `0.21.1` 提升 **2.5~4 倍**，`tiktoken 0.14.0` 单线程吞吐较 `0.9.0` 提升约 **2.8 倍**。
+- **Unigram 内存与推理优化**：`0.2.3` 在 900 MB / 100k 下训练快 **2 倍**、峰值内存从 28.2 GB 降至 **10.0 GB**；两版在相同输入下压缩率几乎一致，但 `0.2.3` 的 C++ 推理引擎使中文单线程吞吐提升约 **2.7 倍**。此外 `tokenizers 0.23.3` 的 BPE 批量吞吐较 `0.21.1` 提升 **2.5~4 倍**，`tiktoken 0.14.0` 单线程吞吐较 `tiktoken` 旧版 `0.9.0` 提升约 **2.8 倍**。
 
 ---
 
@@ -450,12 +450,7 @@ SP 默认开启 `split_by_unicode_script=True`、`split_by_number=True`、`allow
 
 ---
 
-## 8. 路线图（Roadmap）
+## 8. 后续方向（Future Directions）
 
-- [x] **高性能 C++17 引擎与工程生态（v0.8.0，自 v0.6.3 升级）**：双数组 Trie 前向 Viterbi、紧凑 Flat Hash N-gram 统计、共享内存多线程流水线，移除 `pyahocorasick` 与 `Cython` 依赖；`pickle` 序列化支持（适配多进程 DataLoader）、紧凑二进制模型格式与 `mmap` 毫秒级加载、无损导出 HuggingFace `tokenizer.json` 与 `PreTrainedTokenizerFast` 适配层、`cibuildwheel` 跨平台预编译 Wheels CI。
-- [x] **特殊 Token 与模板（v0.8.0）**：自定义 special tokens 注册（支持 `lstrip`/`rstrip`）与 `allowed_special`/`disallowed_special` 匹配控制；`TemplateProcessor`、FIM 与 Jinja2/Callable Chat Template 支持。
-- [x] **结构化输出（v0.8.0）**：字符级/字节级 Offset Mapping（含 NFC 对齐）；内置左/右 Truncation、滑窗溢出、Padding 与 `attention_mask` / `token_type_ids` 生成，支持 NumPy / PyTorch 张量输出。
-- [x] **流式增量解码（v0.8.0）**：`IncrementalDecoder` / `decode_stream` 内置 UTF-8 状态机缓存不完整字节，适配 LLM 逐 token 生成场景。
-- [x] **算法与解码持续演进（v0.8.1～v0.9.0）**：修复 `ensure_unicode` 低频字断流、完美采样代数化简提速；解除换行硬边界支持跨行成词，训练引入 8 KB 状态汇聚滑窗，推理升级为环形分数缓冲 + 1 字节长度回溯的整段精确解码；词表截断升级为精确删除熵损（$`\Delta\mathrm{NLL}`$）4 轮几何剪枝；BNLM 引入显式 BOW/EOW 边界校准与层级后缀回退，同步提升压缩率并降低 `BPB`。
-- [x] **开源可复现基准**：提供基于 HuggingFace 中英维基与 GitHub Python 开源语料的一键训练/分词对比脚本（`docs/run_benchmark.py`），支持 `--legacy-repo` 新旧版本对照。
-- [ ] **大规模训练与维护（待定）**：可选分桶落盘 / 近似高频剪枝以实现恒定内存训练；支持增量训练与领域词表扩充。
+- **有界内存超大规模训练**：可选分桶落盘 / 近似高频剪枝，使数十 GB 级以上语料的训练内存不再随词表与上下文规模线性增长；
+- **增量训练与领域词表扩充**：在既有词表基础上低成本适配新领域语料（版本演进历史见 [CHANGELOG.md](CHANGELOG.md)）。

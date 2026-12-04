@@ -48,7 +48,7 @@ jobs:
           CIBW_TEST_REQUIRES: 'jinja2'
           CIBW_TEST_COMMAND: >-
             python -c "import bytepiece, pickle; t = bytepiece.Tokenizer(); assert pickle.loads(pickle.dumps(t)).decode(t.encode('hello 世界')) == 'hello 世界'"
-            && python {project}/tests/run_all.py test_audit_round2.py
+            && python {project}/tests/run_all.py test_docs.py test_audit_round2.py
 
       - uses: actions/upload-artifact@v4
         with:

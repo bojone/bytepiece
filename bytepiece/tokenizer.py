@@ -306,9 +306,8 @@ class Tokenizer(_core.CoreTokenizer):
             raise ValueError('piece counts must be positive and finite')
         if not decoded:
             return []
-        counts = np.fromiter((c for _, _, c in decoded), float, len(decoded))
-        log_counts = np.log(counts) - np.log(counts.sum())
-        return [(p, i, float(lc)) for (p, i, _), lc in zip(decoded, log_counts)]
+        log_total = math.log(sum(c for _, _, c in decoded))
+        return [(p, i, math.log(c) - log_total) for p, i, c in decoded]
 
     @classmethod
     def from_bytes(cls, data, seed: int | None = None, **config) -> Tokenizer:
