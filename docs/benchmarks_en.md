@@ -225,6 +225,34 @@ Classic BNLM cuts primarily where N-grams fall below `min_count`. On repetitive 
 - **Theoretical connection to Goldwater et al. (2006)**: That work proved the exact global optimum of a context-free Unigram model inherently rewards collocation/template memorization, explaining why global LP or Hard-EM on a fixed candidate pool yielded only ~0.1–0.2% gains, whereas **injecting boundary priors at the candidate-generation source (BOW/EOW calibration)** delivers an order-of-magnitude larger generalization gain.
 - **300 MB single-domain validation (`0.9.1` vs. `0.9.0`, 32 MB heldout + 300 MB train each, 50k, `min_count=16`)**: Scaling the five non-code domains above, `0.9.1` lowers BPB across all five—ZH synthetic (`6.5601 / 1.9670`), EN web (`5.6375 / 2.2230`), JA web (`6.4920 / 1.9468`), RU web (`7.8506 / 1.5811`), and Math (`4.4122 / 2.6517`)—by **2.06% / 4.70% / 1.02% / 6.55% / 1.92%** vs. `0.9.0`, with the first four also gaining **0.57%–4.38%** in `B/Tok`.
 
+#### Ablation Without Boundary Calibration (`--no-boundary-calibration`)
+
+With calibration disabled, `0.9.0` is bit-identical to `0.8.3` (classic two-pass BNLM + single `min_count` cutoff + 4-round geometric NLL pruning), isolating the standalone contribution of **unified halving pruning** (32 threads, streaming training):
+
+| Mixed Corpus (Vocab, `min_count`) | Version | Train Time | Peak RSS | ZH / EN / Code B/Tok | Mixed B/Tok↑ | Mixed Bit/B↓ |
+| :--- | :--- | ---: | ---: | :---: | ---: | ---: |
+| **96 MB** (50k, 16) | `0.9.0` | 4.32 s | 949 MiB | 4.359 / 4.106 / 4.667 | 4.365 | 2.9629 |
+| | **`0.9.1`** | 4.11 s | 948 MiB | 4.373 / 4.483 / 4.886 | **4.571 (+4.70%)** | **2.7867 (-5.95%)** |
+| **300 MB** (50k, 16) | `0.9.0` | 9.19 s | 1,496 MiB | 4.404 / 4.280 / 4.922 | 4.519 | 2.8943 |
+| | **`0.9.1`** | 10.40 s | 1,550 MiB | 4.413 / 4.548 / 5.052 | **4.655 (+3.02%)** | **2.7592 (-4.67%)** |
+| **900 MB** (100k, 32) | `0.9.0` | 24.48 s | 3,746 MiB | 4.920 / 4.579 / 5.324 | 4.923 | 2.7904 |
+| | **`0.9.1`** | 29.79 s | 3,765 MiB | 4.941 / 5.169 / 5.689 | **5.248 (+6.61%)** | **2.5963 (-6.96%)** |
+
+Single-domain corpora (300 MB train / 32 MB heldout, 50k, `min_count=16`; Code is 3.65 GB with `min_count=32`):
+
+| Domain | `0.9.0` B/Tok / Bit/B (vocab) | **`0.9.1` B/Tok / Bit/B (vocab)** | Δ B/Tok / Δ BPB |
+| :--- | ---: | ---: | ---: |
+| ZH synthetic | 5.895 / 2.1119 (50,000) | **6.552 / 1.9889** (50,000) | **+11.1% / -5.83%** |
+| EN web | 4.671 / 2.6128 (45,979) | **5.578 / 2.3096** (**50,000**) | **+19.4% / -11.60%** |
+| JA web | 6.023 / 2.0665 (50,000) | **6.541 / 1.9514** (50,000) | **+8.6% / -5.57%** |
+| RU web | 6.319 / 1.9184 (33,683) | **7.864 / 1.6699** (**50,000**) | **+24.4% / -12.96%** |
+| Math | 4.343 / 2.8441 (50,000) | **4.394 / 2.6856** (50,000) | **+1.2% / -5.57%** |
+| Code (3.65 GB) | 5.702 / 2.2067 (50,000) | **5.736 / 2.1134** (50,000) | **+0.6% / -4.23%** |
+
+- **Both metrics improve across all nine settings**: Without calibration, `B/Tok` rises and `BPB` falls everywhere (EN and RU web fill all 50k slots even without calibration), with none of the small uniform-`B/Tok` trade-offs seen at 96 / 300 MB under calibration.
+- **Why gains are larger without calibration**: Classic two-pass BNLM cuts only at N-gram count cliffs, so frequent words are more often split into sub-threshold fragments and killed by the old single `min_count` cutoff; halving redistribution directly fixes this underestimated frequency (900 MB EN `B/Tok` `4.579 → 5.169`, +12.9%). Boundary calibration already cleans up the candidate pool in Pass 3, so the two mechanisms partially overlap and yield the best combined result.
+- **Two-pass `0.9.1` beats three-pass `0.9.0` on BPB**: Without calibration, `0.9.1` achieves lower Mixed BPB (`2.7867 / 2.7592 / 2.5963`) than calibrated `0.9.0` (`2.7987 / 2.7657 / 2.6254`) while skipping one corpus pass and training **~35%–40% faster**.
+
 ### 3.5 Cross-Entropy (BPB), Compression & Vocabulary Scaling
 
 While compression assigns a unit cost to every token, BPB charges each token by its log-probability $`-\log_2 p(w_i)`$ (fitted from training-split token frequencies for BPE). Heldout BPB (`Bit/B`) and compression (`B/Tok`) across 50k models trained on the 96 MB open mix:
