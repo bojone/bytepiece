@@ -94,7 +94,7 @@ def test_build_items_and_order1():
     print('PASS 3. Empty/mixed/dup piece inputs & BNLM order=1 training roundtrip')
 
 
-def _ref_prune_nll(pieces, sizes, max_len, rounds=4):
+def _ref_prune_nll(pieces, sizes, max_len, min_count=1):
 
     def viterbi(vocab, s, ban_self=False):
         log_total = math.log(sum(vocab.values()))
@@ -133,33 +133,53 @@ def _ref_prune_nll(pieces, sizes, max_len, rounds=4):
     pieces = Counter(dict(pieces))
     for b in range(256):
         pieces.setdefault(bytes([b]), 1)
-    keep = Counter({k: v for k, v in pieces.items() if len(k) == 1 or len(k) <= max_len})
-    drop = Counter({k: v for k, v in pieces.items() if k not in keep})
+    keep = Counter(pieces)
+    drop = Counter({k: v for k, v in keep.items() if len(k) > 1 and (len(k) > max_len or v < 2)})
+    keep = Counter({k: v for k, v in keep.items() if k not in drop})
+    if drop:
+        rc = retok(keep, drop)
+        for k in keep:
+            keep[k] += rc[k]
+    max_target = max(256, max(sizes) - 3) if sizes else 256
+    switch_size = max(256, max_target * 4)
+    while len(keep) > switch_size:
+        step = max(switch_size, len(keep) // 2)
+        order = sorted(keep, key=lambda w: (len(w) != 1, -keep[w], -len(w), w))
+        drop = Counter({w: keep[w] for w in order[step:]})
+        keep = Counter({w: keep[w] for w in order[:step]})
+        rc = retok(keep, drop)
+        for k in keep:
+            keep[k] += rc[k]
+    drop = Counter({
+        k: v
+        for k, v in keep.items() if len(k) > 1 and (len(k) > max_len or v < min_count)
+    })
+    keep = Counter({k: v for k, v in keep.items() if k not in drop})
     keep = compact(keep, drop)
+
+    def refine(step):
+        nonlocal keep
+        total, costs = sum(keep.values()), {}
+        for w, cw in keep.items():
+            if len(w) == 1:
+                costs[w] = math.inf
+                continue
+            alt = viterbi(keep, w, ban_self=True)
+            k, pw = len(alt), cw / total
+            g = cw * math.log(pw) + (total + (k - 1) * cw) * math.log1p((k - 1) * pw)
+            for u, m in Counter(alt).items():
+                cu, pu = keep[u], keep[u] / total
+                g -= (cu + m * cw) * math.log(pu + m * pw) - cu * math.log(pu)
+            costs[w] = g
+        order = sorted(keep, key=lambda w: (-costs[w], -keep[w], -len(w), w))
+        drop = Counter({w: keep[w] for w in order[step:]})
+        keep = compact(Counter({w: keep[w] for w in order[:step]}), drop)
+
     finals = []
     for mvs in sizes:
-        target = max(0, mvs - 3)
-        for r in range(1, rounds + 1):
-            if len(keep) <= target:
-                break
-            total, costs = sum(keep.values()), {}
-            for w, cw in keep.items():
-                if len(w) == 1:
-                    costs[w] = math.inf
-                    continue
-                alt = viterbi(keep, w, ban_self=True)
-                k, pw = len(alt), cw / total
-                g = cw * math.log(pw) + (total + (k - 1) * cw) * math.log1p((k - 1) * pw)
-                for u, m in Counter(alt).items():
-                    cu, pu = keep[u], keep[u] / total
-                    g -= (cu + m * cw) * math.log(pu + m * pw) - cu * math.log(pu)
-                costs[w] = g
-            ratio = (target / len(keep))**(1.0 / (rounds - r + 1))
-            step = target if r == rounds else math.floor(len(keep) * ratio + 0.5)
-            step = min(len(keep) - 1, max(target, step))
-            order = sorted(keep, key=lambda w: (-costs[w], -keep[w], -len(w), w))
-            drop = Counter({w: keep[w] for w in order[step:]})
-            keep = compact(Counter({w: keep[w] for w in order[:step]}), drop)
+        target = max(256, mvs - 3)
+        while len(keep) > target:
+            refine(max(target, len(keep) // 2))
         finals.append(dict(keep))
     return finals
 
@@ -339,10 +359,69 @@ def test_calibrated_bnlm_reference():
     print('PASS 5. Classic & calibrated BNLM match Python reference (incl. >8KB window)')
 
 
+def test_unified_pruning():
+    docs = (['今天天气不错，我们一起去公园散步。'] * 30 + ['今天的天气真好！'] * 12 + ['这是一家不错的餐厅'] * 7 +
+            ['这个主意不错，大家都觉得可行。'] * 4 + ['def foo(x):\n    return x + 12345\n'] * 15)
+    for mc in (1, 2, 6):
+        for bc in (False, True):
+            kw = dict(min_count=mc, max_vocab_size=400, boundary_calibration=bc)
+            a = Trainer(**kw).train(docs, workers=1, batch_size=7, verbose=False)
+            b = Trainer(**kw).train(docs, workers=8, batch_size=31, verbose=False)
+            assert a.to_bytes() == b.to_bytes()
+
+    pool = Counter()
+    for d in docs:
+        b = d.encode()
+        for n in range(2, 13):
+            for i in range(len(b) - n + 1):
+                pool[b[i:i + n]] += 1 + (i % 7 == 0)
+    pieces = list(pool.items())
+    assert len(pieces) > 256 + 267 * 4
+    for mc in (1, 3, 6, 10):
+        for target in (270, 400):
+            got1 = _core.prune(pieces, [target], min_count=mc, workers=1)
+            got4 = _core.prune(pieces, [target], min_count=mc, workers=4)
+            assert got1 == got4
+            assert [dict(o) for o in got4] == _ref_prune_nll(pieces, [target], 36, min_count=mc)
+    text = ''.join(chr(c) for c in range(1, 1024))
+    tiny = Trainer(max_vocab_size=100, min_count=2).train([text] * 5, workers=2, verbose=False)
+    byte_pieces = {p for i in range(3, tiny.vocab_size) if len(p := tiny.id_to_piece(i)) == 1}
+    assert tiny.vocab_size == 259 and byte_pieces == {bytes([b]) for b in range(256)}
+    assert tiny.decode(tiny.encode(text)) == unicodedata.normalize('NFC', text)
+    assert len(_core.prune(pieces, [10], min_count=2)[0]) == 256
+    print('PASS 6. Unified pruning matches Python reference, 256-byte floor & thread determinism')
+
+
+def test_batch_input_lifetime():
+    tok = Tokenizer()
+
+    def source(kind):
+        for i in range(24):
+            text = f'item {i}: ' + 'fresh temporary input ' * 80
+            if kind == 'unicode':
+                text += '中文 e\u0301'
+            yield text.encode() + b'\xff' if kind == 'bytes' else text
+
+    def encode(method, texts, alpha, workers):
+        tok.set_seed(123)
+        out = method(texts, alpha=alpha, num_threads=workers)
+        return tuple(a.tolist() for a in out) if isinstance(out, tuple) else out
+
+    for kind in ('ascii', 'unicode', 'bytes'):
+        for method in (tok.encode_batch, tok.tokenize_batch, tok.encode_batch_flat):
+            for alpha in (-1, 0.2):
+                expected = encode(method, list(source(kind)), alpha, 1)
+                for workers in (1, 4):
+                    assert encode(method, source(kind), alpha, workers) == expected
+    print('PASS 7. Temporary batch inputs survive decoding (generators, Flat, sampling, threads)')
+
+
 if __name__ == '__main__':
     test_stale_batch_errors()
     test_added_tokens_removal()
     test_build_items_and_order1()
     test_exact_deletion_nll_pruning()
     test_calibrated_bnlm_reference()
+    test_unified_pruning()
+    test_batch_input_lifetime()
     print('ALL AUDIT ROUND-2 TESTS PASSED!')

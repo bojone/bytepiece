@@ -83,7 +83,7 @@ class JsonlCorpus:
 | `order` | `6` | N-gram language model order (`1~7`); the default works well in most cases |
 | `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[100000, 50000]`) to export multiple sizes in one run |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
-| `min_count` | `2` | Minimum occurrence count; increase to `16~64` for large corpora |
+| `min_count` | `2` | Minimum retained count (applied as a floor filter after coarse count-halving redistribution); increase to `16~64` for large corpora |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
 | `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
 | `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing, improve `B/Tok`, and lower `BPB`; `False` restores classic two-pass BNLM |
@@ -91,8 +91,7 @@ class JsonlCorpus:
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
 
-> **Note**: Because the pruning stage iteratively removes redundant pieces that end up with zero count after re-tokenization, the final vocabulary may be smaller than `max_vocab_size`.
-> To **keep all 256 single-byte pieces** (guaranteeing lossless encoding of arbitrary text), make sure `max_vocab_size >= 259 + number of reserved special tokens`. If single bytes are missing and text cannot be segmented (including in batch mode), BytePiece raises a `ValueError` identifying the batch index rather than silently dropping text.
+> **Note**: Because pruning iteratively removes redundant pieces with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 
 ### 3. Reserving Special Token IDs During Training
 

@@ -20,6 +20,7 @@ import unicodedata
 from builtins import iter as _iter
 from base64 import b64decode, b64encode
 from collections import Counter
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -205,6 +206,25 @@ def _get_generation_extension():
 
         _GENERATION_EXT = GenerationExtension
     return _GENERATION_EXT
+
+
+@lru_cache(maxsize=32)
+def _compile_chat_template(template):
+    try:
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+        from jinja2.exceptions import TemplateError
+    except ImportError as e:
+        raise ImportError("string chat_template requires jinja2 (`pip install jinja2`)") from e
+
+    def raise_exception(msg):
+        raise TemplateError(msg)
+
+    env = ImmutableSandboxedEnvironment(trim_blocks=True,
+                                        lstrip_blocks=True,
+                                        extensions=[_get_generation_extension()])
+    env.filters['tojson'] = lambda v, **kw: json.dumps(v, ensure_ascii=False, **kw)
+    env.globals.update(raise_exception=raise_exception, strftime_now=time.strftime)
+    return env.from_string(template), getattr(env, 'has_generation_tag', False)
 
 
 def _read_json(path):
@@ -544,23 +564,8 @@ class Tokenizer(_core.CoreTokenizer):
                                 add_generation_prompt=add_generation_prompt,
                                 **template_kwargs)
         else:
-            try:
-                from jinja2.sandbox import ImmutableSandboxedEnvironment
-                from jinja2.exceptions import TemplateError
-            except ImportError as e:
-                raise ImportError(
-                    "string chat_template requires jinja2 (`pip install jinja2`)") from e
-
-            def raise_exception(msg):
-                raise TemplateError(msg)
-
-            env = ImmutableSandboxedEnvironment(trim_blocks=True,
-                                                lstrip_blocks=True,
-                                                extensions=[_get_generation_extension()])
-            env.filters['tojson'] = lambda v, **kw: json.dumps(v, ensure_ascii=False, **kw)
-            env.globals.update(raise_exception=raise_exception, strftime_now=time.strftime)
-            tmpl = env.from_string(template)
-            if return_assistant_tokens_mask and not getattr(env, 'has_generation_tag', False):
+            tmpl, has_generation = _compile_chat_template(template)
+            if return_assistant_tokens_mask and not has_generation:
                 raise ValueError('chat_template has no {% generation %} blocks')
             ctx = dict(messages=messages,
                        add_generation_prompt=add_generation_prompt,

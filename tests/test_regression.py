@@ -24,22 +24,22 @@ OPEN_SHA256 = '5f92cdaa3edf0374dd90077c08a66473e1a8847b88ecacc88bce0be65d4671af'
 # JSON and .bpk both score via libm log (math.log / std::log), exact across Python/NumPy versions.
 LEGACY_SHA256 = '4798bd61ad2d635af38005942c22c066e48d15791b96d0065de0387b550657b5'
 # WuDao 10k anchors (order=6, max_vocab_size=50000, min_count=32; classic 2-pass vs calibrated BOW/EOW):
-# pure-C++ piece:count digests match v0.8.3; .bpk digests lock end-to-end float64 scores (libm log).
+# pure-C++ piece:count digests and .bpk digests lock unified halving pruning + float64 scores (libm log).
 TRAIN_CLASSIC_SHA256 = {
-    True: '4758a9d1104d7c5b82b2771e0d7e78b9565073435784ec144994a0d413d27617',
-    False: 'f8eba96c78e1e59908f967560fdbffd81aca4f79bc38897489e66bf86c03d225',
+    True: '010f7c920c88b7e2f80b9b1265cf1d7647478cb1438aaaf286ecf1b47de67a51',
+    False: '8735e9ff9f678b6ac7bd477fce386e84607c97fcd2878e85072971506a38cce3',
 }
 TRAIN_CALIBRATED_SHA256 = {
-    True: '80b6b62e6c3ebe069d04ee5d1e838419dd4dd61a6077ce1ec72c8fb6f324e20a',
-    False: '4abde9cda5ede2128d33a2fd778945f3b44c8cc1acb590ab84b51a4b195c386f',
+    True: '4ecd56b2424a233b35f9078c0f7eed689dd58fef23bb709e1a178bc88774b30c',
+    False: '09056694780a7aec1515e4f3424db2530c13966e8c6265138562ccd26d374821',
 }
 TRAIN_CLASSIC_BPK_SHA256 = {
-    True: '27e1fe6a0fb1a8f5d59667221759e6d209724b8cd6517fb27ceb6ff3c7ab7008',
-    False: '06ccb3a08a0a08245e2563f996bfd3c8bae64f90bc247b867ed1fb3993f3b165',
+    True: '695eadbd05c8f0449569359dd7dfcdd8c2d6fe120614c12f835f621cf082180b',
+    False: '7cb202b96425fc4673bb03032f1790d8026c98cdc22efd393e899a601409a821',
 }
 TRAIN_CALIBRATED_BPK_SHA256 = {
-    True: '131704c4cc80ff9d304f06f6a1f30b99d53baf7c359f82ca0bfca6b43584a887',
-    False: '08e02d96b173f3e65af448d426c3df3523852c376b1ef2c2b0e23e13e3b69bc3',
+    True: 'b2d0cd8fca0d96c93c3b4200523ff15afaed1b202b0d2bfa0fd403b2f91b3aad',
+    False: '23aeb17dadd45184f27600323892885c40e4c33741bf51945afe504a7e5c4faa',
 }
 
 
@@ -62,7 +62,7 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.9.0'
+    assert bytepiece.__version__ == '0.9.1'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():

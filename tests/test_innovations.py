@@ -1,6 +1,6 @@
 """Tests for BytePiece special-token design and native SFT assistant masks.
 Covers ID collision guards with atomic rollback, actionable batch errors, orthogonal
-atomic/special flags, training-time ID reservation, and Jinja2 generation blocks.
+atomic/special flags, training-time ID reservation, and cached Jinja2 generation blocks.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -249,6 +249,46 @@ def test_bnlm_unicode_rare_chars():
     print('PASS 6. BNLM ensure_unicode rare-char fallback (no dead paths, valid UTF-8 pieces)')
 
 
+def test_chat_template_cache():
+    from jinja2.exceptions import SecurityError
+    from bytepiece.tokenizer import _compile_chat_template
+
+    tok = make_tok()
+    tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
+    tok.chat_template = CHATML + '{{ marker }}'
+    messages = [dict(role='user', content='hi'), dict(role='assistant', content='hello')]
+    for alpha in (-1, 0.2):
+        opts = dict(alpha=alpha, return_assistant_tokens_mask=True)
+        _compile_chat_template.cache_clear()
+        tok.set_seed(123)
+        cold = tok.apply_chat_template(messages, marker=1, **opts)
+        tok.set_seed(123)
+        assert tok.apply_chat_template(messages, marker=1, **opts) == cold
+        assert _compile_chat_template.cache_info().hits == 1
+        assert tok.apply_chat_template(messages, marker=2, tokenize=False).endswith('2')
+        restored = pickle.loads(pickle.dumps(tok))
+        restored.set_seed(123)
+        assert restored.apply_chat_template(messages, marker=1, **opts) == cold
+
+    tok.chat_template = '{{ marker }}'
+    try:
+        tok.apply_chat_template([], return_assistant_tokens_mask=True)
+        raise AssertionError('generation tag must not leak across templates')
+    except ValueError:
+        pass
+    for _ in range(2):
+        messages = []
+        try:
+            tok.apply_chat_template(messages,
+                                    chat_template='{{ messages.append(1) }}',
+                                    tokenize=False)
+            raise AssertionError('cached sandbox must block mutation')
+        except SecurityError:
+            assert messages == []
+    _compile_chat_template.cache_clear()
+    print('PASS 7. Template cache preserves dynamic args, masks, pickle & sandboxing')
+
+
 if __name__ == '__main__':
     test_id_guards()
     test_actionable_errors()
@@ -256,4 +296,5 @@ if __name__ == '__main__':
     test_trainer_reservation()
     test_assistant_masks()
     test_bnlm_unicode_rare_chars()
+    test_chat_template_cache()
     print('ALL INNOVATION TESTS PASSED!')

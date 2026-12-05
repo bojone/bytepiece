@@ -6,6 +6,22 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [0.9.1] - Unreleased
+
+### Algorithm & Training
+- **Unified halving pruning (replaces single `min_count` cutoff + 4-round geometric NLL pruning)**: Unifies count pre-filtering and exact deletion-NLL truncation into a single trajectory that halves the candidate count $`n`$ each round—starting from count $`\ge 2`$ with one redistribution; while $`n > \max(256, 4K_{\max})`$, each round keeps the top half by current count and redistributes dropped counts (the effective count quantile adapts to corpus scale and budget; wasted pieces absorb no mass, skipping intermediate deduplication). Upon first reaching $`4K_{\max}`$, the `min_count` floor and full deduplication run once, followed by halving via exact deletion $`\Delta\mathrm{NLL}(w)`$ with redistribution and deduplication down to $`K`$. With boundary calibration, this applies to both $`V_0`$ and the final pool; trained vocabularies are no longer bit-identical to `0.9.0`:
+  - **Lower BPB across open mixed benchmarks**: On 96 MB (50k) / 300 MB (50k) / 900 MB (100k), Mixed `BPB` drops from `2.7987 / 2.7657 / 2.6254` to **`2.7493 / 2.7270 / 2.5634`** (**-1.77% / -1.40% / -2.36%**). At 900 MB, `B/Tok` also rises to **5.276 (+0.48%)**; at 96 MB / 300 MB, a 0.35%–0.69% shift in uniform `B/Tok` buys a better probability distribution. Exporting `[200k, 100k, 50k]` from a single calibration on 96 MB yields a 50k model with **4.6815** `B/Tok` and **2.7486** `BPB`, beating standalone 50k training on both metrics;
+  - **Single-domain & 10 GB validation**: On 300 MB non-Wikipedia single-domain corpora (ZH/EN/JA/RU/Math), `BPB` drops by **1.02%–6.55%** across all five domains (four improve both `B/Tok` and `BPB`); on 10 GB, all four exported tiers `[50k, 100k, 150k, 200k]` improve both metrics (`BPB` down **0.56%–1.90%**);
+  - **Training cost**: Additional count-redistribution rounds add work, while building the Trie once avoids repeated construction. End-to-end time depends on corpus and vocabulary budget and should be compared with the same harness. The model format and decoding/sampling algorithms are unchanged.
+
+### Optimizations & Hardening
+- **Fix temporary batch-input lifetime**: `Utf8Text` holds a strong reference to the input buffer owner, preventing temporary ASCII / bytes from generators from being freed before batch decoding. This avoids text copies and covers ordinary batches, Flat output, and sampling.
+- **Training-time Trie & pruning hot-path optimizations**: Pruning directly reuses standard `DoubleArrayTrie` construction, building the topology only once per run; subsequent deletions disable terminals and remap IDs, while count changes refresh scores in $`O(|V|)`$. Wasted-piece elimination and deletion-NLL evaluation share that structure. Deletion-NLL selection uses `nth_element` + partial `sort`, and dense accumulation activates only when `items.size() >= vocab.size() * n_threads`, avoiding hundreds of MB of sparse clearing on large pools.
+- **Cache Chat template compilation**: Cache up to 32 compiled templates by content instead of repeatedly parsing the same Jinja2 source. Messages, dynamic parameters, and rendered output are not cached; sandboxing, assistant masks, and serialization behavior are preserved.
+- **Closed byte-alphabet floor for tiny vocabularies**: When `max_vocab_size` is below `259 + reserved special tokens`, the learned-piece budget is floored at all 256 single bytes, preventing extreme vocab caps from dropping high-numbered fallback bytes and breaking lossless UTF-8 encoding.
+
+---
+
 ## [0.9.0] - 2026-12-04
 
 ### Algorithm & Training

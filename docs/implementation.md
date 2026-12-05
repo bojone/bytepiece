@@ -34,7 +34,7 @@ Unigram Viterbi 需要在每个起点快速枚举所有词表前缀匹配。我�
   - `check[next]`：记录 `next` 的父节点编号，未使用槽位为 `-1`；
   - `val[node]`：`TrieVal { double score; int32_t id; uint32_t len; }`（16 字节），非终结节点的 `id = -1`。
 - **单步转移（`trie.step<Checked>(node, byte)`）**：`next = base[node] ^ byte`，若 `check[next] == node` 则转移成功。由于异或只翻转低 8 位，`next <= (max_base | 0xFF)` 恒成立。自有 Trie 在构建时保证 `(max_base | 0xFF) < size`；加载 mmap 模型时由 `build_accelerators()` 扫描实际最大非负 `base` 做同一判定，满足即走 `Checked=false` 的零边界检查快路径，否则（如人为构造的极端/损坏模型）自动回退到 `Checked=true` 的带边界检查安全路径，兼顾性能与内存安全。
-- **紧凑构建算法（`build`）**：接收无序的 `(piece, TrieVal)` 列表，内部按 `(piece, id)` 排序去重后用显式栈做 DFS。分配偏移时从**全局最低空闲槽位 `first_free`** 开始搜索（`pos` 与 `pos ^ delta` 必落在同一 256 槽块内，可充分回填前序空洞），并在末尾按 `keep = (max_base | 0xFF) + 1` 裁掉冗余空槽。80k 与 240k 词表的 Trie 槽位数分别减少约 50% 与 37%，`.bpk` 文件体积相应缩小约 30%，同时降低训练重切分时的内存占用。
+- **紧凑构建算法（`build`）**：接收无序的 `(piece, TrieVal)` 列表，内部按 `(piece, id)` 排序去重后用显式栈做 DFS。分配偏移时从**全局最低空闲槽位 `first_free`** 开始搜索（`pos` 与 `pos ^ delta` 必落在同一 256 槽块内，可充分回填前序空洞），并在末尾按 `keep = (max_base | 0xFF) + 1` 裁掉冗余空槽。80k 与 240k 词表的 Trie 槽位数分别减少约 50% 与 37%，`.bpk` 文件体积相应缩小约 30%，同时降低训练重切分时的内存占用。训练剪枝期同样直接复用 `DoubleArrayTrie`：每次剪枝只调用一次上述 `build()` 构建拓扑，并用局部 `id_node` 记录词片 ID 到节点的映射；后续词表均为其子集，仅停用旧终结节点、重编号幸存 ID 并更新 `max_len` 与根缓存，词频变化时以 $`O(|V|)`$ 原地刷新 `fwd_score` 与根分数。保留的无效分支不会被命中，解码结果与重新构建的 Trie 一致。
 - **L1 根节点直连表与前向分数表**：`alignas(32) RootEntry root[256]`（32 字节 2 的幂对齐，移位即可寻址）缓存首字节对应的 `score / node / id / base / has_long`；`fwd_score[size]`（8 字节 `double`，非终结节点为 `NEG_INF`）替代前向扫描中对 16 字节 `TrieVal` 的读取，减半取值带宽。二者均在 `init_root()` 中一次性构建，编码期只读无锁。
 - **双模式存储**：`base_vec/check_vec/val_vec` 用于自有内存；`set_view()` 可将指针直接绑定到二进制缓冲区或 `mmap` 区域，实现零拷贝加载。
 
@@ -79,7 +79,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ### 3. 文本预处理与特殊 Token（`TokenizerCore::encode_text`，`_core.cpp`）
 
-- **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示，析构时自动释放引用。
+- **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示。`Utf8Text` 始终持有缓冲区所属对象的强引用，保证生成器产出的临时 ASCII / bytes 在批量解码结束前不会释放，析构时再归还引用，无需复制文本。
 - **整段解码与 1 GB 安全上限（`segment_range`）**：换行符视为普通字节，对特殊符号之间的整段纯文本一次性调用 `decode_chunk`（确定性与完美采样均为全长精确解）；仅当单段超过 1 GB（`kMaxSegmentBytes`）时，才沿最优路径回退 `max_len` 分块推进，防止 `int32_t` 索引溢出并锁死极端输入下的回溯内存。
 - **正交双属性 Added Token（`set_added_tokens` / `find_special`）**：不同于 SentencePiece 的单一枚举或 HF 的双 API，BytePiece 将额外符号解构为两个正交开关——`atomic`（是否在原文中原子匹配）与 `special`（解码时是否跳过）：
   - `atomic=True, special=True`：Chat/FIM 控制符（原子匹配，解码跳过）；
@@ -103,9 +103,9 @@ std::reverse(out.begin() + old_size, out.end());
 所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束：
 1. **第 1 遍（N-gram 统计）**：在局部作用域内创建 `ShardedNGramModel model`，经 `feed_texts_pipeline` 统计 N-gram，随后释放 GIL 执行 `model.prune`；
 2. **第 2 遍（经典 BNLM）与边界校准**（默认 `boundary_calibration=True`）：在内层花括号作用域中用 `init_counter` 跑经典 BNLM（$`T_{u,v}=0`$），提取候选池并释放 GIL 调 `cpp_prune` 剪出 `max(sizes)`（保底覆盖 3 个元符号 + 256 单字节）的初版词表 $`V_0`$；离开该作用域时 `init_counter` 自动析构，**在最终重切前释放未剪枝 Arena 以压低峰值内存**；随后释放 GIL 调 `model.calibrate_boundaries(ref)` 并置 `has_boundaries = true`；
-3. **第 3 遍（校准 BNLM）与多级剪枝**：复用同一个 `bnlm_pass` 以校准后的 BOW/EOW 权重重切语料生成候选池；提取候选频次后离开外层作用域，`model`（N-gram 与 EOW 表）与候选计数器一并析构，最后由 `run_prune` 释放 GIL 执行多尺寸精确删除熵损剪枝并返回结果。
+3. **第 3 遍（校准 BNLM）与统一剪枝**：复用同一个 `bnlm_pass` 以校准后的 BOW/EOW 权重重切语料生成候选池；提取候选频次后离开外层作用域，`model`（N-gram 与 EOW 表）与候选计数器一并析构，最后由 `run_prune` 释放 GIL 执行多尺寸统一二分渐进剪枝并返回结果。
 
-若传入 `boundary_calibration=False`，则跳过第 2 步的校准与第 3 遍重切，保持与 `0.8.3` 逐位一致的经典两遍流程。
+若传入 `boundary_calibration=False`，则跳过第 2 步的校准与第 3 遍重切，退回经典两遍 BNLM 流程（剪枝仍采用统一二分渐进剪枝）。
 
 ### 1. 流式多线程流水线（`feed_texts_pipeline`，`_core.cpp`）
 
@@ -148,9 +148,9 @@ for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(con
 
 ### 4. 并行候选词剪枝（`cpp_prune`，`_core.cpp`）
 
-每一轮剪枝只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）：`retokenize_counts` 与 `deletion_costs` 共用 `build_unigram_trie` 构建分值为 `log(count) - log(sum)` 的只读双数组 Trie。重切分复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 在多线程间分摊频次累加；`compact` 统一完成被丢弃词的频次回收与冗余词迭代消除直至收敛。
+整个剪枝共享同一个 `DoubleArrayTrie` 实例以跨轮复用底层缓冲，且每轮只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）。主流程为单条二分收缩轨迹：先滤除频次 `<2` 与超长词并回流一次；当词数 `> max(256, 4 * max_target)` 时，按频次用 $`O(n)`$ 的 `std::nth_element` 保留前一半（末轮对齐切换点）并回流；首次进入切换点后做 `min_count` 底线过滤 + 完整 `compact`；随后对每个目标尺寸循环调用 `refine_to(max(target, n / 2))`——由 `deletion_costs` 并行计算精确删除熵损 $`\Delta\mathrm{NLL}`$，用 `nth_element + 半程 sort` 选出前一半（保持确定顺序）并执行 `compact`。
 
-当去冗后的候选数仍超过目标词表时（v0.8.3 起），由 `deletion_costs` 对每个多字节词运行禁用整词边 $`(0 \to |w|)`$ 的微型 Viterbi DP（`thread_local` 复用得分与回溯缓冲），回溯最优替代切分并合并重复子词重数，用 `log1p` 数值稳定地算出精确删除熵损 $`\Delta\mathrm{NLL}(w)`$；随后分 `kPruneRounds = 4` 轮按几何步长降序截断，每轮调用 `compact` 回收频次并消除连带冗余词，既直接最小化 BPB 损失，又避免一次性硬切产生零频空槽位。整个过程与线程数无关，结果严格确定。
+重切分复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 分摊频次累加：自重分词去冗时跳过“最优切分即自身”的自命中写入，仅把非平凡拆分累积到线程局部 `FlatU64Map`；仅当被删词数达到 `vocab.size() * n_threads`（每线程更新足够稠密）时才切换为逐线程密集数组并按固定线程序并行归并，避免大词表下数百 MB 的稀疏清零开销（整数加法严格确定）。`compact` 在同一 Trie 结构上回流频次、刷新分数并迭代去冗；每次删除词片后仅停用终结节点与更新幸存 ID。随后 `deletion_costs` 直接复用去冗后的结构，通过 `refresh_unigram` 取得当前分数与总词次，不再重复建表。`deletion_costs`（v0.8.3 起）对每个多字节词运行禁用整词边 $`(0 \to |w|)`$ 的微型 Viterbi DP（`thread_local` 复用得分与回溯缓冲），回溯最优替代切分并合并重复子词重数，用 `log1p` 数值稳定地算出精确熵损；逐轮减半并配合 `compact` 回收频次与消除连带冗余词，既直接最小化 BPB 损失，又避免一次性硬切产生零频空槽位。整个过程与线程数无关，结果严格确定。
 
 ---
 
@@ -165,6 +165,6 @@ for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(con
 | `AddedToken` / `add_tokens` / `add_special_tokens` | `pipeline.py` / `tokenizer.py` | 统一入口支持列表自动分配 ID 或字典指定 ID；`atomic × special` 正交控制匹配与解码行为 |
 | `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` 仅封装随管线变化的 `ids`、`type_ids`、`offsets`（支持切片与 `padded`），`attention_mask` 在输出边界按需生成；`TemplateProcessor` 预编译模板步骤并拼装双句 |
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |
-| `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
+| `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；字符串模板按内容缓存编译结果（最多 32 个），每次独立渲染消息与参数，不缓存输出、不影响 pickle，Jinja2 仍按需导入；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
 | `Trainer` 预留特殊符号 | `trainer.py` | `special_tokens` 固定占用 `3..3+K-1` 槽位，剪枝预算自动扣除 `K`，保证总词表精确等于 `max_vocab_size` 且跨尺寸 ID 稳定；`train()` 直接返回已注册好的 `Tokenizer` |
 | 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（整段逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |
