@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [0.9.1] - Unreleased
+## [0.9.1] - 2026-12-05
 
 ### Algorithm & Training
 - **Unified halving pruning (replaces single `min_count` cutoff + 4-round geometric NLL pruning)**: Unifies count pre-filtering and exact deletion-NLL truncation into a single trajectory that halves the candidate count $`n`$ each round—starting from count $`\ge 2`$ with one redistribution; while $`n > \max(256, 4K_{\max})`$, each round keeps the top half by current count and redistributes dropped counts (the effective count quantile adapts to corpus scale and budget; wasted pieces absorb no mass, skipping intermediate deduplication). Upon first reaching $`4K_{\max}`$, the `min_count` floor and full deduplication run once, followed by halving via exact deletion $`\Delta\mathrm{NLL}(w)`$ with redistribution and deduplication down to $`K`$. With boundary calibration, this applies to both $`V_0`$ and the final pool; trained vocabularies are no longer bit-identical to `0.9.0`:
