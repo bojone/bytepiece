@@ -26,7 +26,7 @@ setup(name='bytepiece',
       url='https://github.com/bojone/bytepiece',
       author='bojone',
       author_email='bojone@spaces.ac.cn',
-      install_requires=['numpy', 'tqdm'],
+      install_requires=['numpy'],
       packages=find_packages(),
       ext_modules=[
           Extension('bytepiece._core',

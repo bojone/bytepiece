@@ -19,7 +19,7 @@
 
 ## 一、安装与快速上手
 
-通过 pip 安装（Python 3.8+，运行时仅依赖 `numpy` 与 `tqdm`；从源码安装仅需 C++17 编译器，无 Cython 或 `pyahocorasick` 依赖）：
+通过 pip 安装（Python 3.8+，运行时仅依赖 `numpy`；从源码安装仅需 C++17 编译器，无 Cython 或 `pyahocorasick` 依赖）：
 
 ```bash
 pip install -U bytepiece
@@ -91,6 +91,7 @@ class JsonlCorpus:
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |
+| `verbose` | `True` | `True` 时向 `stderr` 输出 C++ 内置阶段进度日志（每阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
 > **注意**：由于剪枝阶段会迭代消除“重切分后频次为 0”的冗余词，最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
 

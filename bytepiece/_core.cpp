@@ -2087,11 +2087,62 @@ struct BatchQueue {
     }
 };
 
+struct Progress {
+    std::string label;
+    bool enabled;
+    std::chrono::steady_clock::time_point t0, last;
+    size_t docs = 0, bytes = 0, result = 0;
+
+    Progress(std::string name, bool on)
+        : label(std::move(name)), enabled(on), t0(std::chrono::steady_clock::now()), last(t0) {}
+
+    ~Progress() {
+        if (!enabled) return;
+        double s = secs();
+        if (result)
+            std::fprintf(stderr, "[%s] done: %zu pieces in %.2fs\n", label.c_str(), result, s);
+        else if (docs || bytes)
+            std::fprintf(stderr, "[%s] done: %zu docs, %.1f MB in %.2fs (%.1f MB/s)\n",
+                         label.c_str(), docs, bytes / 1e6, s, bytes / 1e6 / std::max(s, 1e-9));
+        else
+            std::fprintf(stderr, "[%s] done in %.2fs\n", label.c_str(), s);
+        std::fflush(stderr);
+    }
+
+    double secs() const {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+
+    bool ready() {
+        if (!enabled) return false;
+        auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(30)) return false;
+        last = now;
+        return true;
+    }
+
+    void tick(size_t n_docs, size_t n_bytes) {
+        docs += n_docs;
+        bytes += n_bytes;
+        if (!ready()) return;
+        double s = secs();
+        std::fprintf(stderr, "[%s] %zu docs, %.1f MB (%.1fs, %.1f MB/s)\n",
+                     label.c_str(), docs, bytes / 1e6, s, bytes / 1e6 / std::max(s, 1e-9));
+        std::fflush(stderr);
+    }
+
+    void step(size_t n_pieces) {
+        if (!ready()) return;
+        std::fprintf(stderr, "[%s] %zu pieces (%.1fs)\n", label.c_str(), n_pieces, secs());
+        std::fflush(stderr);
+    }
+};
+
 constexpr size_t kBatchBytes = 4 << 20;
 
 template <typename WorkerFn>
 static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers,
-                               size_t batch_size, WorkerFn&& worker_fn) {
+                               size_t batch_size, WorkerFn&& worker_fn, Progress* prog = nullptr) {
     PyRef it(PyObject_GetIter(texts));
     if (!it) return -1;
     BatchQueue queue(size_t(workers) * 2 + 2);
@@ -2106,13 +2157,14 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
 
     std::vector<std::string> batch;
     batch.reserve(batch_size);
-    size_t batch_bytes = 0;
+    size_t batch_docs = 0, batch_bytes = 0;
     auto flush = [&]() {
+        if (prog) prog->tick(batch_docs, batch_bytes);
         AllowThreads gil;
         queue.push(std::move(batch));
         batch.clear();
         batch.reserve(batch_size);
-        batch_bytes = 0;
+        batch_docs = batch_bytes = 0;
     };
     int rc = 0;
     while (true) {
@@ -2127,6 +2179,7 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
             break;
         }
         split_training_chunks(text.data, text.len, isolate_digits, batch);
+        ++batch_docs;
         batch_bytes += text.len;
         if (batch.size() >= batch_size || batch_bytes >= kBatchBytes) flush();
     }
@@ -2142,7 +2195,8 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
 
 static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
                                           size_t max_piece_length, int n_threads,
-                                          PieceCounts* coarse_out = nullptr, bool refine_only = false) {
+                                          PieceCounts* coarse_out = nullptr, bool refine_only = false,
+                                          Progress* prog = nullptr) {
     n_threads = std::clamp(n_threads, 1, 32);
     bool present[kNumBytes] = {false};
     for (const auto& kv : pieces) {
@@ -2351,6 +2405,7 @@ static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<
         keep.resize(step);
         build_trie();
         redistribute();
+        if (prog) prog->step(keep.size());
     }
     drop.clear();
     compact();
@@ -2383,7 +2438,10 @@ static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<
     std::vector<PieceCounts> finals;
     for (int64_t mvs : max_vocab_sizes) {
         const size_t target = size_t(std::max<int64_t>(int64_t(kNumBytes), mvs - int64_t(kNumMetaTokens)));
-        while (keep.size() > target) refine_to(std::max(target, keep.size() / 2));
+        while (keep.size() > target) {
+            refine_to(std::max(target, keep.size() / 2));
+            if (prog) prog->step(keep.size());
+        }
         finals.push_back(keep);
     }
     return finals;
@@ -2403,11 +2461,14 @@ static bool parse_int64_list(PyObject* obj, std::vector<int64_t>& out) {
 }
 
 static PyObject* run_prune(PieceCounts pieces, const std::vector<int64_t>& sizes, size_t max_len,
-                           long workers, bool refine_only = false) {
+                           long workers, bool refine_only = false, bool verbose = false) {
     auto finals = [&]() {
+        Progress prog("Fine Prune", verbose);
         AllowThreads gil;
-        return cpp_prune(std::move(pieces), sizes, max_len, static_cast<int>(std::max(1L, workers)),
-                         nullptr, refine_only);
+        auto out = cpp_prune(std::move(pieces), sizes, max_len, static_cast<int>(std::max(1L, workers)),
+                             nullptr, refine_only, &prog);
+        if (!out.empty()) prog.result = out[0].size();
+        return out;
     }();
     return vec_to_list(finals, [](const PieceCounts& v) {
         return vec_to_list(v, [](const auto& kv) {
@@ -2474,12 +2535,12 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     PyObject* texts = args[0];
     long order = 6, workers = 1, batch_size = 1000, direction = 0;
     uint64_t min_count = 0, max_len = 36;
-    bool isolate_digits = false, ensure_unicode = true, boundary_calibration = true;
+    bool isolate_digits = false, ensure_unicode = true, boundary_calibration = true, verbose = false;
     if (!parse_args({args, nargs, kwnames},
                     {{"order", &order, 'i'}, {"min_count", &min_count, 'u'}, {"max_piece_length", &max_len, 'u'},
                      {"isolate_digits", &isolate_digits, 'b'}, {"ensure_unicode", &ensure_unicode, 'b'},
                      {"boundary_calibration", &boundary_calibration, 'b'}, {"direction", &direction, 'i'},
-                     {"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}}, 2)) return nullptr;
+                     {"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}, {"verbose", &verbose, 'b'}}, 2)) return nullptr;
     if (order < 1 || order > 7) return py_err(PyExc_ValueError, "order must be between 1 and 7");
     if (direction < 0 || direction > 3)
         return py_err(PyExc_ValueError, "direction must be 0 (l2r), 1 (r2l), 2 (bi-am), or 3 (bi-gm)");
@@ -2497,28 +2558,37 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     auto candidates = [&]() -> std::optional<PieceCounts> {
         const int ord = static_cast<int>(order);
         ShardedNGramModel model(ord, static_cast<int>(direction));
-        int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+        int rc = 0;
+        {
+            Progress prog("Count Ngrams", verbose);
+            rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
                                      [&](const std::vector<std::string>& batch, int) {
-            FlatU64Map local(LOCAL_NGRAM_CAP);
-            uint64_t local_bytes = 0;
-            for (const auto& chunk : batch) {
-                const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
-                if (ord == 6) count_ngrams_chunk<6>(model, ord, p, chunk.size(), local, local_bytes);
-                else count_ngrams_chunk<0>(model, ord, p, chunk.size(), local, local_bytes);
-            }
-            model.flush_local(local, local_bytes);
-        });
+                FlatU64Map local(LOCAL_NGRAM_CAP);
+                uint64_t local_bytes = 0;
+                for (const auto& chunk : batch) {
+                    const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
+                    if (ord == 6) count_ngrams_chunk<6>(model, ord, p, chunk.size(), local, local_bytes);
+                    else count_ngrams_chunk<0>(model, ord, p, chunk.size(), local, local_bytes);
+                }
+                model.flush_local(local, local_bytes);
+            }, &prog);
+        }
         if (rc != 0) return std::nullopt;
         if (min_count == 0) {
-            const uint64_t k = sizes.empty() ? 0 : uint64_t(*std::max_element(sizes.begin(), sizes.end()));
+            const uint64_t k = sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end());
             min_count = auto_min_count(model.total_bytes.load(), k);
         }
         {
+            Progress prog("Prune Ngrams (m=" + std::to_string(min_count) + ")", verbose);
             AllowThreads gil;
             model.prune(min_count, n_workers);
         }
 
-        auto bnlm_pass = [&](ShardedPieceCounter& counter, bool backward) {
+        int stage_idx = 0;
+        auto bnlm_pass = [&](ShardedPieceCounter& counter, bool backward, int stage) {
+            std::string label = stage == 0 ? "Count Pieces" : "Recount Pieces";
+            if (direction >= 2) label += backward ? " (R2L)" : " (L2R)";
+            Progress prog(label, verbose);
             return feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
                                        [&](const std::vector<std::string>& batch, int) {
                 FlatStrMap local(LOCAL_PIECE_CAP);
@@ -2531,27 +2601,30 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                     else bnlm_count_chunk<false>(model, ensure_unicode, p, n, local, counter, routes);
                 }
                 counter.flush_local(local);
-            }) == 0;
+            }, &prog) == 0;
         };
         const int64_t calib_size = std::max<int64_t>(
             sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end()), int64_t(kNumMetaTokens + kNumBytes));
-        auto coarse_pass = [&](bool backward) -> std::optional<PieceCounts> {
+        auto coarse_pass = [&](bool backward, int stage) -> std::optional<PieceCounts> {
             ShardedPieceCounter counter;
-            if (!bnlm_pass(counter, backward)) return std::nullopt;
+            if (!bnlm_pass(counter, backward, stage)) return std::nullopt;
             PieceCounts coarse;
+            Progress prog(backward ? "Coarse Prune (R2L)" : "Coarse Prune (L2R)", verbose);
             AllowThreads gil;
-            cpp_prune(counter.extract(), {calib_size}, size_t(max_len), n_workers, &coarse);
+            cpp_prune(counter.extract(), {calib_size}, size_t(max_len), n_workers, &coarse, false, &prog);
+            prog.result = coarse.size();
             return coarse;
         };
         auto collect = [&]() -> std::optional<PieceCounts> {
+            const int stage = stage_idx++;
             if (direction < 2) {
                 ShardedPieceCounter counter;
-                if (!bnlm_pass(counter, direction == 1)) return std::nullopt;
+                if (!bnlm_pass(counter, direction == 1, stage)) return std::nullopt;
                 return counter.extract();
             }
-            auto fwd = coarse_pass(false);
+            auto fwd = coarse_pass(false, stage);
             if (!fwd) return std::nullopt;
-            auto bwd = coarse_pass(true);
+            auto bwd = coarse_pass(true, stage);
             if (!bwd) return std::nullopt;
             AllowThreads gil;
             return fuse_coarse_pools(std::move(*fwd), std::move(*bwd), direction == 3);
@@ -2562,9 +2635,15 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             if (!init) return std::nullopt;
             PieceCounts ref;
             {
+                Progress prog("Fine Prune", verbose);
                 AllowThreads gil;
                 ref = cpp_prune(std::move(*init), {calib_size}, size_t(max_len), n_workers,
-                                nullptr, direction >= 2)[0];
+                                nullptr, direction >= 2, &prog)[0];
+                prog.result = ref.size();
+            }
+            {
+                Progress prog("Calibrate Boundaries", verbose);
+                AllowThreads gil;
                 if (direction != 1) model.calibrate_boundaries<false>(ref, n_workers);
                 if (direction != 0) model.calibrate_boundaries<true>(ref, n_workers);
             }
@@ -2573,7 +2652,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         return collect();
     }();
     if (!candidates) return nullptr;
-    return run_prune(std::move(*candidates), sizes, size_t(max_len), n_workers, direction >= 2);
+    return run_prune(std::move(*candidates), sizes, size_t(max_len), n_workers, direction >= 2, verbose);
 }
 
 static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {

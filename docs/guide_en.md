@@ -19,7 +19,7 @@ For mathematical derivations see [algorithm_en.md](algorithm_en.md), for the sou
 
 ## 1. Installation & Quickstart
 
-Install via pip (Python 3.8+; runtime dependencies are only `numpy` and `tqdm`; building from source requires only a C++17 compiler—no Cython or `pyahocorasick`):
+Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building from source requires only a C++17 compiler—no Cython or `pyahocorasick`):
 
 ```bash
 pip install -U bytepiece
@@ -91,6 +91,7 @@ class JsonlCorpus:
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
+| `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-stage `done` timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
 
 > **Note**: Because pruning iteratively removes redundant pieces with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 

@@ -18,7 +18,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 ## 核心特性
 
 - **高压缩率与语言无关**：纯 UTF-8 字节流建模，无正则、空白或换行预切分；BNLM 结合显式 BOW/EOW 边界校准、无参数自适应频次阈值与无硬截断的统一二分渐进剪枝（频次粗筛 + 去冗 + 精确删除熵损精选），无需预定义词边界与多轮 EM，即可从语料统计中直接发现高质量词与跨行结构（如代码缩进 `\n    `）。
-- **极速训练与低内存**：内置 C++17 引擎（双数组 Trie + 开放寻址 Flat Hash + 共享内存多线程流水线），运行时仅依赖 `numpy` 与 `tqdm`，训练结果与线程数严格无关。
+- **极速训练与低内存**：内置 C++17 引擎（双数组 Trie + 开放寻址 Flat Hash + 共享内存多线程流水线），运行时仅依赖 `numpy`，训练结果与线程数严格无关。
 - **整段精确解码与完美采样**：环形分数缓冲 + 1 字节长度回溯，提供单线程与 32 线程零拷贝 NumPy 批处理；完美采样严格服从全长玻尔兹曼分布，且同种子下跨线程数逐 token 可复现。
 - **完备的 LLM 生产管线**：紧凑二进制 `.bpk`（`mmap` 毫秒级加载）与每行一词条的可读 `.json` 词表导出、原生 `pickle`、正交 `atomic × special` 特殊符号控制、双句/FIM/Chat 模板（含 `{% generation %}` SFT 回答掩码）、Offset/截断/填充、流式 UTF-8 解码，以及 HuggingFace / Transformers / SentencePiece 导出。
 
@@ -28,7 +28,7 @@ BytePiece 的高压缩率并非来自工程重写，而是源于为 Unigram 设�
 
 ## 安装
 
-BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy` 和 `tqdm`；从源码构建仅需支持 C++17 的编译器（gcc/clang/MSVC）：
+BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy`；从源码构建仅需支持 C++17 的编译器（gcc/clang/MSVC）：
 ```bash
 pip install -U bytepiece
 pip install .              # 或在源码目录下从源码构建安装

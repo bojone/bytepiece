@@ -19,7 +19,7 @@ bytepiece/
 └── pyproject.toml         # PEP 517 构建配置
 ```
 
-运行时唯一的第三方依赖是 `numpy` 和 `tqdm`；所有计算密集型路径均在 `_core.cpp` 中完成，Python 层只负责参数校验、调度与外围功能。
+运行时唯一的第三方依赖是 `numpy`；所有计算密集型路径（含训练阶段进度日志 `Progress`）均在 `_core.cpp` 中完成，Python 层只负责参数校验、调度与外围功能。
 
 ---
 
@@ -98,7 +98,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ## 二、训练引擎实现
 
-训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去冗用的 `_core.prune`（由 `Tokenizer(..., prune=True)` 调用）对称；Python 侧只负责参数校验、包装带进度条的可重复迭代视图 `_Corpus`，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后，直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。
+训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去冗用的 `_core.prune`（由 `Tokenizer(..., prune=True)` 调用）对称；Python 侧只负责参数校验，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后，直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。`verbose=True`（默认）时由 C++ RAII 结构 `Progress` 向 `stderr` 输出轻量阶段日志：语料扫描每批刷队列时检查一次计时，扫描与 `Coarse Prune` / `Fine Prune` 剪枝由 `ready()` 统一按 30 秒节流打印长阶段进度，阶段结束时 RAII 析构打印 `done` 汇总（扫描含 docs/MB/MB/s，剪枝含产出词片数）；`verbose=False` 完全静默、零计时开销。
 
 所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束。`direction` 取值为 `0='l2r'`、`1='r2l'`、`2='bi-am'`、`3='bi-gm'`。核心收集函数 `collect()` 按模式分两条路径：
 - **单向（L2R / R2L）**：在局部作用域内创建 `ShardedPieceCounter` 跑一遍 `bnlm_pass`，返回 `counter.extract()` 时立即析构计数器（`extract()` 预分配输出并逐分片释放底层数组与 Arena，压低峰值内存）；

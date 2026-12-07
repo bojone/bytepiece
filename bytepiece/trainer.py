@@ -18,29 +18,9 @@ import sys
 import math
 import numbers
 
-from tqdm import tqdm
-
 from . import _core
 from .tokenizer import Tokenizer, FIRST_PIECE_ID
 from .pipeline import AddedToken, _added_entries, _assign_ids
-
-
-class _Corpus:
-    """Re-iterable progress-bar view labeling successive C++ corpus passes."""
-
-    DESCS = ('Count Ngrams', 'Count Pieces', 'Recount Pieces')
-
-    def __init__(self, texts, verbose: bool, bidirectional: bool = False):
-        self.texts, self.verbose, self.bidirectional = texts, verbose, bidirectional
-        self.passes = 0
-
-    def __iter__(self):
-        desc = self.DESCS[min(self.passes, len(self.DESCS) - 1)]
-        if self.bidirectional and self.passes > 0:
-            side = 'L2R' if self.passes % 2 == 1 else 'R2L'
-            desc = f'{desc} ({side})'
-        self.passes += 1
-        return iter(tqdm(self.texts, desc=desc)) if self.verbose else iter(self.texts)
 
 
 class Trainer:
@@ -91,7 +71,7 @@ class Trainer:
         mpl = self.max_piece_length
         limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
         sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
-        trained = _core.train(_Corpus(texts, verbose, self.direction in ('bi-am', 'bi-gm')),
+        trained = _core.train(texts,
                               sizes,
                               order=self.order,
                               min_count=0 if self.min_count == 'auto' else self.min_count,
@@ -101,7 +81,8 @@ class Trainer:
                               boundary_calibration=self.boundary_calibration,
                               direction=self._DIRECTIONS[self.direction],
                               workers=workers,
-                              batch_size=batch_size)
+                              batch_size=batch_size,
+                              verbose=verbose)
         self.tokenizers = []
         for pieces in trained:
             entries = [(k, None, v) for k, v in sorted(pieces, key=lambda t: (len(t[0]), t[0]))]

@@ -18,7 +18,7 @@ BytePiece is a pure Byte-based Unigram tokenizer: it operates directly on UTF-8 
 ## Key Features
 
 - **High compression & language-agnostic**: Pure UTF-8 byte-stream modeling with no regex, whitespace, or newline pre-tokenization; BNLM with explicit BOW/EOW boundary calibration, a parameter-free adaptive count threshold, and cutoff-free unified halving pruning (coarse count-halving + deduplication + exact deletion-NLL refinement) discovers high-quality words and cross-line structures (e.g., code indentation `\n    `) without predefined word boundaries or multi-round EM.
-- **Fast training & low memory**: Built-in C++17 engine (Double-Array Trie + open-addressed flat hash maps + shared-memory multithreaded pipeline) with only `numpy` and `tqdm` as runtime dependencies; training is strictly deterministic regardless of thread count.
+- **Fast training & low memory**: Built-in C++17 engine (Double-Array Trie + open-addressed flat hash maps + shared-memory multithreaded pipeline) with `numpy` as the only runtime dependency; training is strictly deterministic regardless of thread count.
 - **Full-segment exact decoding & perfect sampling**: Ring-buffer scores + 1-byte length backpointers, with single-thread and 32-thread zero-copy NumPy batching; perfect sampling strictly follows the full-length Boltzmann distribution and is token-for-token reproducible across thread counts under the same seed.
 - **Production-ready LLM pipeline**: Compact `.bpk` binary models (millisecond `mmap` loading) and one-entry-per-line human-readable `.json` vocabulary export, native `pickle`, orthogonal `atomic × special` token controls, pair/FIM/chat templates (including `{% generation %}` SFT assistant masks), offset mapping/truncation/padding, streaming UTF-8 decoding, and HuggingFace / Transformers / SentencePiece export.
 
@@ -28,7 +28,7 @@ BytePiece's compression advantage comes from its **BNLM training algorithm** (or
 
 ## Installation
 
-BytePiece supports Python 3.8+ and only requires `numpy` and `tqdm` at runtime; building from source needs only a C++17 compiler (gcc/clang/MSVC):
+BytePiece supports Python 3.8+ and only requires `numpy` at runtime; building from source needs only a C++17 compiler (gcc/clang/MSVC):
 ```bash
 pip install -U bytepiece
 pip install .              # or build and install from source

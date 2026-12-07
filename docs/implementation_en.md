@@ -19,7 +19,7 @@ bytepiece/
 └── pyproject.toml         # PEP 517 build configuration
 ```
 
-The only runtime dependencies are `numpy` and `tqdm`. All compute-intensive paths live in `_core.cpp`; the Python layer handles argument validation, scheduling, and peripheral pipeline features.
+The only runtime dependency is `numpy`. All compute-intensive paths (including the training stage logger `Progress`) live in `_core.cpp`; the Python layer handles argument validation, scheduling, and peripheral pipeline features.
 
 ---
 
@@ -98,7 +98,7 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 
 ## 2. Training Engine
 
-The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. The entire C++ training pipeline is exposed as **a single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric to `_core.prune` (used by `Tokenizer(..., prune=True)` for external frequency dictionaries). Python only validates arguments, wraps the corpus in the re-iterable `_Corpus` progress-bar view, and merges reserved special-token IDs via `_assign_ids` to build and return `Tokenizer` objects directly (`Tokenizer` for a single size, `list[Tokenizer]` for multiple sizes), with no intermediate JSON / base64 serialization.
+The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. The entire C++ training pipeline is exposed as **a single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric to `_core.prune` (used by `Tokenizer(..., prune=True)` for external frequency dictionaries). Python only validates arguments and merges reserved special-token IDs via `_assign_ids` to build and return `Tokenizer` objects directly (`Tokenizer` for a single size, `list[Tokenizer]` for multiple sizes), with no intermediate JSON / base64 serialization. With `verbose=True` (default), the C++ RAII `Progress` helper emits lightweight stage logs to `stderr`: corpus passes check elapsed time once per batch flush, long-running stages (corpus scans or `Coarse Prune` / `Fine Prune`) log progress every 30s via a shared `ready()` throttle, and RAII destruction prints a `done` summary (docs/MB/MB/s for scans, surviving piece counts for pruning); `verbose=False` is completely silent with zero timing overhead.
 
 All stage scheduling and memory lifetimes are managed by C++ lexical scopes (RAII), with no cross-call state or ordering constraints. `direction` takes `0='l2r'`, `1='r2l'`, `2='bi-am'`, or `3='bi-gm'`. The core collector `collect()` branches into two paths:
 - **Unidirectional (L2R / R2L)**: Creates a local `ShardedPieceCounter` for a single `bnlm_pass` and destroys it when `counter.extract()` returns (`extract()` pre-reserves output and frees each shard's table and arena as it goes, capping peak RSS);

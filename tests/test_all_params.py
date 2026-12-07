@@ -7,9 +7,11 @@ Blogs:
 """
 
 import os
+import sys
 import math
 import pickle
 import tempfile
+import subprocess
 import numpy as np
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
                        IncrementalDecoder)
@@ -200,6 +202,33 @@ def test_trainer_params(tmp):
         raw_dir = _core.train(docs, [400], min_count=2, direction=d_code, workers=2)[0]
         assert Tokenizer(dict(raw_dir)).to_bytes() == t_dir.to_bytes()
     ok('Trainer(direction=l2r/r2l/bi-am/bi-gm) & _core.train parity')
+    prog_code = (
+        "import sys; from bytepiece import Trainer; "
+        "Trainer(max_vocab_size=350, min_count=2, direction='bi-am', "
+        "boundary_calibration=(sys.argv[1] != 'nocal')).train("
+        "['今天天气不错123，我们去散步。', '今天的天气真好456！'] * 20, workers=2, verbose=(sys.argv[1] != '0'))")
+    p_quiet = subprocess.run([sys.executable, '-c', prog_code, '0'],
+                             capture_output=True,
+                             text=True,
+                             check=True)
+    assert p_quiet.stderr == '', p_quiet.stderr
+    p_verb = subprocess.run([sys.executable, '-c', prog_code, '1'],
+                            capture_output=True,
+                            text=True,
+                            check=True)
+    for tag in ('[Count Ngrams] done:', '[Count Pieces (L2R)] done:', '[Count Pieces (R2L)] done:',
+                '[Recount Pieces (L2R)] done:', '[Recount Pieces (R2L)] done:',
+                '[Coarse Prune (L2R)] done:', '[Coarse Prune (R2L)] done:',
+                '[Calibrate Boundaries] done', '[Fine Prune] done:'):
+        assert tag in p_verb.stderr, (tag, p_verb.stderr)
+    assert p_verb.stderr.count('[Fine Prune] done:') == 2
+    p_nocal = subprocess.run([sys.executable, '-c', prog_code, 'nocal'],
+                             capture_output=True,
+                             text=True,
+                             check=True)
+    assert 'Calibrate' not in p_nocal.stderr and 'Recount' not in p_nocal.stderr
+    assert p_nocal.stderr.count('[Fine Prune] done:') == 1
+    ok('Built-in C++ progress logging (verbose, calibration on/off, quiet mode)')
     assert Trainer(min_count=np.int64(2)).min_count == 2
     t_small_auto = Trainer(max_vocab_size=400).train(docs, verbose=False)
     assert t_small_auto.to_bytes() == toks[0].to_bytes()
