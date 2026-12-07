@@ -43,7 +43,7 @@ BytePiece 对外主要包含 `Trainer`（训练）和 `Tokenizer`（分词）两
 from bytepiece import Trainer
 
 corpus = ['今天天气还行', '今天的天气真好！', '这是一家不错的餐厅', '这个主意不错，大家都觉得可行。']
-tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
+tokenizer = Trainer(max_vocab_size=1000).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 assert tokenizer.decode(ids) == '今天天气不错'
 print([p.decode() for p in tokenizer.ids_to_pieces(ids)])  # ['今天', '天气', '不错']

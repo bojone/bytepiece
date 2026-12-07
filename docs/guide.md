@@ -38,7 +38,7 @@ corpus = [
     '这是一家不错的餐厅',
     '这个主意不错，大家都觉得可行。',
 ]
-tokenizer = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
+tokenizer = Trainer(max_vocab_size=1000).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 print(ids)
 print(tokenizer.decode(ids))
