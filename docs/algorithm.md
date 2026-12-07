@@ -146,7 +146,7 @@ $$K \propto \left(\frac{N_0^{1/2}}{m}\right)^2 = \frac{N_0}{m^2} \quad\Longright
 
 补上滤除单次噪声的下限与取整，就得到无参数默认值：
 
-$$m = \operatorname{round}\Big(\max\big(2,\; \sqrt{N_0 / K}\big)\Big)$$
+$$m = \mathrm{round}\Big(\max\big(2,\; \sqrt{N_0 / K}\big)\Big)$$
 
 直观上，$`N_0/K`$ 是平均每个目标词分得的语料字节数：语料越大，阈值越高以抑制噪声；词表越大，阈值越低以保护低频候选。实测在 96 MB～10 GB 多领域语料上甜点区宽而平坦，相对逐点网格最优的平均遗憾仅约 `0.04%`（详见 [benchmarks.md](benchmarks.md) 3.4 节）。该阈值在第一遍统计后零额外扫描即可算出；也可显式传入正整数固定。
 

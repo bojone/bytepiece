@@ -178,7 +178,7 @@ python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytep
 3. **`0.8.3` 精确删除熵损截断**：去冗后超出 `max_vocab_size` 时，不再按裸频次一刀切，改为按**删除该词导致的精确全局 NLL 增量 $`\Delta\mathrm{NLL}(w)`$** 降序保留，分 4 轮几何步长截断并逐轮回收频次，直接以最小化 `BPB` 为优化目标。
 4. **`0.9.0` 显式边界校准（BOW/EOW Calibration）**：修正经典 BNLM 中恒为 $`0`$ 的转移得分 $`T_{u,v}`$ 与无条件的词首发射分 $`E(i,0)`$——先用初版剪枝词表解析估计带层级后缀回退的词结束概率 $`q(h)`$ 与词首分布 $`p_{\text{bow}}(c)`$，再重切分一遍语料以生成更干净的候选池（推导见 [algorithm.md](algorithm.md) 3.4 节）。可在命令行加 `--no-boundary-calibration` 对比经典两遍模式。
 5. **`0.9.1` 统一二分渐进剪枝**：将 `0.8.3` 的“单次 `min_count` 硬切 + 4 轮等比熵损剪枝”融合为单条候选词数逐轮减半轨迹——候选数大于 $`4K_{\max}`$ 时按当前频次二分回流，进入 $`4K_{\max}`$ 后做 `min_count` 底线过滤与去冗，再按 $`\Delta\mathrm{NLL}(w)`$ 二分精选至 $`K`$，让预切分被切碎的高频词先吸满计数再竞争，进一步压低 BPB。
-6. **`0.9.2` 自适应 BNLM 阈值与去硬截断剪枝**：默认 `min_count='auto'` 按无参数平方根律 $`\operatorname{round}(\max(2, \sqrt{N_0/K}))`$ 确定 N-gram 阈值（推导见 [algorithm.md](algorithm.md) 3.3 节），并在候选数进入 $`4K_{\max}`$ 后**彻底取消 `min_count` 底线过滤**，直接执行去冗与 $`\Delta\mathrm{NLL}`$ 精选（见 [algorithm.md](algorithm.md) 3.5 节），免去用户手工调参并进一步提速降内存。
+6. **`0.9.2` 自适应 BNLM 阈值与去硬截断剪枝**：默认 `min_count='auto'` 按无参数平方根律 $`\mathrm{round}(\max(2, \sqrt{N_0/K}))`$ 确定 N-gram 阈值（推导见 [algorithm.md](algorithm.md) 3.3 节），并在候选数进入 $`4K_{\max}`$ 后**彻底取消 `min_count` 底线过滤**，直接执行去冗与 $`\Delta\mathrm{NLL}`$ 精选（见 [algorithm.md](algorithm.md) 3.5 节），免去用户手工调参并进一步提速降内存。
 
 在相同开源语料与超参（`ensure_unicode=True`，32 线程；`0.9.1` 及更早版本固定 `min_count=16/32`，`0.9.2` 使用默认 `'auto'`）下对比各版本（末列为三域留出集的混合 `Bit/B`）：
 
@@ -260,7 +260,7 @@ python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytep
 
 #### 自适应频次阈值消融（`min_count='auto'`）
 
-旧默认 `min_count=2` 在大语料上会保留大量跨词偶然 N-gram，造成伪词粘连。新版将 `min_count` 限定为**仅控制 BNLM 的 N-gram 剪枝**（候选词粗筛至 $`4K`$ 后只做去冗，不做硬频次截断），并按 [algorithm.md](algorithm.md) 3.3 节的无参数平方根律 $`m = \operatorname{round}(\max(2, \sqrt{N_0/K}))`$ 自动取值（下表括号内为 $`m`$，32 线程，留出集 `Bit/B`）：
+旧默认 `min_count=2` 在大语料上会保留大量跨词偶然 N-gram，造成伪词粘连。新版将 `min_count` 限定为**仅控制 BNLM 的 N-gram 剪枝**（候选词粗筛至 $`4K`$ 后只做去冗，不做硬频次截断），并按 [algorithm.md](algorithm.md) 3.3 节的无参数平方根律 $`m = \mathrm{round}(\max(2, \sqrt{N_0/K}))`$ 自动取值（下表括号内为 $`m`$，32 线程，留出集 `Bit/B`）：
 
 | 语料（目标词表） | 小阈值基准 Bit/B↓* | 网格扫描参考最优 Bit/B（`m`）* | **`auto` Bit/B↓（自动 $`m`$）** |
 | :--- | ---: | ---: | ---: |

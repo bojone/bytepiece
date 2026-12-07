@@ -9,7 +9,7 @@
 ## [0.9.2] - 2026-12-07
 
 ### 算法与训练
-- **自适应 BNLM 频次阈值（`Trainer(min_count='auto')`，新默认）**：基于 BNLM 候选生成的信噪权衡、N-gram 存活标度 $`D(N_0, m) \propto N_0^a / m^b`$ 与 Heaps 词表律 $`K \propto D^c`$，在第一遍 N-gram 统计后零额外扫描地自动确定无参数阈值 $`m = \operatorname{round}\big(\max(2, \sqrt{N_0 / K})\big)`$（推导见 [algorithm.md](algorithm.md) 3.3 节及[博客解读](https://kexue.fm/archives/12042)）：
+- **自适应 BNLM 频次阈值（`Trainer(min_count='auto')`，新默认）**：基于 BNLM 候选生成的信噪权衡、N-gram 存活标度 $`D(N_0, m) \propto N_0^a / m^b`$ 与 Heaps 词表律 $`K \propto D^c`$，在第一遍 N-gram 统计后零额外扫描地自动确定无参数阈值 $`m = \mathrm{round}\big(\max(2, \sqrt{N_0 / K})\big)`$（推导见 [algorithm.md](algorithm.md) 3.3 节及[博客解读](https://kexue.fm/archives/12042)）：
   - **多规模多领域稳定降低 BPB**：在 96 MB～3.65 GB 的混合语料（50k/100k/200k）、中/英/日/俄/数学/代码单域，以及 10 GB 留出验证（一次导出 50k～200k）上，`BPB` 较旧默认 `min_count=2` 全面下降 **0.49%～2.61%**；14 组精确实跑相对各任务实测最优点的平均遗憾仅 **0.040%**；
   - **提速降内存且无需手工调参**：同口径开源基准（96 / 300 / 900 MB）下，较 `0.9.1` 训练提速 **33% / 35% / 28%**（**5.65 / 12.72 / 39.99 秒**）、峰值内存降低 **11% / 24% / 15%**，三档混合 `B/Tok` 全面提升（**4.661 / 4.659 / 5.276**）；小语料自动退化为 `2`。
 - **剪枝阶段彻底移除 `min_count` 截断**：候选词按频次二分粗筛回流至 $`4K_{\max}`$ 后，不再做 `min_count` 底线过滤，直接执行去冗（Wasted Pieces 消除）并切换到精确删除熵损 $`\Delta\mathrm{NLL}`$ 精选。`min_count` 语义由此澄清为**仅控制 BNLM 的 N-gram 最低频次**；`_core.prune` 同步移除 `min_count` 参数。回归测试锚点全部改为开源语料切片（不再依赖非公开的悟道 10k）。

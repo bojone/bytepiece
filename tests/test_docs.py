@@ -21,6 +21,8 @@ FENCE_RE = re.compile(r'^\s*```')
 def check_tex(tex, loc, errors):
     if '*' in tex:
         errors.append(f'{loc}: bare "*" in math (use \\ast or \\cdot)')
+    if r'\operatorname' in tex:
+        errors.append(f'{loc}: disallowed macro \\operatorname (use \\mathrm)')
     if re.search(r'&(lt|gt|amp|quot);', tex):
         errors.append(f'{loc}: HTML entity in math')
     plain = TEXT_RE.sub('', tex)
@@ -133,6 +135,7 @@ def self_test():
         '> $$x = 1 \\\\\ny = 2$$',
         '$$x = 1 \\\\\ny = 2',
         'Inline $`a * b`$',
+        'Inline $`\\operatorname{round}(x)`$',
         '$$a \\ast b * c$$',
         '$`x_{i`$',
         '$`\\left( x`$',

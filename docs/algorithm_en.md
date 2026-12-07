@@ -146,7 +146,7 @@ Why does $`c = 2 > 1`$ not violate Heaps' law? Here $`D`$ counts distinct surviv
 
 Adding a floor of `2` to reject single-occurrence noise plus rounding gives the parameter-free default:
 
-$$m = \operatorname{round}\Big(\max\big(2,\; \sqrt{N_0 / K}\big)\Big)$$
+$$m = \mathrm{round}\Big(\max\big(2,\; \sqrt{N_0 / K}\big)\Big)$$
 
 Intuitively, $`N_0/K`$ is the average corpus-byte budget per target word: larger corpora raise the threshold to suppress noise, while larger vocabularies lower it to protect rare candidates. Across 96 MB–10 GB multi-domain corpora, the sweet basin is wide and flat, with mean regret of only ~`0.04%` against per-task grid optima (see [benchmarks_en.md](benchmarks_en.md) Section 3.4). Computed right after Pass 1 with zero extra scans; an explicit positive integer can still be passed to fix the threshold.
 
