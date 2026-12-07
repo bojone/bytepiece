@@ -6,6 +6,13 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [0.9.3] - Unreleased
+
+### Format & Serialization
+- **JSON and `.bpk` both preserve exact raw integer counts for strictly lossless bidirectional conversion**: The third column of `Tokenizer.save('x.json')` once again stores the **exact raw integer counts** from training/pruning (matching the `0.6.3`–`0.9.1` `.model` format for easy human inspection). The `.bpk` binary layout advances to `version 3`, placing a `uint64_t` raw-count array right after the log-score array (~0.64 MB extra for an 80k vocabulary, while the loader retains compatibility with legacy `version 2` `.bpk` files). Exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and `JSON ↔ BPK` round-trips keep pieces, IDs, counts, and log-scores **strictly bit-identical** (normalized on load via `math.log(c) - math.log(sum(c))`, eliminating `exp → log` round-trip error). Adds `Tokenizer.piece_count(piece)` to query raw counts (`0` when unavailable). Only when built from float weights or legacy count-free `.bpk` files does the third column fall back to normalized probabilities; both legacy count-based and probability-based `.model` / `.json` files load seamlessly.
+
+---
+
 ## [0.9.2] - 2026-12-07
 
 ### Algorithm & Training

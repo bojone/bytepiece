@@ -112,7 +112,7 @@ def test_orthogonal_flags_and_serialization():
     str_len = (num_pieces * 1 + 7) & ~7
     sc_len = (num_pieces * 8 + 7) & ~7
     blob_len = (hdr[9] + 7) & ~7
-    off_spec = 64 + lens_len + str_len + sc_len + blob_len
+    off_spec = 64 + lens_len + str_len + 2 * sc_len + blob_len
     for k in range(num_special):
         raw[off_spec + k * 12 + 10] = 0
     legacy = Tokenizer.from_bytes(bytes(raw))

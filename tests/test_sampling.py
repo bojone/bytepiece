@@ -119,7 +119,7 @@ def test_extreme_alpha():
             except ValueError:
                 pass
     try:
-        _core.CoreTokenizer([(b'a', 3, float('nan'))])
+        _core.CoreTokenizer([(b'a', 3, float('nan'), 0)])
         raise AssertionError('NaN score should raise ValueError')
     except ValueError:
         pass

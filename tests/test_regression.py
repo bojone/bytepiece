@@ -31,21 +31,21 @@ EDGE_DOCS = [
 # Locks BNLM counting, boundary calibration, unified pruning (no prune-stage min_count) & float64 scores.
 OPEN_TRAIN_ANCHORS = {
     ('auto', False, True): ('42f23081fca4297097b9df24206e1da00687728303f6fb7596c84829be3f74f4',
-                            '992d32ab8052d38c961c2ab4385f6b880627ddbd0aa7e6cc3305efbf768c1461'),
+                            '7f3f43ff0ef5594fd0d23e34f1245859b3e45a83ce06cc3f8d1d06e2e8bd3b70'),
     ('auto', False, False): ('475ff0267bcb3f672b61842c1a7a2c660c6af695bb44ac0345db8cdc7545975c',
-                             '62adb45260024a3377591c8de25b82a80bb5c3acac258bd17b5b5f668711fa0e'),
+                             'f3fc9698040c4992a98c53d571646c4675c8ce09f969b11b18d5af3c74ade4f4'),
     ('auto', True, True): ('8225cf28f443bbd66ebe2657b6bb64373c7b700382680b19c2fdb95a664d4f66',
-                           'ab33768a8d7a97b640dbd590fd6aec2569308eea505756639692b4f5758ffe95'),
+                           '8fbbacaf37c473bb7ef458732d4c7a778034d0587dc097938bfeb337a17fbc8c'),
     ('auto', True, False): ('53c1fccd0b5e33b6b7c94912f176f67ce937dd7d26077f477b59ca0e154e0064',
-                            'fe261c8f2d9105c46b1e8d7d6b6fc3f95090817394d1f73560528481efef8b72'),
+                            'a2811cb7b1af1bc4b05e11ea1e1c3a05cd8c6a43ea4af202a4d76b5b5f808d53'),
     (16, False, True): ('258e8cea1a34ee497043305453ab05699307fdc3f2d2d40b2064db332d27549a',
-                        '7cc98fd942ae0b572dcfd2e96c83cf1591e3e7f2c9c40b0bfa136a770ef92dd0'),
+                        '4f8730331894891eecc8ee988d5c6ac873a4a861737010f75c83f804ccc989f0'),
     (16, False, False): ('c779ca2889d120b9804a19cacf762748975ff83e17811f35ed1c28c29c87b891',
-                         '836209c360f399f0ff3b6abd40bcf7bafdfdc3627ebc1e250f448b6ca4f228ca'),
+                         '780d8ecadf90b952f289b65b39ce0b4553fa89fc3d390e3c03cda91bcfcb302b'),
     (16, True, True): ('d5a045e2f30243f50a665a9373aec8b5cf8669ec3f03113f4144e699f66f81b5',
-                       '251657569dc79c9083023b633f9e75bf4735161e06019987bc9f10a574f3ae96'),
+                       '9dfa6f00f2a02b6ba79c4e150ff31a96f37b9a904db55e0963d8c968e9e0872b'),
     (16, True, False): ('11d8a1cce5b528fc284d926d66ffd61d02903065a707aae78c3e23cd8fedef7a',
-                        'fedd602a91f458d2877efb8fd27e13d75958d35764b9fefb9a8616ae38a5e596'),
+                        '8818bbf8ef3d6cbba85b47312446f3fd967eb83b4663a467f73a5037afbcd9d8'),
 }
 
 
@@ -68,11 +68,12 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.9.2'
+    assert bytepiece.__version__ == '0.9.3'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():
         tok = Tokenizer(str(OPEN_50K_BPK))  # exact float64 scores, independent of NumPy version
+        assert tok.piece_count(tok.id_to_piece(3)) == 0  # legacy v2 .bpk has no counts section
         docs = []
         for d in ('zh', 'en', 'code'):
             with open(OPEN_EVAL_DIR / f'eval_{d}.jsonl', encoding='utf-8') as f:
@@ -110,6 +111,15 @@ if __name__ == '__main__':
             assert hashlib.sha256(bpk).hexdigest() == exp_bpk, f'bpk mismatch ({mc}, {bc}, {eu})'
             tok = Trainer(max_vocab_size=5000, **kw).train(train_docs, workers=4, verbose=False)
             assert tok.to_bytes() == bpk
+            if mc == 'auto' and bc and eu:
+                import tempfile
+                with tempfile.TemporaryDirectory() as td:
+                    jp, bp, jp2 = (Path(td) / n for n in ('m.json', 'm.bpk', 'm2.json'))
+                    tok.save(jp)
+                    tok.save(bp)
+                    assert Tokenizer(jp).to_bytes() == bpk, 'JSON count roundtrip must be bit-exact'
+                    Tokenizer(bp).save(jp2)
+                    assert jp.read_text(encoding='utf-8') == jp2.read_text(encoding='utf-8')
             tok_sp = Trainer(max_vocab_size=5000, special_tokens=['<x>'],
                              **kw).train(train_docs[:500], workers=4, verbose=False)
             assert tok_sp.vocab_size <= 5000 and tok_sp.special_tokens['<x>'] == 3

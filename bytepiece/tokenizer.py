@@ -326,7 +326,8 @@ class Tokenizer(_core.CoreTokenizer):
         if not decoded:
             return []
         log_total = math.log(sum(c for _, _, c in decoded))
-        return [(p, i, math.log(c) - log_total) for p, i, c in decoded]
+        has_counts = all(isinstance(c, (int, np.integer)) for _, _, c in decoded)
+        return [(p, i, math.log(c) - log_total, int(c) if has_counts else 0) for p, i, c in decoded]
 
     @classmethod
     def from_bytes(cls, data, seed: int | None = None, **config) -> Tokenizer:
@@ -349,7 +350,8 @@ class Tokenizer(_core.CoreTokenizer):
                 p = self.id_to_piece(i)
                 if isinstance(p, bytes) and p:
                     key = b64encode(p).decode()
-                    val = [i, p.decode('utf-8', errors='replace'), math.exp(self.piece_score(p))]
+                    c = self.piece_count(p) or math.exp(self.piece_score(p))
+                    val = [i, p.decode('utf-8', errors='replace'), c]
                     lines.append(f'  {json.dumps(key)}: {json.dumps(val, ensure_ascii=False)}')
             Path(path).write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
         else:

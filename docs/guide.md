@@ -394,8 +394,8 @@ assert ''.join(chunks) == '你好世界'
 
 | 方式 | 保存内容 | 加载速度 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| `tok.save('x.bpk')` | 词表 + 预建双数组 Trie + 全部 Added Token（原生二进制，逐位无损） | **毫秒级（默认 mmap 零拷贝）** | 单文件部署、大词表 |
-| `tok.save('x.json')` | 可读 JSON：`{base64词片: [id, 可读文本, 概率]}` | 较慢（需现场建 Trie） | **用文本编辑器人工审查生成了哪些词**（旧版 `.model` 文件也可直接读取） |
+| `tok.save('x.bpk')` | 词表 + 原始频数 + 预建双数组 Trie + 全部 Added Token（原生二进制，逐位无损） | **毫秒级（默认 mmap 零拷贝）** | 单文件部署、大词表 |
+| `tok.save('x.json')` | 可读 JSON：`{base64词片: [id, 可读文本, 原始频数]}` | 较慢（需现场建 Trie） | **用文本编辑器人工审查词片与词频**（旧版 `.model` 文件也可直接读取） |
 | `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + 配置/后处理器/Chat 模板（可选导出 `tokenizer.json`） | **毫秒级** | 完整分发、对接 HF 生态（**推荐**） |
 
 ```python
@@ -403,17 +403,17 @@ from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
 tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
-tok.add_special_tokens(['<|im_start|>'])
 
 with tempfile.TemporaryDirectory() as d:
     bpk = os.path.join(d, 'model.bpk')
     tok.save(bpk)
-    assert Tokenizer(bpk).encode('今天天气不错') == tok.encode('今天天气不错')
+    assert Tokenizer(bpk).to_bytes() == tok.to_bytes()
 
     js = os.path.join(d, 'model.json')
-    tok.save(js)  # 可直接用文本编辑器打开查看词片、ID 与概率
-    assert Tokenizer(js).encode('今天天气不错') == tok.encode('今天天气不错')
+    tok.save(js)  # 可直接用文本编辑器打开查看词片、ID 与原始频数
+    assert Tokenizer(js).to_bytes() == tok.to_bytes()  # 原始频数无损往返，分数严格逐位一致
 
+    tok.add_special_tokens(['<|im_start|>'])
     tok.post_processor = TemplateProcessor('<bos> $A <eos>')
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
@@ -424,7 +424,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。JSON 导出（`.json` 后缀或 `format='json'`）采用**每行一个词条**的紧凑排版（8 万词表约 8 万行，方便在编辑器中搜索浏览），第三列为归一化概率 $`p_w`$（加载时通过与 C++ 引擎同源的 `math.log` 归一化，分数与 `.bpk` 逐位一致，不受 NumPy 版本影响；旧版含原始频次的 `.model` 文件同样兼容读取）。
+> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。`.bpk` 与 JSON 均完整保留词表的**原始整数频数**（可通过 `piece_count()` 查询），因此无论从 `Trainer`、`.bpk`、`pickle` 还是 JSON 出发，导出的 JSON 文件完全相同，`JSON ↔ BPK` 往返后的词片、ID、频数与对数得分均**严格逐位一致**（加载统一按与 C++ 同源的 `math.log(c) - math.log(sum(c))` 归一化，不受 NumPy 版本影响）。JSON 采用**每行一个词条**的紧凑排版，仅保存 Unigram 词表（不含后加的 Added Token 与后处理器，完整保存请用 `.bpk` 或 `save_pretrained`）；仅当从浮点权重或不含频数的旧版 `.bpk` 构建时，JSON 第三列回退为归一化概率 $`p_w`$，加载时同样按上式自动兼容。
 
 ### 2. 导出 HuggingFace 与 SentencePiece
 
@@ -462,7 +462,7 @@ with tempfile.TemporaryDirectory() as d:
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
 | `tokenize()` / `tokenize_batch()` | 返回词片序列（普通词片为 `bytes`，Added Token 为 `str`） |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 批量或流式增量解码 |
-| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` | 词片与 ID 互查、查看对数概率 |
+| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` / `piece_count()` | 词片与 ID 互查、查看对数概率与原始频数（无频数时为 `0`） |
 | `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | 注册与查询特殊符号 / 原子词 |
 | `special_tokens` / `all_special_ids` / `is_special_token_id()` / `vocab_size` | 词表与特殊符号属性查询 |
 | `AddedToken` / `TemplateProcessor` / `FIMProcessor` | 符号属性定义、单双句模板、FIM 拼装 |

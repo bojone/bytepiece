@@ -55,12 +55,31 @@ def test_prune_option(tmp):
     for jp, kw in cases:
         t.save(jp, **kw)
         raw = json.loads(open(jp, encoding='utf-8').read())
-        assert any(v[1] == '你好' and 0 < v[2] < 1 for v in raw.values())
-        assert Tokenizer(jp).encode('你好hello ab') == t.encode('你好hello ab')
+        assert any(v[1] == '你好' and isinstance(v[2], int) and v[2] >= 1 for v in raw.values())
+        assert Tokenizer(jp).to_bytes() == t.to_bytes()
+    total = sum(v[2] for v in raw.values())
+    prob_json = {k: [v[0], v[1], v[2] / total] for k, v in raw.items()}
+    assert Tokenizer(prob_json).encode('你好hello ab') == t.encode('你好hello ab')
     bp = os.path.join(tmp, 'default.model')
     t.save(bp)
     assert open(bp, 'rb').read(8) == b'BPC20002'
-    ok('Tokenizer.save(.json/format=json) export; other extensions default to binary')
+    cnt = t.piece_count('你好'.encode())
+    assert cnt > 0
+    for clone in (Tokenizer(bp), pickle.loads(pickle.dumps(t))):
+        assert clone.piece_count('你好'.encode()) == cnt
+        cp = os.path.join(tmp, 'clone.json')
+        clone.save(cp)
+        assert open(cp, encoding='utf-8').read() == open(cases[0][0], encoding='utf-8').read()
+    t_float = Tokenizer({'你好': 0.6, 'hello': 0.4})
+    assert t_float.piece_count('你好'.encode()) == 0
+    assert Tokenizer.from_bytes(t_float.to_bytes()).piece_count('你好'.encode()) == 0
+    fp = os.path.join(tmp, 'prob.json')
+    t_float.save(fp)
+    assert all(0 < v[2] < 1 for v in json.loads(open(fp, encoding='utf-8').read()).values())
+    assert Tokenizer(fp).encode('你好hello') == t_float.encode('你好hello')
+    raises(KeyError, lambda: t.piece_count(b'missing'), 'piece_count missing piece')
+    raises(TypeError, lambda: t.piece_count('你好'), 'piece_count str rejected')
+    ok('Tokenizer.save(.json) raw counts symmetric across .bpk/pickle & float fallback')
     raises(ValueError, lambda: t.save(p, format='bad'), 'save invalid format')
     raises(ValueError, lambda: Tokenizer(None, prune=True), 'prune=True with None')
     raises(ValueError, lambda: Tokenizer(t.to_bytes(), prune=True), 'prune=True with binary')

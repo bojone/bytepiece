@@ -90,7 +90,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ### 4. 二进制格式、惰性构建与 mmap
 
-- **二进制布局（`BinHeader` / `BinReader`）**：魔数 `BPC20002` + 64 字节定长头部，后接 8 字节对齐的词表长度表、字符串 blob、Added Token 元数据（`BinSpecMeta` 利用原有的保留字节存储 `kFlagAtomic / kFlagSpecial`，`flags=0` 自动回退为旧版默认双开，二进制格式零破坏兼容）以及完整的双数组 Trie 内存镜像。
+- **二进制布局（`BinHeader` / `BinReader`）**：魔数 `BPC20002` + 64 字节定长头部，后接 8 字节对齐的词表长度表、`is_str` 标记、`float64` 对数得分表、`uint64_t` 原始频数表（无频数记 `0`）、字符串 blob、Added Token 元数据（`BinSpecMeta` 利用原有的保留字节存储 `kFlagAtomic / kFlagSpecial`，`flags=0` 自动回退为旧版默认双开）以及完整的双数组 Trie 内存镜像。含频数表的布局版本号为 `3`；读取端同时接受旧版 `version = 2`（频数默认补 `0`），保证 `JSON ↔ BPK` 频数与得分严格无损互转。
 - **毫秒级加载（`load_binary`）**：通过 `mmap` 映射文件后，Trie 指针直接指向映射页（页对齐保证所有 8 字节对齐段的内存访问安全）。词表仅记录轻量的 `PieceSlot { const char* ptr; uint32_t len; bool is_str; }`；`PyBytes`/`PyUnicode` 对象（`get_py_piece`）和反查哈希表（`ensure_piece2id`）全部**惰性构建**，因此 `encode` 场景下 24 万词表加载仅需约 1 毫秒。
 - **Pickle 支持（`tokenizer.py` 的 `__reduce__` / `__setstate__`）**：`Tokenizer.__init__` 原生接受二进制缓冲区，直接以 `to_bytes()` 作为构造参数完成跨进程序列化，无需重新建 Trie。
 

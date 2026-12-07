@@ -583,6 +583,7 @@ struct TokenizerCore {
     std::vector<PieceSlot> pieces;
     std::vector<PyObject*> py_pieces, py_ids;
     std::vector<double> scores;
+    std::vector<uint64_t> counts;
     std::unordered_map<std::string_view, int32_t> piece2id;
     bool piece2id_ready = false;
     std::vector<AddedToken> added_tokens;
@@ -611,6 +612,7 @@ struct TokenizerCore {
     void resize_vocab(size_t vocab) {
         pieces.resize(vocab, PieceSlot{});
         scores.resize(vocab, 0.0);
+        counts.resize(vocab, 0);
         py_pieces.resize(vocab, nullptr);
         is_special_id.resize(vocab, 0);
         if (!py_ids.empty()) py_ids.resize(vocab, nullptr);
@@ -684,31 +686,40 @@ struct TokenizerCore {
     }
 
     bool init(PyObject* items) {
-        PyRef seq(PySequence_Fast(items, "items must be a sequence of (bytes, id, score)"));
+        PyRef seq(PySequence_Fast(items, "items must be a sequence of (bytes, id, score, count)"));
         if (!seq) return false;
         const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq.p);
         TrieEntries entries;
         entries.reserve(n);
+        std::vector<uint64_t> raw_counts;
+        raw_counts.reserve(n);
+        bool has_counts = false;
         size_t vocab = kNumMetaTokens;
         for (Py_ssize_t i = 0; i < n; ++i) {
             PyObject* tup = PySequence_Fast_GET_ITEM(seq.p, i);
-            if (!PyTuple_Check(tup)) return fail("each item must be a (bytes, id, score) tuple", PyExc_TypeError);
+            if (!PyTuple_Check(tup)) return fail("each item must be a (bytes, id, score, count) tuple", PyExc_TypeError);
             Py_buffer p{};
             int id = 0;
             double sc = 0.0;
-            if (!PyArg_ParseTuple(tup, "y*id:items", &p, &id, &sc)) return false;
+            unsigned long long cnt = 0;
+            if (!PyArg_ParseTuple(tup, "y*idK:items", &p, &id, &sc, &cnt)) return false;
             if (!std::isfinite(sc)) {
                 PyBuffer_Release(&p);
                 return fail("piece score must be finite");
             }
+            has_counts |= cnt > 0;
             if (id >= static_cast<int>(kNumMetaTokens) && p.len > 0) {
                 vocab = std::max(vocab, size_t(id) + 1);
                 entries.emplace_back(std::string(static_cast<char*>(p.buf), p.len),
                                      TrieVal{sc, id, uint32_t(p.len)});
+                raw_counts.push_back(cnt);
             }
             PyBuffer_Release(&p);
         }
         resize_vocab(vocab);
+        if (has_counts) {
+            for (size_t k = 0; k < entries.size(); ++k) counts[entries[k].second.id] = raw_counts[k];
+        }
         for (size_t i = 0; i < kNumMetaTokens; ++i) store_piece(i, kMetaPieces[i], true);
         invalidate_added();
         for (const auto& [piece, val] : entries) {
@@ -904,7 +915,8 @@ struct TokenizerCore {
         for (const auto& p : pieces) blob_size += p.len;
         const size_t total = sizeof(BinHeader) + align8(num_pieces * sizeof(uint32_t)) +
                              align8(num_pieces * sizeof(uint8_t)) + align8(num_pieces * sizeof(double)) +
-                             align8(blob_size) + align8(num_special * sizeof(BinSpecMeta)) +
+                             align8(num_pieces * sizeof(uint64_t)) + align8(blob_size) +
+                             align8(num_special * sizeof(BinSpecMeta)) +
                              trie.nbytes() + special_trie.nbytes();
 
         PyRef out(PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(total)));
@@ -914,7 +926,7 @@ struct TokenizerCore {
 
         BinHeader hdr{};
         std::memcpy(hdr.magic, kModelMagic, sizeof(hdr.magic));
-        hdr.version = 2;
+        hdr.version = 3;
         hdr.flags = num_special > 0 ? 1 : 0;
         hdr.num_pieces = num_pieces;
         hdr.num_special = num_special;
@@ -929,6 +941,7 @@ struct TokenizerCore {
         auto* lens = w.put<uint32_t>(nullptr, num_pieces);
         auto* is_str = w.put<uint8_t>(nullptr, num_pieces);
         auto* sc = w.put<double>(nullptr, num_pieces);
+        w.put(counts.data(), num_pieces);
         char* blob = w.put<char>(nullptr, blob_size);
         auto* smeta = w.put<BinSpecMeta>(nullptr, num_special);
         for (uint32_t i = 0, bpos = 0; i < num_pieces; ++i) {
@@ -952,13 +965,14 @@ struct TokenizerCore {
         if (size < sizeof(BinHeader)) return fail("invalid binary model: truncated header");
         BinHeader hdr;
         std::memcpy(&hdr, data, sizeof(hdr));
-        if (std::memcmp(hdr.magic, kModelMagic, sizeof(hdr.magic)) != 0 || hdr.version != 2 ||
-            hdr.num_pieces < kNumMetaTokens)
+        if (std::memcmp(hdr.magic, kModelMagic, sizeof(hdr.magic)) != 0 ||
+            (hdr.version != 2 && hdr.version != 3) || hdr.num_pieces < kNumMetaTokens)
             return fail("invalid or unsupported binary model format");
         BinReader r{data, size};
         const auto* lens = r.take<uint32_t>(hdr.num_pieces);
         const auto* is_str = r.take<uint8_t>(hdr.num_pieces);
         const auto* sc = r.take<double>(hdr.num_pieces);
+        const auto* cnt = hdr.version == 3 ? r.take<uint64_t>(hdr.num_pieces) : nullptr;
         const char* blob = r.take<char>(hdr.blob_size);
         const auto* smeta = r.take<BinSpecMeta>(hdr.num_special);
         r.take_trie(trie, hdr.trie_size, int32_t(hdr.trie_max_len));
@@ -967,6 +981,7 @@ struct TokenizerCore {
 
         resize_vocab(hdr.num_pieces);
         scores.assign(sc, sc + hdr.num_pieces);
+        if (cnt) counts.assign(cnt, cnt + hdr.num_pieces);
         uint64_t bpos = 0;
         for (uint32_t i = 0; i < hdr.num_pieces; ++i) {
             if (lens[i] > hdr.blob_size - bpos) return fail("corrupted binary model: piece blob overflow");
@@ -1414,6 +1429,12 @@ static PyObject* PyTokenizer_piece_score(PyTokenizer* self, PyObject* p) {
     return id < 0 ? nullptr : PyFloat_FromDouble(self->core->scores[id]);
 }
 
+static PyObject* PyTokenizer_piece_count(PyTokenizer* self, PyObject* p) {
+    if (!PyBytes_Check(p)) return py_err(PyExc_TypeError, "piece must be bytes");
+    int32_t id = lookup_piece(self->core, p);
+    return id < 0 ? nullptr : PyLong_FromUnsignedLongLong(self->core->counts[id]);
+}
+
 static PyObject* PyTokenizer_pieces_to_ids(PyTokenizer* self, PyObject* pieces_obj) {
     return map_sequence(pieces_obj, "pieces must be a sequence",
                         [&](PyObject* p) { return PyTokenizer_piece_to_id(self, p); });
@@ -1484,6 +1505,7 @@ static PyMethodDef PyTokenizer_methods[] = {
     {"pieces_to_ids", BP_CFUNC_CAST(PyTokenizer_pieces_to_ids), METH_O, nullptr},
     {"ids_to_pieces", BP_CFUNC_CAST(PyTokenizer_ids_to_pieces), METH_O, nullptr},
     {"piece_score", BP_CFUNC_CAST(PyTokenizer_piece_score), METH_O, nullptr},
+    {"piece_count", BP_CFUNC_CAST(PyTokenizer_piece_count), METH_O, nullptr},
     {"set_seed", BP_CFUNC_CAST(PyTokenizer_set_seed), METH_O, nullptr},
     {"_set_added_tokens", BP_CFUNC_CAST(PyTokenizer_set_added_tokens), METH_O, nullptr},
     {"get_added_tokens", BP_CFUNC_CAST(PyTokenizer_get_added_tokens), METH_NOARGS, nullptr},

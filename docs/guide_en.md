@@ -394,8 +394,8 @@ assert ''.join(chunks) == '你好世界'
 
 | Method | Contents | Load Speed | Best For |
 | :--- | :--- | :--- | :--- |
-| `tok.save('x.bpk')` | Vocabulary + prebuilt Double-Array Trie + all added tokens (native binary, bit-exact) | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
-| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, probability]}` | Slower (rebuilds Trie on load) | **Inspecting learned tokens in a text editor** (legacy `.model` files remain readable) |
+| `tok.save('x.bpk')` | Vocabulary + raw counts + prebuilt Double-Array Trie + all added tokens (native binary, bit-exact) | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
+| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, raw_count]}` | Slower (rebuilds Trie on load) | **Inspecting learned pieces and counts in a text editor** (legacy `.model` files remain readable) |
 | `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + config / post-processor / chat template (optional `tokenizer.json` export) | **Millisecond** | Full distribution & HF ecosystem integration (**recommended**) |
 
 ```python
@@ -403,17 +403,17 @@ from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
 tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
-tok.add_special_tokens(['<|im_start|>'])
 
 with tempfile.TemporaryDirectory() as d:
     bpk = os.path.join(d, 'model.bpk')
     tok.save(bpk)
-    assert Tokenizer(bpk).encode('今天天气不错') == tok.encode('今天天气不错')
+    assert Tokenizer(bpk).to_bytes() == tok.to_bytes()
 
     js = os.path.join(d, 'model.json')
-    tok.save(js)  # open in any text editor to inspect pieces, IDs, and probabilities
-    assert Tokenizer(js).encode('今天天气不错') == tok.encode('今天天气不错')
+    tok.save(js)  # open in any text editor to inspect pieces, IDs, and raw counts
+    assert Tokenizer(js).to_bytes() == tok.to_bytes()  # lossless count roundtrip, bit-identical scores
 
+    tok.add_special_tokens(['<|im_start|>'])
     tok.post_processor = TemplateProcessor('<bos> $A <eos>')
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
@@ -424,7 +424,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. JSON exports (`.json` extension or `format='json'`) use a **one-entry-per-line** layout (~80k lines for an 80k vocabulary, easy to search in any editor), and the third column stores the normalized probability $`p_w`$ (renormalized on load via `math.log`—the same `libm` log used by the C++ engine—yielding scores bit-identical to `.bpk` regardless of NumPy version; legacy `.model` files with raw integer counts remain readable).
+> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. Both `.bpk` and JSON preserve the vocabulary's **exact raw integer counts** (queryable via `piece_count()`), so exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and `JSON ↔ BPK` round-trips keep pieces, IDs, counts, and log-scores **strictly bit-identical** (normalized on load via `math.log(c) - math.log(sum(c))`—the same `libm` `log` as C++, independent of NumPy version). JSON uses a **one-entry-per-line** layout and stores only the Unigram vocabulary (excluding added tokens and post-processors; use `.bpk` or `save_pretrained` for full checkpoints). Only when built from float weights or legacy `.bpk` files without counts does the third column fall back to normalized probabilities $`p_w`$, which load through the same formula.
 
 ### 2. Exporting to HuggingFace & SentencePiece
 
@@ -462,7 +462,7 @@ Semantic mapping on export:
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |
 | `tokenize()` / `tokenize_batch()` | Return piece sequences (`bytes` for normal pieces, `str` for Added Tokens) |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | Batch or streaming incremental decoding |
-| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` | Piece/ID lookup and log-probability inspection |
+| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` / `piece_count()` | Piece/ID lookup, log-probability, and raw-count inspection (`0` if unavailable) |
 | `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | Register and query special tokens / atomic words |
 | `special_tokens` / `all_special_ids` / `is_special_token_id()` / `vocab_size` | Vocabulary and special-token property queries |
 | `AddedToken` / `TemplateProcessor` / `FIMProcessor` | Token flag definitions, single/pair templates, FIM assembly |

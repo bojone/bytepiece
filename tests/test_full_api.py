@@ -65,7 +65,10 @@ def test_trainer_and_save(tmp):
         assert Tokenizer(p).to_bytes() == tok.to_bytes()
         jp = os.path.join(tmp, f"multi.{s}.json")
         tok.save(jp)
-        assert Tokenizer(jp).encode("今天天气不错") == tok.encode("今天天气不错")
+        assert Tokenizer(jp).to_bytes() == tok.to_bytes()
+        jp2 = os.path.join(tmp, f"multi.{s}.from_bpk.json")
+        Tokenizer(p).save(jp2)
+        assert open(jp2, encoding="utf-8").read() == open(jp, encoding="utf-8").read()
     ok("Trainer.train (multi-vocab -> list[Tokenizer]) & Tokenizer.save (.bpk/.json)")
 
     t_single = Trainer(order=4, max_vocab_size=300, min_count=5).train(docs,
@@ -147,6 +150,7 @@ def test_tokenizer_loading_and_serialization(tmp):
     tid = tok_path.piece_to_id(p)
     assert tok_path.id_to_piece(tid) == p
     assert isinstance(tok_path.piece_score(p), float)
+    assert tok_path.piece_count(p) > 0 and tok_mm.piece_count(p) == tok_path.piece_count(p)
     assert tok_path.id_to_piece(0) == "<pad>"
     assert tok_path.id_to_piece(1) == "<bos>"
     assert tok_path.id_to_piece(2) == "<eos>"
