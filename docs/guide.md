@@ -53,7 +53,7 @@ print(tokenizer.ids_to_pieces(ids))
 [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
 ```
 
-> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本，并将 `min_count` 相应调至 `16~64`）。
+> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本），默认 `min_count='auto'` 会按语料规模与目标词表自动选择最优 N-gram 频次阈值。
 
 ---
 
@@ -83,7 +83,7 @@ class JsonlCorpus:
 | `order` | `6` | N-gram 语言模型阶数（`1~7`），一般保持默认即可 |
 | `max_vocab_size` | `10000` | 目标词表上限；传列表（如 `[100000, 50000]`）可一次训练导出多个尺寸 |
 | `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
-| `min_count` | `2` | 最低保留频次（在频次粗筛回流后作为底线过滤），大语料建议调大到 `16~64` |
+| `min_count` | `'auto'` | BNLM 的 N-gram 最低频次阈值（仅作用于第一遍后的 N-gram 剪枝；后续候选词剪枝不做硬频次截断）；默认 `'auto'` 按语料字节数 $`N_0`$ 与目标词表 $`K`$ 自动取值（公式见 [algorithm.md](algorithm.md) 3.3 节），也可传 `int >= 1` 固定 |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
 | `ensure_unicode` | `True` | `True` 时多字节词片不从 UTF-8 中间字节切开，保证可独立解码为合法字符 |
 | `boundary_calibration` | `True` | 用初版剪枝词表校准 BOW/EOW 边界概率并重切分一次，缓解短语粘连，提升压缩率并降低 BPB；`False` 恢复经典两遍流程 |
@@ -142,7 +142,7 @@ from bytepiece import Tokenizer
 tok = Tokenizer()  # 不传参数时得到一个包含全部 256 单字节的分词器
 text = '今天天气不错'
 
-pieces = tok.tokenize(text)          # list[bytes]
+pieces = tok.tokenize(text)          # 普通词片为 bytes，已注册 AddedToken 为其原始 str
 ids = tok.encode(text)               # list[int]
 ids_iter = tok.encode(text, iter=True)  # 惰性迭代器
 assert tok.decode(ids) == text
@@ -460,7 +460,7 @@ with tempfile.TemporaryDirectory() as d:
 | `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去冗）、JSON、二进制缓冲区或目录加载分词器 |
 | `save()` / `to_bytes()` / `save_pretrained()` | 保存 `.bpk` 二进制、可读 JSON 词表或完整配置目录 |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
-| `tokenize()` / `tokenize_batch()` | 返回 `bytes` 词片序列 |
+| `tokenize()` / `tokenize_batch()` | 返回词片序列（普通词片为 `bytes`，Added Token 为 `str`） |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 批量或流式增量解码 |
 | `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` | 词片与 ID 互查、查看对数概率 |
 | `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | 注册与查询特殊符号 / 原子词 |

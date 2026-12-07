@@ -1,12 +1,14 @@
 """Unsupervised Byte-based N-gram Language Model (BNLM) trainer.
 Streams the corpus through shared-memory C++ workers to count N-grams and candidate pieces,
-optionally calibrates byte boundary (BOW/EOW) probabilities from an intermediate Unigram
-vocabulary for a cleaner final re-segmentation pass, and returns trained Tokenizer objects.
+scales the N-gram count threshold automatically from corpus bytes and vocabulary size,
+calibrates byte boundary (BOW/EOW) probabilities from an intermediate Unigram vocabulary
+for a cleaner final re-segmentation pass, and returns trained Tokenizer objects.
 
 Blogs:
 - https://kexue.fm/archives/9752
 - https://kexue.fm/archives/3956
 - https://kexue.fm/archives/12036
+- https://kexue.fm/archives/12042
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 import math
+import numbers
 
 from tqdm import tqdm
 
@@ -44,7 +47,7 @@ class Trainer:
                  order: int = 6,
                  max_vocab_size: int | list[int] = 10000,
                  max_piece_length: int | float | None = 36,
-                 min_count: int = 2,
+                 min_count: int | str = 'auto',
                  isolate_digits: bool = False,
                  ensure_unicode: bool = True,
                  boundary_calibration: bool = True,
@@ -54,6 +57,8 @@ class Trainer:
         mpl = max_piece_length
         if mpl is not None and not (mpl >= 1 or mpl == math.inf):
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
+        if min_count != 'auto' and not (isinstance(min_count, numbers.Integral) and min_count >= 1):
+            raise ValueError("min_count must be 'auto' or an int >= 1")
         self.order, self.max_piece_length, self.min_count = order, max_piece_length, min_count
         self.isolate_digits, self.ensure_unicode = isolate_digits, ensure_unicode
         self.boundary_calibration = boundary_calibration
@@ -81,7 +86,7 @@ class Trainer:
         trained = _core.train(_Corpus(texts, verbose),
                               sizes,
                               order=self.order,
-                              min_count=self.min_count,
+                              min_count=0 if self.min_count == 'auto' else self.min_count,
                               max_piece_length=limit,
                               isolate_digits=self.isolate_digits,
                               ensure_unicode=self.ensure_unicode,

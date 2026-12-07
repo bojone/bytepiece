@@ -19,7 +19,7 @@ import bytepiece
 from bytepiece import Tokenizer, AddedToken, TemplateProcessor, FIMProcessor
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import write_sample_json, WUDAO_00000, SAMPLE_DOCS
+from _common import write_sample_json, OPEN_EVAL_DIR, SAMPLE_DOCS
 
 print('version:', bytepiece.__version__)
 ref_text = '今天天气不错，Hello world! 123 😀\n\n第二行测试'
@@ -43,9 +43,9 @@ with tempfile.TemporaryDirectory() as d:
     hf_path = os.path.join(d, 'tokenizer.json')
     tok_mm.convert_to_hf(hf_path)
     hf_tok = tok_mm.to_hf_tokenizer()
-    if WUDAO_00000.exists():
-        with open(WUDAO_00000, encoding='utf-8') as f:
-            test_docs = [json.loads(l)['content'] for _, l in zip(range(200), f)]
+    if OPEN_EVAL_DIR.exists():
+        with open(OPEN_EVAL_DIR / 'eval_zh.jsonl', encoding='utf-8') as f:
+            test_docs = [json.loads(l)['text'] for _, l in zip(range(200), f)]
     else:
         test_docs = SAMPLE_DOCS
     for i, t in enumerate(test_docs):
@@ -119,12 +119,13 @@ with tempfile.TemporaryDirectory() as d:
         assert ids_o == ids_b
         pieces = tok_mm.ids_to_pieces(ids_o)
         norm_bytes = unicodedata.normalize('NFC', text).encode()
-        for p, (s_b, e_b) in zip(pieces, offs_b):
+        pieces_b = [p.encode() if isinstance(p, str) else p for p in pieces]
+        for p, (s_b, e_b) in zip(pieces_b, offs_b):
             assert norm_bytes[s_b:e_b] == p, (text, p, s_b, e_b)
         if norm_bytes == text.encode():
-            for p, (s_c, e_c) in zip(pieces, offs):
+            for p, (s_c, e_c) in zip(pieces_b, offs):
                 assert p in text[s_c:e_c].encode(), (text, p, s_c, e_c)
-            assert b''.join(pieces) == text.encode()
+            assert b''.join(pieces_b) == text.encode()
     print('[3] char & byte offsets (incl. NFC + 50 docs) OK!')
 
     long_s = '今天天气真不错呀我们出去玩吧'

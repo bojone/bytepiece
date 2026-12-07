@@ -119,6 +119,7 @@ std::reverse(out.begin() + old_size, out.end());
 - **键压缩（`pack_ngram`）**：对于 $`1 \le n \le 7`$ 阶 N-gram，将长度放入高 8 位、字节序放入低 $`8n`$ 位，打包为单个 `uint64_t`：`key = (len << 56) | payload`。键永远非零，可用 `0` 作为空槽标记。
 - **开放寻址**：泛型模板 `FlatMap<Entry>` 统一实现线性探测与扩容（负载因子 0.7），N-gram 表（`U64Entry`，16 字节单缓存行槽位）与候选词表（`StrEntry`）共用同一套内核，热路径全部内联。默认 `order=6` 通过模板参数 `count_ngrams_chunk<6>` 在编译期完全展开内层循环。
 - **本地缓冲 + 256 分片全局表（`ShardedTable<Map>`）**：每个线程持有固定大小（$`2^{17}`$ 槽）的本地表，每 256 字节预检一次容量，热循环内使用无分支 `add_fast`。刷出时由通用模板 `ShardedTable<Map>::flush_local` 按 `Map::shard_of(entry)` 聚合后逐分片加锁合并（N-gram 表与候选词表共用同一套分片逻辑），每次刷出最多 256 次锁。
+- **自适应频次阈值（`auto_min_count`）**：当 `Trainer(min_count='auto')`（向 `_core.train` 传入 `min_count=0`）时，第 1 遍统计结束后直接利用已有的 `model.total_bytes`（$`N_0`$）与最大目标词数 $`K_{\max}`$ 按 $`\operatorname{round}(\max(2, \sqrt{N_0 / K_{\max}}))`$ 计算 BNLM 的 N-gram 阈值（推导见 [algorithm.md](algorithm.md) 3.3 节），无需额外扫描语料。
 - **原地剪枝与降序条件概率（`ShardedNGramModel::prune`）**：并行过滤低于 `min_count` 的项并原地改写为 `log(count)`；随后按阶数 $`n \to 2`$ 降序，用 `pack_ngram(k >> 8, len - 1)` 取出**前缀键**并减去其 `log(count)`，无锁并行且避免读写冲突。
 - **边界概率校准建表（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：直接在初版词表 $`V_0`$ 上解析统计，无需再扫语料：
   - **双表并行计数**：每个线程持有两个 $`2^{14}`$ 槽的本地表 `tot`（前缀经过频次 $`N_{\mathrm{pre}}(h)`$）与 `end`（词尾结束频次 $`N_{\mathrm{eow}}(h)`$），达到阈值或结束时经 `flush_local` 刷入全局 256 分片表。遍历词 $`w`$ 时用滚动窗口 `w = (w << 8) | byte` 生成键 `pack_ngram(w, min(order, i + 1))`——词内前 `order` 字节累计**词首前缀**，之后累计**词内滚动 `order` 字节窗口**，与 DP 状态 `j` 的上下文键 `(w >> 8, j + 1)` 严格同构；
@@ -148,7 +149,7 @@ for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(con
 
 ### 4. 并行候选词剪枝（`cpp_prune`，`_core.cpp`）
 
-整个剪枝共享同一个 `DoubleArrayTrie` 实例以跨轮复用底层缓冲，且每轮只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）。主流程为单条二分收缩轨迹：先滤除频次 `<2` 与超长词并回流一次；当词数 `> max(256, 4 * max_target)` 时，按频次用 $`O(n)`$ 的 `std::nth_element` 保留前一半（末轮对齐切换点）并回流；首次进入切换点后做 `min_count` 底线过滤 + 完整 `compact`；随后对每个目标尺寸循环调用 `refine_to(max(target, n / 2))`——由 `deletion_costs` 并行计算精确删除熵损 $`\Delta\mathrm{NLL}`$，用 `nth_element + 半程 sort` 选出前一半（保持确定顺序）并执行 `compact`。
+整个剪枝共享同一个 `DoubleArrayTrie` 实例以跨轮复用底层缓冲，且每轮只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）。主流程为单条二分收缩轨迹：先滤除频次 `<2` 与超长词并回流一次；当词数 `> max(256, 4 * max_target)` 时，按频次用 $`O(n)`$ 的 `std::nth_element` 保留前一半（末轮对齐切换点）并回流；首次进入切换点后直接执行完整 `compact` 去冗（不做硬频次截断）；随后对每个目标尺寸循环调用 `refine_to(max(target, n / 2))`——由 `deletion_costs` 并行计算精确删除熵损 $`\Delta\mathrm{NLL}`$，用 `nth_element + 半程 sort` 选出前一半（保持确定顺序）并执行 `compact`。
 
 重切分复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 分摊频次累加：自重分词去冗时跳过“最优切分即自身”的自命中写入，仅把非平凡拆分累积到线程局部 `FlatU64Map`；仅当被删词数达到 `vocab.size() * n_threads`（每线程更新足够稠密）时才切换为逐线程密集数组并按固定线程序并行归并，避免大词表下数百 MB 的稀疏清零开销（整数加法严格确定）。`compact` 在同一 Trie 结构上回流频次、刷新分数并迭代去冗；每次删除词片后仅停用终结节点与更新幸存 ID。随后 `deletion_costs` 直接复用去冗后的结构，通过 `refresh_unigram` 取得当前分数与总词次，不再重复建表。`deletion_costs`（v0.8.3 起）对每个多字节词运行禁用整词边 $`(0 \to |w|)`$ 的微型 Viterbi DP（`thread_local` 复用得分与回溯缓冲），回溯最优替代切分并合并重复子词重数，用 `log1p` 数值稳定地算出精确熵损；逐轮减半并配合 `compact` 回收频次与消除连带冗余词，既直接最小化 BPB 损失，又避免一次性硬切产生零频空槽位。整个过程与线程数无关，结果严格确定。
 

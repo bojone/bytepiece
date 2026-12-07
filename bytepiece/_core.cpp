@@ -7,6 +7,7 @@
 // - https://kexue.fm/archives/9768
 // - https://kexue.fm/archives/9811
 // - https://kexue.fm/archives/12036
+// - https://kexue.fm/archives/12042
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -2071,7 +2072,7 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
 }
 
 static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
-                                          size_t max_piece_length, uint64_t min_count, int n_threads) {
+                                          size_t max_piece_length, int n_threads) {
     n_threads = std::clamp(n_threads, 1, 32);
     bool present[kNumBytes] = {false};
     for (const auto& kv : pieces) {
@@ -2281,7 +2282,7 @@ static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<
         build_trie();
         redistribute();
     }
-    filter_at(min_count);
+    drop.clear();
     compact();
 
     auto refine_to = [&](size_t step) {
@@ -2328,10 +2329,10 @@ static bool parse_int64_list(PyObject* obj, std::vector<int64_t>& out) {
 }
 
 static PyObject* run_prune(PieceCounts pieces, const std::vector<int64_t>& sizes, size_t max_len,
-                           uint64_t min_count, long workers) {
+                           long workers) {
     auto finals = [&]() {
         AllowThreads gil;
-        return cpp_prune(std::move(pieces), sizes, max_len, min_count, static_cast<int>(std::max(1L, workers)));
+        return cpp_prune(std::move(pieces), sizes, max_len, static_cast<int>(std::max(1L, workers)));
     }();
     return vec_to_list(finals, [](const PieceCounts& v) {
         return vec_to_list(v, [](const auto& kv) {
@@ -2357,11 +2358,23 @@ static void count_ngrams_chunk(ShardedNGramModel& model, int dyn_ord, const uint
     }
 }
 
+static uint64_t auto_min_count(uint64_t n_bytes, uint64_t vocab_size) {
+    const double n = double(n_bytes), k = double(std::max<uint64_t>(1, vocab_size));
+    return uint64_t(std::round(std::max(2.0, std::sqrt(n / k))));
+}
+
+static PyObject* py_auto_min_count(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
+    if (nargs != 2) return py_err(PyExc_TypeError, "auto_min_count(n_bytes, vocab_size) required");
+    uint64_t n_bytes = 0, vocab_size = 0;
+    if (!convert_arg(args[0], &n_bytes, 'u') || !convert_arg(args[1], &vocab_size, 'u')) return nullptr;
+    return PyLong_FromUnsignedLongLong(auto_min_count(n_bytes, vocab_size));
+}
+
 static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
     long order = 6, workers = 1, batch_size = 1000;
-    uint64_t min_count = 2, max_len = 36;
+    uint64_t min_count = 0, max_len = 36;
     bool isolate_digits = false, ensure_unicode = true, boundary_calibration = true;
     if (!parse_args({args, nargs, kwnames},
                     {{"order", &order, 'i'}, {"min_count", &min_count, 'u'}, {"max_piece_length", &max_len, 'u'},
@@ -2395,6 +2408,10 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             model.flush_local(local, local_bytes);
         });
         if (rc != 0) return std::nullopt;
+        if (min_count == 0) {
+            const uint64_t k = sizes.empty() ? 0 : uint64_t(*std::max_element(sizes.begin(), sizes.end()));
+            min_count = auto_min_count(model.total_bytes.load(), k);
+        }
         {
             AllowThreads gil;
             model.prune(min_count, n_workers);
@@ -2424,7 +2441,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                 int64_t calib_size = sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end());
                 calib_size = std::max<int64_t>(calib_size, kNumMetaTokens + kNumBytes);
                 AllowThreads gil;
-                ref = cpp_prune(init_counter.extract(), {calib_size}, size_t(max_len), min_count, n_workers)[0];
+                ref = cpp_prune(init_counter.extract(), {calib_size}, size_t(max_len), n_workers)[0];
             }
             {
                 AllowThreads gil;
@@ -2436,7 +2453,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         return counter.extract();
     }();
     if (!candidates) return nullptr;
-    return run_prune(std::move(*candidates), sizes, size_t(max_len), min_count, n_workers);
+    return run_prune(std::move(*candidates), sizes, size_t(max_len), n_workers);
 }
 
 static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
@@ -2473,14 +2490,14 @@ static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
 
 static PyObject* py_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
     if (nargs < 2) return py_err(PyExc_TypeError, "prune(pieces, max_vocab_sizes, ...) required");
-    uint64_t max_len = 36, min_count = 2;
+    uint64_t max_len = 36;
     long workers = 1;
-    if (!parse_args({args, nargs, kwnames}, {{"max_piece_length", &max_len, 'u'}, {"min_count", &min_count, 'u'},
+    if (!parse_args({args, nargs, kwnames}, {{"max_piece_length", &max_len, 'u'},
                                             {"workers", &workers, 'i'}}, 2)) return nullptr;
     PieceCounts pieces;
     std::vector<int64_t> sizes;
     if (!parse_piece_counts(args[0], pieces) || !parse_int64_list(args[1], sizes)) return nullptr;
-    return run_prune(std::move(pieces), sizes, size_t(max_len), min_count, workers);
+    return run_prune(std::move(pieces), sizes, size_t(max_len), workers);
 }
 
 static PyObject* py_utf8_valid_prefix_len(PyObject*, PyObject* bytes_obj) {
@@ -2503,6 +2520,7 @@ static PyObject* py_utf8_valid_prefix_len(PyObject*, PyObject* bytes_obj) {
 static PyMethodDef module_methods[] = {
     {"train", BP_CFUNC_CAST(py_train), METH_FASTCALL | METH_KEYWORDS, nullptr},
     {"prune", BP_CFUNC_CAST(py_prune), METH_FASTCALL | METH_KEYWORDS, nullptr},
+    {"auto_min_count", BP_CFUNC_CAST(py_auto_min_count), METH_FASTCALL, nullptr},
     {"utf8_valid_prefix_len", BP_CFUNC_CAST(py_utf8_valid_prefix_len), METH_O, nullptr},
     {nullptr, nullptr, 0, nullptr}
 };

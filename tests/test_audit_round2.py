@@ -94,7 +94,7 @@ def test_build_items_and_order1():
     print('PASS 3. Empty/mixed/dup piece inputs & BNLM order=1 training roundtrip')
 
 
-def _ref_prune_nll(pieces, sizes, max_len, min_count=1):
+def _ref_prune_nll(pieces, sizes, max_len):
 
     def viterbi(vocab, s, ban_self=False):
         log_total = math.log(sum(vocab.values()))
@@ -150,12 +150,7 @@ def _ref_prune_nll(pieces, sizes, max_len, min_count=1):
         rc = retok(keep, drop)
         for k in keep:
             keep[k] += rc[k]
-    drop = Counter({
-        k: v
-        for k, v in keep.items() if len(k) > 1 and (len(k) > max_len or v < min_count)
-    })
-    keep = Counter({k: v for k, v in keep.items() if k not in drop})
-    keep = compact(keep, drop)
+    keep = compact(keep, Counter())
 
     def refine(step):
         nonlocal keep
@@ -194,8 +189,8 @@ def test_exact_deletion_nll_pruning():
           (b'ab' * 130, 40)], [262], 1000, [259]),
     ]
     for pieces, sizes, max_len, expected_lens in cases:
-        got1 = _core.prune(pieces, sizes, max_piece_length=max_len, min_count=1, workers=1)
-        got4 = _core.prune(pieces, sizes, max_piece_length=max_len, min_count=1, workers=4)
+        got1 = _core.prune(pieces, sizes, max_piece_length=max_len, workers=1)
+        got4 = _core.prune(pieces, sizes, max_piece_length=max_len, workers=4)
         assert got1 == got4, 'pruning must be thread-count independent'
         assert [dict(o) for o in got4] == _ref_prune_nll(pieces, sizes, max_len)
         assert [len(o) for o in got4] == expected_lens
@@ -283,7 +278,7 @@ def _ref_calibrated_train(docs, order, vocab_size, min_count, ensure_unicode):
     pass2 = Counter()
     for p in chunks:
         pass2.update(bnlm_segment(p, uni_bos, None))
-    prune_kw = dict(max_piece_length=36, min_count=min_count, workers=1)
+    prune_kw = dict(max_piece_length=36, workers=1)
     classic = dict(_core.prune(pass2, [vocab_size], **prune_kw)[0])
     ref_vocab = dict(_core.prune(pass2, [max(vocab_size, 259)], **prune_kw)[0])
 
@@ -377,18 +372,17 @@ def test_unified_pruning():
                 pool[b[i:i + n]] += 1 + (i % 7 == 0)
     pieces = list(pool.items())
     assert len(pieces) > 256 + 267 * 4
-    for mc in (1, 3, 6, 10):
-        for target in (270, 400):
-            got1 = _core.prune(pieces, [target], min_count=mc, workers=1)
-            got4 = _core.prune(pieces, [target], min_count=mc, workers=4)
-            assert got1 == got4
-            assert [dict(o) for o in got4] == _ref_prune_nll(pieces, [target], 36, min_count=mc)
+    for target in (270, 400):
+        got1 = _core.prune(pieces, [target], workers=1)
+        got4 = _core.prune(pieces, [target], workers=4)
+        assert got1 == got4
+        assert [dict(o) for o in got4] == _ref_prune_nll(pieces, [target], 36)
     text = ''.join(chr(c) for c in range(1, 1024))
     tiny = Trainer(max_vocab_size=100, min_count=2).train([text] * 5, workers=2, verbose=False)
     byte_pieces = {p for i in range(3, tiny.vocab_size) if len(p := tiny.id_to_piece(i)) == 1}
     assert tiny.vocab_size == 259 and byte_pieces == {bytes([b]) for b in range(256)}
     assert tiny.decode(tiny.encode(text)) == unicodedata.normalize('NFC', text)
-    assert len(_core.prune(pieces, [10], min_count=2)[0]) == 256
+    assert len(_core.prune(pieces, [10])[0]) == 256
     print('PASS 6. Unified pruning matches Python reference, 256-byte floor & thread determinism')
 
 

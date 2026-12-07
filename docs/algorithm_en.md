@@ -52,7 +52,7 @@ In log space, let $`s(w) = \log p(w)`$ (with $`s(w) = -\infty`$ for $`w \notin \
 
 $$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Big]$$
 
-Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows backtracking from $`e = l`$ to recover the optimal segmentation. If the longest token in the vocabulary has $`m`$ bytes, enumerating all vocabulary prefix matches at each start position via a Trie or Double-Array Trie yields a total time complexity of $`\mathcal{O}(l \cdot m)`$, which is strictly linear in the text length $`l`$.
+Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows backtracking from $`e = l`$ to recover the optimal segmentation. If the longest token in the vocabulary has $`L_{\max}`$ bytes, enumerating all vocabulary prefix matches at each start position via a Trie or Double-Array Trie yields a total time complexity of $`\mathcal{O}(l \cdot L_{\max})`$, which is strictly linear in the text length $`l`$.
 
 **Tie-breaking rule**: When two segmentations have exactly equal scores, the **longer** token ending at $`e`$ (i.e., the smaller start index $`s`$) is preferred, implemented by updating the maximum only on strict inequality (`>`).
 
@@ -68,9 +68,9 @@ For any token $`w = c_1 c_2 \cdots c_k`$, classic BNLM approximates its word pro
 
 $$p(w) \approx P(c_1, \dots, c_k) = p(c_1) \, p(c_2 \mid c_1) \, p(c_3 \mid c_1 c_2) \cdots p(c_k \mid c_1 \cdots c_{k-1})$$
 
-For a full segmentation $`\boldsymbol{w} = (w_1, \dots, w_m)`$, the joint probability factors as:
+For a full segmentation $`\boldsymbol{w} = (w_1, \dots, w_k)`$, the joint probability factors as:
 
-$$\prod_{i=1}^{m} p(w_i) = \prod_{i=1}^{m} \prod_{j \in w_i} p(c_j \mid c_{\text{intra-token prefix}})$$
+$$\prod_{i=1}^{k} p(w_i) = \prod_{i=1}^{k} \prod_{j \in w_i} p(c_j \mid c_{\text{intra-token prefix}})$$
 
 In other words, **every possible segmentation corresponds to one way of combining $`l`$ byte-level conditional probabilities**:
 - If byte $`c_j`$ starts a new token, it contributes $`p(c_j)`$;
@@ -116,7 +116,39 @@ $$\log p(c_i \mid c_{i-k+1} \cdots c_{i-1}) = \log N(c_{i-k+1} \cdots c_i) - \lo
 
 $$\log p(c_i) = \log N(c_i) - \log N_0$$
 
-**Rare-character fallback (fixed in v0.8.1)**: In v0.8.0 and earlier, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $`-\infty`$, causing the rest of the line to degrade into single-byte fallback. Starting in **v0.8.1**, missing N-grams receive a finite penalty of $`-1000`$ (applied when `ensure_unicode=True` in v0.8.1, and **unified across all missing N-gram lookups in v0.8.2**; structural $`-\infty`$—illegal state jumps and out-of-context states at chunk starts—remains unchanged). Because crossing a missing N-gram costs far more than any single-byte token start, the DP always prefers cutting at character boundaries; with `ensure_unicode=True`, the continuation-byte ban forces the path to traverse each character intact, so rare characters are emitted as whole-character candidates and pruned naturally by `min_count` in the next stage without corrupting the rest of the line. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram, making the result mathematically equivalent to $`-\infty`$.
+**Rare-character fallback (fixed in v0.8.1)**: In v0.8.0 and earlier, when a multi-byte character's internal N-grams were pruned below `min_count` while `ensure_unicode=True` forbade starting a token at its continuation bytes, all DP states at that position became $`-\infty`$, causing the rest of the line to degrade into single-byte fallback. Starting in **v0.8.1**, missing N-grams receive a finite penalty of $`-1000`$ (applied when `ensure_unicode=True` in v0.8.1, and **unified across all missing N-gram lookups in v0.8.2**; structural $`-\infty`$—illegal state jumps and out-of-context states at chunk starts—remains unchanged). Because crossing a missing N-gram costs far more than any single-byte token start, the DP always prefers cutting at character boundaries; with `ensure_unicode=True`, the continuation-byte ban forces the path to traverse each character intact, so rare characters are emitted as whole-character candidates and eliminated naturally by downstream pruning without corrupting the rest of the line. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram, making the result mathematically equivalent to $`-\infty`$.
+
+#### Adaptive Count Threshold (`min_count='auto'`)
+
+For a blog walkthrough of this derivation, see [*A Scaling Law for the Count Threshold*](https://kexue.fm/archives/12042) (in Chinese; the blog denotes total bytes by $`N`$, written as $`N_0`$ here to avoid clashing with the count notation $`N(\cdot)`$).
+
+`min_count` applies exclusively to the BNLM N-gram statistics in this section (candidate pruning never applies a hard count cutoff). Too high a threshold severs the internal paths of low-frequency candidate words; too low a threshold retains accidental cross-word co-occurrences, gluing fragments into oversized chunks. Let $`N_0`$ be the total corpus bytes and $`K`$ the largest target vocabulary size (minus reserved tokens). We derive the Scaling Law of `min_count` from two power-law assumptions:
+
+**1. Effective corpus: N-gram survival law**
+
+The most direct effect of threshold $`m`$ is reducing the number of surviving N-grams $`D`$; at the same threshold, a larger $`N_0`$ leaves more N-grams. Assume a power law:
+
+$$D \propto N_0^a m^{-b}$$
+
+Here $`b`$ is empirically stable (~`0.94` on 6-gram histograms) and follows from N-grams obeying a Zipf distribution with exponent $`s=1`$, so we set $`b = 1`$. The exponent $`a`$ varies more across $`m, n`$ and is mostly larger than $`1/2`$ (~`0.6–0.8` for orders 2–6 combined over the practical range); however, since our final target is the optimal threshold $`m^\ast`$, whose sweet basin is wide, we take the simple value $`a = 1/2`$. In fact, this equation is only an intermediate step—we may also set aside its literal physical meaning and simply treat $`D`$ as an **effective corpus scale** after truncation.
+
+**2. Effective vocabulary: Heaps-type combinatorial expansion**
+
+Following Heaps' law, assume the effective vocabulary size also obeys a power law $`K \propto D^c \propto N_0^{ac} m^{-bc}`$. Given $`N_0, K`$, inversion yields:
+
+$$K \propto D^c \propto N_0^{ac} m^{-bc} \quad\Longrightarrow\quad m \propto N_0^{a/b}\, K^{-1/bc}$$
+
+Experiments show that $`\sqrt{N_0/K}`$ is a robust empirical threshold (heldout BPB fits place the two exponents around `0.49–0.51` and `0.44–0.65`), which corresponds to setting $`c = 2`$ on top of $`a = 1/2, b = 1`$:
+
+$$K \propto \left(\frac{N_0^{1/2}}{m}\right)^2 = \frac{N_0}{m^2} \quad\Longrightarrow\quad m \propto \sqrt{\frac{N_0}{K}}$$
+
+Why does $`c = 2 > 1`$ not violate Heaps' law? Here $`D`$ counts distinct surviving N-grams, which are further combined into candidate words of lengths $`n+1, n+2, \dots`$ during pre-segmentation; the combinatorial count grows superlinearly, making superlinear growth of $`K`$ in $`D`$ natural. Meanwhile, the combined law $`K \propto N_0 m^{-2}`$ is at most linear in total bytes $`N_0`$, and accounting for the role of $`m`$ makes the overall growth sublinear, consistent with Heaps' law.
+
+Adding a floor of `2` to reject single-occurrence noise plus rounding gives the parameter-free default:
+
+$$m = \operatorname{round}\Big(\max\big(2,\; \sqrt{N_0 / K}\big)\Big)$$
+
+Intuitively, $`N_0/K`$ is the average corpus-byte budget per target word: larger corpora raise the threshold to suppress noise, while larger vocabularies lower it to protect rare candidates. Across 96 MB–10 GB multi-domain corpora, the sweet basin is wide and flat, with mean regret of only ~`0.04%` against per-task grid optima (see [benchmarks_en.md](benchmarks_en.md) Section 3.4). Computed right after Pass 1 with zero extra scans; an explicit positive integer can still be passed to fix the threshold.
 
 ### 3.4 Explicit Boundary Calibration: BOW & EOW Modeling (default on since v0.9.0)
 
@@ -163,7 +195,7 @@ The log-score advantage of cutting from state $`u`$ over continuing is $`\log\fr
 
 Unsupervised training starts with no boundary annotations, yet estimating $`q(h)`$ directly from raw first-pass BNLM fragments creates a positive-feedback loop that reinforces gluing errors. BytePiece therefore adopts a **coarse-to-fine two-stage iteration (cross-model calibration)**:
 1. **Pass 1**: Count $`1\sim n`$ byte N-grams (Section 3.3).
-2. **Pass 2**: Run classic BNLM ($`T=0`$) pre-segmentation and prune to the largest requested size $`K_0 = \max(\text{max\_vocab\_size})`$ via Section 3.5, yielding a clean intermediate Unigram vocabulary $`V_0`$ with Viterbi usage counts $`N(w)`$.
+2. **Pass 2**: Run classic BNLM ($`T=0`$) pre-segmentation and prune to the largest target piece count $`K_{\max}`$ via Section 3.5, yielding a clean intermediate Unigram vocabulary $`V_0`$ with Viterbi usage counts $`N(w)`$.
 3. **Analytic boundary estimation** (computed purely over $`V_0`$, with no extra corpus scan):
    - **BOW**: $`p_{\text{bow}}(b) = \dfrac{N_{\mathrm{pre}}(b) + 256\,p(b)}{\sum_{w \in V_0} N(w) + 256}`$, where $`N_{\mathrm{pre}}(b)`$ sums counts of words in $`V_0`$ starting with byte $`b`$ (the visit count of the 1-byte window $`(b)`$ below), smoothed with a Dirichlet prior proportional to the raw byte distribution $`p(b)`$;
    - **EOW (hierarchical suffix-backoff smoothing)**: for every byte position $`j`$ of each word $`w = c_1\cdots c_k`$ in $`V_0`$, define its **state context** $`h_j = c_{\max(1, j-n+1)}\cdots c_j`$ of length $`\min(j, n)`$ (isomorphic to the context key of DP state $`\min(j-1, n-1)`$: a word-initial prefix when $`|h| < n`$, and a rolling intra-word $`n`$-byte window when $`|h| = n`$). Let $`N_{\mathrm{pre}}(h) = \sum_{w,\, j:\, h_j = h} N(w)`$ be the total count of contiguous intra-word visits to window $`h`$, and $`N_{\mathrm{eow}}(h) = \sum_{w:\, h_k = h} N(w)`$ the count of words terminating at window $`h`$ (always $`0 \le N_{\mathrm{eow}}(h) \le N_{\mathrm{pre}}(h)`$; for $`|h| < n`$, $`N_{\mathrm{eow}}(h) = 0`$ simply means $`h \notin V_0`$). For lengths $`1`$ through $`n`$:
@@ -179,11 +211,11 @@ Here BOW/EOW denote **token-level word boundaries**, independent of the optional
 
 During the second pass (or the third pass with boundary calibration), the BNLM Viterbi tagger segments the corpus into millions of candidate fragments. Pruning aims to select at most $`K = \max(256, \text{max\_vocab\_size} - 3 - |\text{special}|)`$ pieces (reserving `<pad>`, `<bos>`, `<eos>`, and training-time special tokens, with a floor of the closed 256-byte alphabet) that minimize the global negative log-likelihood (NLL / BPB).
 
-Two challenges arise. First, initial pre-segmentation often splits genuine frequent words; a hard $`c_{\min}`$ cutoff at the outset permanently kills good words whose individual fragment counts have not yet accumulated. Second, pieces are coupled through count transfer and global renormalization, so truncating to $`K`$ in a single static step causes collateral damage and empty zero-count slots. BytePiece (since v0.9.1) therefore unifies count pre-filtering and deletion-NLL truncation into **a single trajectory that halves the candidate count $`n`$ each round**, redistributing every dropped piece's count to its Viterbi sub-pieces under the current retained vocabulary:
+Two challenges arise. First, initial pre-segmentation often splits genuine frequent words; a hard `min_count` cutoff at the outset permanently kills good words whose individual fragment counts have not yet accumulated. Second, pieces are coupled through count transfer and global renormalization, so truncating to $`K`$ in a single static step causes collateral damage and empty zero-count slots. BytePiece (since v0.9.1) therefore unifies count pre-filtering and deletion-NLL truncation into **a single trajectory that halves the candidate count $`n`$ each round**, redistributing every dropped piece's count to its Viterbi sub-pieces under the current retained vocabulary:
 
 1. **Initial redistribution**: Ensure all 256 single bytes are present, filter out over-length pieces ($`|w| > L_{\max}`$) and hapax fragments (count 1), and redistribute the dropped counts.
 2. **Coarse count-halving ($`n > S`$, where $`S = \max(256, 4K_{\max})`$ and $`K_{\max}`$ is the largest target size)**: Each round keeps the top $`\max(S, \lfloor n/2 \rfloor)`$ pieces by current count (single bytes always kept; ties break by longer piece, then lexicographical order) and redistributes dropped counts. The effective count quantile adapts automatically to corpus size and budget with no hardcoded rungs; since wasted pieces absorb no Viterbi mass, intermediate rounds skip full deduplication.
-3. **Floor filter & wasted-piece elimination (upon first reaching $`n \le S`$)**: Apply the user's $`c_{\min}`$ (`min_count`) floor with redistribution, then eliminate **wasted pieces**: build a Unigram model $`s(w) = \ln c_w - \ln \sum_{w'} c_{w'}`$ over the retained vocabulary and Viterbi-decode each piece $`w`$ itself. If the best segmentation of $`w`$ is not $`w`$ (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$), it can never win any segmentation; remove it, redistribute its count, and repeat until convergence.
+3. **Wasted-piece elimination (upon first reaching $`n \le S`$)**: Without any hard count cutoff, directly eliminate **wasted pieces**: build a Unigram model $`s(w) = \ln c_w - \ln \sum_{w'} c_{w'}`$ over the retained vocabulary and Viterbi-decode each piece $`w`$ itself. If the best segmentation of $`w`$ is not $`w`$ (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$), it can never win any segmentation; remove it, redistribute its count, and repeat until convergence.
 4. **Deletion-NLL refinement ($`n \to K`$)**: For each target $`K`$ (processed from largest to smallest when exporting multiple sizes in one run), while $`n > K`$, keep the top $`\max(K, \lfloor n/2 \rfloor)`$ pieces by the **exact global NLL increase $`\Delta\mathrm{NLL}(w)`$ caused by deleting them**, redistribute counts, run Stage 3 deduplication, and recompute scores until $`n = K`$.
 
 Let $`N = \sum_{w'} c_{w'}`$ and $`p_w = c_w / N`$. For each multi-byte piece $`w`$, find its best alternative segmentation $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ with the whole-piece edge forbidden (subword $`u`$ occurs $`m_u`$ times, $`\sum_u m_u = k`$). Deleting $`w`$ re-segments its $`c_w`$ occurrences into subwords, increasing the total token count to $`N + (k-1)c_w`$ and renormalizing all surviving probabilities. The exact total NLL increase is:
@@ -223,7 +255,7 @@ Since candidate start positions $`s`$ ending at $`e`$ are processed one by one, 
 
 By mathematical induction (reservoir sampling), once all start positions are processed, $`r(e)`$ selects start $`s`$ with probability exactly proportional to $`\exp(Z^{\log}(s) + \alpha s(c_{s+1}\cdots c_e))`$. Because the prefix $`c_1 \cdots c_s`$ was itself sampled independently by the same rule, backtracking from $`e = l`$ produces a full segmentation $`\boldsymbol{w}`$ drawn strictly from $`P(\boldsymbol{w}) \propto \exp(\alpha S(\boldsymbol{w}))`$.
 
-This is **perfect sampling**: it is exactly equivalent to enumerating all segmentations for Subword Regularization, while retaining the same $`\mathcal{O}(l \cdot m)`$ linear complexity as Viterbi decoding. Here $`l`$ is the full plain-text segment length between special tokens, so for any realistic input (up to the 1 GB safety cap), sampling is strictly equivalent to enumerating all segmentations of the entire segment for Subword Regularization.
+This is **perfect sampling**: it is exactly equivalent to enumerating all segmentations for Subword Regularization, while retaining the same $`\mathcal{O}(l \cdot L_{\max})`$ linear complexity as Viterbi decoding. Here $`l`$ is the full plain-text segment length between special tokens, so for any realistic input (up to the 1 GB safety cap), sampling is strictly equivalent to enumerating all segmentations of the entire segment for Subword Regularization.
 
 ---
 
@@ -236,3 +268,4 @@ This is **perfect sampling**: it is exactly equivalent to enumerating all segmen
 5. Kudo, T. [Subword Regularization: Improving Neural Network Translation Models with Multiple Subword Candidates](https://arxiv.org/abs/1804.10959), 2018.
 6. Goldwater, S., Griffiths, T. L., & Johnson, M. [Contextual Dependencies in Unsupervised Word Segmentation](https://aclanthology.org/P06-1085/), COLING-ACL 2006.
 7. Su, J. [From Substrings to Words: Boundary Calibration for Unsupervised Word Segmentation](https://kexue.fm/archives/12036), 2026. (in Chinese)
+8. Su, J. [A Scaling Law for the Count Threshold (`min_count='auto'`)](https://kexue.fm/archives/12042), 2026. (in Chinese)

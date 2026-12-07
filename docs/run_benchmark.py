@@ -189,6 +189,9 @@ class TreeRssMonitor:
 
 def train_worker(args):
     os.environ['RAYON_NUM_THREADS'] = str(args.threads)
+    auto_mc = str(args.min_count) == 'auto'
+    base_mc = 16 if auto_mc else int(args.min_count)
+    bp_mc = args.min_count if auto_mc and args.worker == 'bytepiece' else base_mc
     train_file = Path(args.slice_dir) / 'train_mix.jsonl'
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -199,7 +202,7 @@ def train_worker(args):
             from bytepiece import Trainer
             trainer = Trainer(order=6,
                               max_vocab_size=args.vocab_size,
-                              min_count=args.min_count,
+                              min_count=bp_mc,
                               boundary_calibration=not args.no_boundary_calibration)
             corpus = JsonlCorpus(train_file)
             t0 = time.perf_counter()
@@ -272,7 +275,7 @@ def train_worker(args):
             if args.worker == 'hf_bpe':
                 model = models.BPE(unk_token=None)
                 trainer = trainers.BpeTrainer(vocab_size=args.vocab_size,
-                                              min_frequency=args.min_count,
+                                              min_frequency=base_mc,
                                               initial_alphabet=alphabet,
                                               special_tokens=['<pad>', '<bos>', '<eos>'],
                                               show_progress=False)
@@ -724,7 +727,9 @@ def main():
     p.add_argument('--train-mb', type=int, default=32, help='training MB per domain (1:1:1 mix)')
     p.add_argument('--eval-mb', type=int, default=8, help='heldout MB per domain')
     p.add_argument('--vocab-size', type=int, default=50000)
-    p.add_argument('--min-count', type=int, default=16)
+    p.add_argument('--min-count',
+                   default='auto',
+                   help="'auto' for BytePiece (16 for other libraries), or a positive integer")
     p.add_argument('--no-boundary-calibration', action='store_true', help='classic 2-pass BNLM')
     p.add_argument('--threads', type=int, default=min(32, os.cpu_count() or 1))
     p.add_argument('--seed', type=int, default=42)

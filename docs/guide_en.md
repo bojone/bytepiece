@@ -53,7 +53,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
 ```
 
-> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more, increasing `min_count` to `16~64` accordingly).
+> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more); the default `min_count='auto'` scales the N-gram frequency threshold automatically with corpus size and target vocabulary.
 
 ---
 
@@ -83,7 +83,7 @@ class JsonlCorpus:
 | `order` | `6` | N-gram language model order (`1~7`); the default works well in most cases |
 | `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[100000, 50000]`) to export multiple sizes in one run |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
-| `min_count` | `2` | Minimum retained count (applied as a floor filter after coarse count-halving redistribution); increase to `16~64` for large corpora |
+| `min_count` | `'auto'` | Minimum N-gram count threshold for BNLM (applied only after Pass 1; candidate pruning uses no hard count cutoff); `'auto'` derives it from corpus bytes $`N_0`$ and target vocabulary $`K`$ (see [algorithm_en.md](algorithm_en.md) Section 3.3), or pass an `int >= 1` to fix it |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
 | `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
 | `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing, improve `B/Tok`, and lower `BPB`; `False` restores classic two-pass BNLM |
@@ -142,7 +142,7 @@ from bytepiece import Tokenizer
 tok = Tokenizer()  # without arguments, creates a tokenizer containing all 256 single bytes
 text = '今天天气不错'
 
-pieces = tok.tokenize(text)          # list[bytes]
+pieces = tok.tokenize(text)          # bytes for normal pieces, original str for registered AddedTokens
 ids = tok.encode(text)               # list[int]
 ids_iter = tok.encode(text, iter=True)  # lazy iterator
 assert tok.decode(ids) == text
@@ -460,7 +460,7 @@ Semantic mapping on export:
 | `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load from a count dict (optional pruning), JSON, binary buffer, or directory |
 | `save()` / `to_bytes()` / `save_pretrained()` | Save `.bpk` binary, inspectable JSON vocabularies, or full config directories |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |
-| `tokenize()` / `tokenize_batch()` | Return `bytes` piece sequences |
+| `tokenize()` / `tokenize_batch()` | Return piece sequences (`bytes` for normal pieces, `str` for Added Tokens) |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | Batch or streaming incremental decoding |
 | `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` | Piece/ID lookup and log-probability inspection |
 | `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | Register and query special tokens / atomic words |

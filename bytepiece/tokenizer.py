@@ -294,8 +294,7 @@ class Tokenizer(_core.CoreTokenizer):
         if any(not (isinstance(c, (int, np.integer)) and c > 0) for c in counts.values()):
             raise ValueError('prune=True requires positive integer counts')
         return _core.prune(counts, [len(counts) + FIRST_PIECE_ID + NUM_BYTES],
-                           max_piece_length=sys.maxsize,
-                           min_count=1)[0]
+                           max_piece_length=sys.maxsize)[0]
 
     def _init_config(self, **kwargs):
         if unknown := kwargs.keys() - self._DEFAULTS.keys():

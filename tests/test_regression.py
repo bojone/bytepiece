@@ -1,6 +1,6 @@
 """Bit-exact regression anchors guarding against unintended algorithmic drift.
-Checks an open-corpus .bpk SHA256 digest and spawn-pool pickling, and, when local WuDao
-fixtures are present, verifies pure-C++ training digests and legacy 80k encoding parity.
+Verifies open-corpus .bpk encoding, legacy JSON model compatibility, spawn-pool pickling,
+and pure-C++ training digests on an open 5,000-doc slice across calibration/unicode modes.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -18,28 +18,34 @@ import bytepiece
 from bytepiece import Tokenizer, Trainer, _core
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, WUDAO_00000, SAMPLE_DOCS
+from _common import OPEN_50K_BPK, OPEN_EVAL_DIR, MODEL_80K, SAMPLE_DOCS
 
 OPEN_SHA256 = '5f92cdaa3edf0374dd90077c08a66473e1a8847b88ecacc88bce0be65d4671af'
-# JSON and .bpk both score via libm log (math.log / std::log), exact across Python/NumPy versions.
-LEGACY_SHA256 = '4798bd61ad2d635af38005942c22c066e48d15791b96d0065de0387b550657b5'
-# WuDao 10k anchors (order=6, max_vocab_size=50000, min_count=32; classic 2-pass vs calibrated BOW/EOW):
-# pure-C++ piece:count digests and .bpk digests lock unified halving pruning + float64 scores (libm log).
-TRAIN_CLASSIC_SHA256 = {
-    True: '010f7c920c88b7e2f80b9b1265cf1d7647478cb1438aaaf286ecf1b47de67a51',
-    False: '8735e9ff9f678b6ac7bd477fce386e84607c97fcd2878e85072971506a38cce3',
-}
-TRAIN_CALIBRATED_SHA256 = {
-    True: '4ecd56b2424a233b35f9078c0f7eed689dd58fef23bb709e1a178bc88774b30c',
-    False: '09056694780a7aec1515e4f3424db2530c13966e8c6265138562ccd26d374821',
-}
-TRAIN_CLASSIC_BPK_SHA256 = {
-    True: '695eadbd05c8f0449569359dd7dfcdd8c2d6fe120614c12f835f621cf082180b',
-    False: '7cb202b96425fc4673bb03032f1790d8026c98cdc22efd393e899a601409a821',
-}
-TRAIN_CALIBRATED_BPK_SHA256 = {
-    True: 'b2d0cd8fca0d96c93c3b4200523ff15afaed1b202b0d2bfa0fd403b2f91b3aad',
-    False: '23aeb17dadd45184f27600323892885c40e4c33741bf51945afe504a7e5c4faa',
+# Legacy 80k JSON model over edge cases + the same 1,500 open docs (libm log, NumPy-independent).
+LEGACY_OPEN_SHA256 = '79b7103e6b61f47029b933c3939c204074d8f797a8bee176eea5a417ef616bef'
+EDGE_DOCS = [
+    '', '\n', '\n\nabc\n', 'abc\n\ndef\n\n', '今天天气不错', 'Hello, world! 123 ﬁｶﾞ 😀\x00', 'e\u0301',
+    'a' * 5000
+]
+# Open 5,000-doc slice (9,535,948 UTF-8 bytes) -> 5,000 vocab; keys: (min_count, bc, eu).
+# Locks BNLM counting, boundary calibration, unified pruning (no prune-stage min_count) & float64 scores.
+OPEN_TRAIN_ANCHORS = {
+    ('auto', False, True): ('42f23081fca4297097b9df24206e1da00687728303f6fb7596c84829be3f74f4',
+                            '992d32ab8052d38c961c2ab4385f6b880627ddbd0aa7e6cc3305efbf768c1461'),
+    ('auto', False, False): ('475ff0267bcb3f672b61842c1a7a2c660c6af695bb44ac0345db8cdc7545975c',
+                             '62adb45260024a3377591c8de25b82a80bb5c3acac258bd17b5b5f668711fa0e'),
+    ('auto', True, True): ('8225cf28f443bbd66ebe2657b6bb64373c7b700382680b19c2fdb95a664d4f66',
+                           'ab33768a8d7a97b640dbd590fd6aec2569308eea505756639692b4f5758ffe95'),
+    ('auto', True, False): ('53c1fccd0b5e33b6b7c94912f176f67ce937dd7d26077f477b59ca0e154e0064',
+                            'fe261c8f2d9105c46b1e8d7d6b6fc3f95090817394d1f73560528481efef8b72'),
+    (16, False, True): ('258e8cea1a34ee497043305453ab05699307fdc3f2d2d40b2064db332d27549a',
+                        '7cc98fd942ae0b572dcfd2e96c83cf1591e3e7f2c9c40b0bfa136a770ef92dd0'),
+    (16, False, False): ('c779ca2889d120b9804a19cacf762748975ff83e17811f35ed1c28c29c87b891',
+                         '836209c360f399f0ff3b6abd40bcf7bafdfdc3627ebc1e250f448b6ca4f228ca'),
+    (16, True, True): ('d5a045e2f30243f50a665a9373aec8b5cf8669ec3f03113f4144e699f66f81b5',
+                       '251657569dc79c9083023b633f9e75bf4735161e06019987bc9f10a574f3ae96'),
+    (16, True, False): ('11d8a1cce5b528fc284d926d66ffd61d02903065a707aae78c3e23cd8fedef7a',
+                        'fedd602a91f458d2877efb8fd27e13d75958d35764b9fefb9a8616ae38a5e596'),
 }
 
 
@@ -62,7 +68,7 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.9.1'
+    assert bytepiece.__version__ == '0.9.2'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():
@@ -80,54 +86,40 @@ if __name__ == '__main__':
             assert actual == [tok.encode(t) for t in docs[:100]]
         print('[open] Multiprocessing spawn + pickle OK!')
         ran += 1
+
+        if MODEL_80K.exists():
+            legacy = Tokenizer(str(MODEL_80K))
+            legacy_digest = digest_docs(legacy, EDGE_DOCS + docs)
+            assert legacy_digest == LEGACY_OPEN_SHA256, f'legacy 80k hash mismatch: {legacy_digest}'
+            print('[legacy] 80k JSON model on open docs SHA256 OK!')
+
+        with open(OPEN_EVAL_DIR / 'train_mix.jsonl', encoding='utf-8') as f:
+            train_docs = [json.loads(l)['text'] for _, l in zip(range(5000), f)]
+        for (mc, bc, eu), (exp_pieces, exp_bpk) in OPEN_TRAIN_ANCHORS.items():
+            kw = dict(order=6, min_count=mc, ensure_unicode=eu, boundary_calibration=bc)
+            t0 = time.perf_counter()
+            core_mc = 0 if mc == 'auto' else mc
+            raw = _core.train(train_docs, [5000],
+                              workers=32,
+                              order=6,
+                              min_count=core_mc,
+                              ensure_unicode=eu,
+                              boundary_calibration=bc)[0]
+            bpk = Tokenizer(dict(raw)).to_bytes()
+            assert digest_pieces(dict(raw)) == exp_pieces, f'pieces mismatch ({mc}, {bc}, {eu})'
+            assert hashlib.sha256(bpk).hexdigest() == exp_bpk, f'bpk mismatch ({mc}, {bc}, {eu})'
+            tok = Trainer(max_vocab_size=5000, **kw).train(train_docs, workers=4, verbose=False)
+            assert tok.to_bytes() == bpk
+            tok_sp = Trainer(max_vocab_size=5000, special_tokens=['<x>'],
+                             **kw).train(train_docs[:500], workers=4, verbose=False)
+            assert tok_sp.vocab_size <= 5000 and tok_sp.special_tokens['<x>'] == 3
+            print(f'[open-train] mc={mc} bc={bc} eu={eu}: {len(raw)} pieces OK '
+                  f'({time.perf_counter() - t0:.2f}s)')
     else:
         print('[skip] open anchor cache missing (run docs/run_benchmark.py to regenerate)')
-
-    if MODEL_80K.exists() and WUDAO_00000.exists():
-        tok = Tokenizer(str(MODEL_80K))
-        with open(WUDAO_00000, encoding='utf-8') as f:
-            texts = [json.loads(l)['content'] for _, l in zip(range(10000), f)]
-        edge = [
-            '', '\n', '\n\nabc\n', 'abc\n\ndef\n\n', '今天天气不错', 'Hello, world! 123 ﬁｶﾞ 😀\x00',
-            'e\u0301', 'a' * 5000
-        ]
-        digest = digest_docs(tok, edge + texts)
-        print(f'[legacy] 10008 WuDao docs SHA256: {digest}')
-        assert digest == LEGACY_SHA256, f'legacy-vocab inference hash mismatch: {digest}'
-
-        nb = sum(len(t.encode()) for t in texts)
-        t0 = time.perf_counter()
-        for t in texts:
-            tok.encode(t)
-        speed = nb / (time.perf_counter() - t0) / 1e6
-        print(f'[legacy] Single-thread encode speed: {speed:.2f} MB/s')
-
-        train_tables = ((False, TRAIN_CLASSIC_SHA256, TRAIN_CLASSIC_BPK_SHA256),
-                        (True, TRAIN_CALIBRATED_SHA256, TRAIN_CALIBRATED_BPK_SHA256))
-        for bc, table, bpk_table in train_tables:
-            for eu, expected in table.items():
-                kw = dict(order=6, min_count=32, ensure_unicode=eu, boundary_calibration=bc)
-                raw = _core.train(texts, [50000], workers=32, **kw)[0]
-                digest = digest_pieces(dict(raw))
-                assert digest == expected, f'training hash mismatch (bc={bc}, eu={eu}): {digest}'
-                bpk_digest = hashlib.sha256(Tokenizer(dict(raw)).to_bytes()).hexdigest()
-                expected_bpk = bpk_table[eu]
-                assert bpk_digest == expected_bpk, f'bpk mismatch (bc={bc}, eu={eu}): {bpk_digest}'
-                print(f'[legacy] Train 10k (bc={bc}, eu={eu}): {len(raw)} pieces OK')
-                sub = texts[:1000]
-                sub_raw = _core.train(sub, [5000], workers=4, **kw)[0]
-                tok = Trainer(max_vocab_size=5000, **kw).train(sub, workers=4, verbose=False)
-                assert tok.to_bytes() == Tokenizer(dict(sub_raw)).to_bytes()
-                tok_sp = Trainer(max_vocab_size=5000, special_tokens=['<x>'], **kw)
-                tok_sp = tok_sp.train(sub, workers=4, verbose=False)
-                assert tok_sp.vocab_size <= 5000 and tok_sp.special_tokens['<x>'] == 3
-        ran += 1
-    else:
-        print('[skip] legacy WuDao corpus/model not present')
 
     if not ran:
         tok = Trainer(max_vocab_size=500, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
         for d in SAMPLE_DOCS:
             assert tok.decode(tok.encode(d)) == unicodedata.normalize('NFC', d)
-        print('[fallback] Offline mini-train roundtrip OK!')
     print('ALL REGRESSION CHECKS PASSED!')

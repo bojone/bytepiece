@@ -35,13 +35,13 @@ int main() {
         bnlm_count_chunk(ng, true, (const uint8_t*)s.data(), s.size(), slocal, counter, routes);
         counter.flush_local(slocal);
 
-        PieceCounts ref = cpp_prune(counter.extract(), {262}, 36, 1, 4)[0];
+        PieceCounts ref = cpp_prune(counter.extract(), {262}, 36, 4)[0];
         ng.calibrate_boundaries(ref, 4);
         ng.has_boundaries = true;
         ShardedPieceCounter recounted;
         bnlm_count_chunk(ng, true, (const uint8_t*)s.data(), s.size(), slocal, recounted, routes);
         recounted.flush_local(slocal);
-        cpp_prune(recounted.extract(), {262}, 36, 1, 4);
+        cpp_prune(recounted.extract(), {262}, 36, 4);
     }
     printf("Pure C++ loop done.\n");
     return 0;

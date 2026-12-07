@@ -6,6 +6,16 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [0.9.2] - 2026-12-07
+
+### Algorithm & Training
+- **Adaptive BNLM count threshold (`Trainer(min_count='auto')`, new default)**: Grounded in the signal-to-noise tradeoff of BNLM candidate generation, N-gram survival scaling $`D(N_0, m) \propto N_0^a / m^b`$, and Heaps' vocabulary law $`K \propto D^c`$, the engine derives the parameter-free threshold $`m = \operatorname{round}\big(\max(2, \sqrt{N_0 / K})\big)`$ right after Pass 1 with zero extra corpus scans (see [algorithm_en.md](algorithm_en.md) Section 3.3 and the [blog post](https://kexue.fm/archives/12042)):
+  - **Consistently lower BPB across scales and domains**: Across 96 MB–3.65 GB mixed corpora (50k/100k/200k), ZH/EN/JA/RU/Math/Code single domains, and a 10 GB validation run (exporting 50k–200k in one pass), `BPB` drops by **0.49%–2.61%** over the old default `min_count=2`; across 14 exact training runs, mean regret relative to each task's best sampled $`m`$ is just **0.040%**;
+  - **Faster, leaner, and tuning-free**: On same-harness open benchmarks (96 / 300 / 900 MB), training speeds up by **33% / 35% / 28%** over `0.9.1` (**5.65 / 12.72 / 39.99 s**) with **11% / 24% / 15%** lower peak RSS, while Mixed `B/Tok` improves at all three scales (**4.661 / 4.659 / 5.276**). Tiny corpora fall back to `2`.
+- **Remove `min_count` cutoff from candidate pruning**: Once coarse count-halving redistribution reaches $`4K_{\max}`$, pruning no longer applies a `min_count` floor; it directly runs wasted-piece elimination and switches to exact deletion-$`\Delta\mathrm{NLL}`$ selection. `min_count` is thus clarified to control **only the BNLM N-gram minimum count**, and `_core.prune` drops its `min_count` parameter. Regression anchors now use open-corpus slices exclusively (no longer relying on the non-public WuDao 10k set).
+
+---
+
 ## [0.9.1] - 2026-12-05
 
 ### Algorithm & Training
@@ -51,9 +61,9 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ### Algorithm & Training
 - **Vocabulary truncation upgraded to the exact deletion-NLL criterion ($`\Delta\mathrm{NLL}`$)**: Truncation beyond `max_vocab_size` no longer cuts by raw frequency in one shot. For each candidate piece, the best alternative segmentation is found with its whole-piece edge forbidden, and the exact total NLL increase $`\Delta\mathrm{NLL}(w)`$ from deleting it (including subword count transfer and global renormalization) is evaluated. Pieces are kept in descending $`\Delta\mathrm{NLL}`$ over 4 geometric rounds with per-round count redistribution:
-  - **Lower BPB at every scale**: Mixed BPB drops from **2.9798 → 2.9629 (-0.57%)** at 96 MB (50k), **2.9311 → 2.8943 (-1.26%)** at 300 MB (50k), and **2.8069 → 2.7702 (-1.31%)** at 900 MB (100k); on 10 GB, the 50k / 100k / 150k / 200k tiers improve by **2.21% / 1.48% / 1.13% / 0.91%** (50k reaches **2.8103**), with simultaneous gains across ZH, EN, and Code;
+  - **Lower BPB at every scale**: Mixed BPB drops from **2.9798 → 2.9629 (-0.57%)** at 96 MB (50k), **2.9311 → 2.8943 (-1.26%)** at 300 MB (50k), and **2.8069 → 2.7904 (-0.59%)** at 900 MB (100k); on 10 GB, the 50k / 100k / 150k / 200k tiers improve by **2.21% / 1.48% / 1.13% / 0.91%** (50k reaches **2.8103**), with simultaneous gains across ZH, EN, and Code;
   - **Full slot utilization & speed**: Progressive redistribution eliminates newly redundant pieces, filling target vocabularies exactly (e.g., 50,000 / 100,000); training takes **3.14 s** at 96 MB (**957 MB** peak RSS), **7.82 s** at 300 MB, and **22.65 s** at 900 MB;
-  - **Metric trade-off**: Prioritizing BPB shifts a small fraction of slots from short symbol pairs with very cheap subtokens (e.g., `'= '`) toward longer words with costlier subtokens, slightly trimming uniform compression (`B/Tok`) versus `0.8.2` (96 MB mixed 4.467 → 4.365; 900 MB 5.019 → 4.984) while remaining well ahead of all baselines;
+  - **Metric trade-off**: Prioritizing BPB shifts a small fraction of slots from short symbol pairs with very cheap subtokens (e.g., `'= '`) toward longer words with costlier subtokens, slightly trimming uniform compression (`B/Tok`) versus `0.8.2` (96 MB mixed 4.467 → 4.365; 900 MB 5.019 → 4.923) while remaining well ahead of all baselines;
   - **Regression anchor fix**: Restored `LEGACY_SHA256` in `test_regression.py` to `477be14c...` (the `np.log` JSON-loading path; an intermediate commit had mistakenly recorded the `std::log` hash, which differs only on a 1-ULP `ppp` tie).
 
 ### Optimizations & Simplifications

@@ -143,6 +143,9 @@ def test_trainer_params(tmp):
     raises(ValueError, lambda: Trainer(order=8), 'Trainer order=8')
     raises(ValueError, lambda: Trainer(max_piece_length=-1), 'Trainer negative max_piece_length')
     raises(ValueError, lambda: Trainer(max_piece_length=math.nan), 'Trainer NaN max_piece_length')
+    for bad_mc in (0, -1, 1.5, 'bad', None):
+        raises(ValueError, lambda: Trainer(min_count=bad_mc),
+               f'Trainer invalid min_count={bad_mc!r}')
     raises(TypeError, lambda: Trainer().train((x for x in docs), verbose=False),
            'Trainer one-shot generator')
 
@@ -165,6 +168,29 @@ def test_trainer_params(tmp):
     raises(OverflowError, lambda: _core.prune(VOCAB, [300], max_piece_length=-1),
            'prune negative max_piece_length')
     ok('Trainer(boundary_calibration=True/False) & stateless _core.train parity/validation')
+
+    assert Trainer().min_count == 'auto'
+    assert Trainer(min_count=np.int64(2)).min_count == 2
+    t_small_auto = Trainer(max_vocab_size=400).train(docs, verbose=False)
+    assert t_small_auto.to_bytes() == toks[0].to_bytes()
+    for n, k, expected in [
+        (0, 10000, 2),
+        (1000, 10000, 2),
+        (96_151_981, 50_000, 44),
+        (96_151_981, 100_000, 31),
+        (300_005_403, 50_000, 77),
+        (900_019_660, 100_000, 95),
+        (3_650_008_731, 50_000, 270),
+        (9_892_954_471, 200_000, 222),
+    ]:
+        assert _core.auto_min_count(n, k) == expected
+    big_docs = ['今天天气不错123，我们去散步。\n'] * 6000
+    n_big = sum(len(s.encode()) for s in big_docs)
+    assert _core.auto_min_count(n_big, 300) > 2
+    auto_raw = _core.train(big_docs, [300], min_count=0, workers=4)
+    auto_tr = Trainer(max_vocab_size=300).train(big_docs, workers=1, verbose=False)
+    assert Tokenizer(dict(auto_raw[0])).to_bytes() == auto_tr.to_bytes()
+    ok("Trainer(min_count='auto') scaling, tiny-corpus parity & multi-thread determinism")
 
 
 def test_tokenizer_init_and_serialization(tmp):
