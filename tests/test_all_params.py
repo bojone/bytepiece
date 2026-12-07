@@ -45,7 +45,11 @@ def test_prune_option(tmp):
     p = os.path.join(tmp, 'ext.bpk')
     t.save(p)
     assert Tokenizer(p).decode(Tokenizer(p).encode('你好hello ab')) == '你好hello ab'
+    raises(ValueError, lambda: Tokenizer(list(counts.items())), 'Tokenizer with list')
     raises(ValueError, lambda: Tokenizer(list(counts.items()), prune=True), 'prune=True with list')
+    mixed_keys = {'a': 30, b'a': 1, 'ab': 5}
+    assert Tokenizer(mixed_keys).piece_count(b'a') == 31
+    assert Tokenizer(mixed_keys, prune=True).piece_count(b'a') == 31
     ok('Tokenizer(prune=True) removes wasted pieces & saves .bpk')
 
     import json

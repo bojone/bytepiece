@@ -19,7 +19,6 @@ import mmap as _mmap
 import unicodedata
 from builtins import iter as _iter
 from base64 import b64decode, b64encode
-from collections import Counter
 from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
@@ -178,6 +177,14 @@ def _to_bytes(piece):
     return piece.encode() if isinstance(piece, str) else piece
 
 
+def _merge_counts(items):
+    counts = {}
+    for p, c in items:
+        p = _to_bytes(p)
+        counts[p] = counts.get(p, 0) + c
+    return counts
+
+
 _GENERATION_EXT = None
 
 
@@ -288,13 +295,15 @@ class Tokenizer(_core.CoreTokenizer):
             raise ValueError('prune=True requires a piece-count dict')
         first = next(iter(pieces.values()), None)
         if isinstance(first, (list, tuple)):
-            counts = {(b64decode(k) if isinstance(k, str) else k): v[-1] for k, v in pieces.items()}
+            items = ((b64decode(k) if isinstance(k, str) else k, v[-1]) for k, v in pieces.items())
         else:
-            counts = {_to_bytes(p): c for p, c in pieces.items()}
+            items = pieces.items()
+        counts = _merge_counts(items)
         if any(not (isinstance(c, (int, np.integer)) and c > 0) for c in counts.values()):
             raise ValueError('prune=True requires positive integer counts')
-        return _core.prune(counts, [len(counts) + FIRST_PIECE_ID + NUM_BYTES],
-                           max_piece_length=sys.maxsize)[0]
+        pruned = _core.prune(counts, [len(counts) + FIRST_PIECE_ID + NUM_BYTES],
+                             max_piece_length=sys.maxsize)
+        return dict(pruned[0])
 
     def _init_config(self, **kwargs):
         if unknown := kwargs.keys() - self._DEFAULTS.keys():
@@ -311,14 +320,14 @@ class Tokenizer(_core.CoreTokenizer):
 
     @staticmethod
     def _build_items(pieces):
-        vals = next(iter(pieces.values()), None) if isinstance(pieces, dict) else None
+        if not isinstance(pieces, dict):
+            raise ValueError('pieces must be a {piece: count} dict')
+        vals = next(iter(pieces.values()), None)
         if isinstance(vals, (list, tuple)):
             decoded = [(b64decode(k) if isinstance(k, str) else k, int(v[0]), v[-1])
                        for k, v in pieces.items()]
         else:
-            counts = Counter()
-            for p, c in pieces.items() if isinstance(pieces, dict) else pieces:
-                counts[_to_bytes(p)] += c
+            counts = _merge_counts(pieces.items())
             pairs = sorted(counts.items(), key=lambda t: (len(t[0]), t[0]))
             decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pairs)]
         if any(not 0 < c < float('inf') for _, _, c in decoded):

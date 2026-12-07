@@ -46,11 +46,14 @@ def test_byte_and_vocab_fuzz(iters=3000):
     for it in range(iters):
         vocab = rand_vocab(rng)
         if it % 3 == 0:
-            pairs = [(k, v) for k, v in vocab.items()]
-            if pairs:
-                pairs += [rng.choice(pairs) for _ in range(5)]
-            rng.shuffle(pairs)
-            tok = Tokenizer(pairs)
+            mixed = {}
+            for k, v in vocab.items():
+                try:
+                    k = k.decode() if rng.random() < 0.5 else k
+                except UnicodeDecodeError:
+                    pass
+                mixed[k] = v
+            tok = Tokenizer(mixed)
         else:
             tok = Tokenizer(vocab)
 

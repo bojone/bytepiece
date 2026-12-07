@@ -157,7 +157,7 @@ assert tok.ids_to_pieces(ids) == pieces
 print(tok.piece_score(pieces[0]))    # log-probability log(p) of the piece
 ```
 
-Encoding accepts either `str` (normalized to NFC and encoded as UTF-8 automatically) or raw `bytes`. Constructing `Tokenizer` from a `[(piece, count), ...]` list merges counts of duplicate pieces; counts must be positive and finite, and passing an empty dict `{}` yields a tokenizer with only the three built-in meta tokens `0/1/2`.
+Encoding accepts either `str` (normalized to NFC and encoded as UTF-8 automatically) or raw `bytes`. Building a `Tokenizer` directly from an in-memory vocabulary requires a `{piece: count}` dict (`str` or `bytes` keys, positive finite values; `list` inputs are rejected), and passing an empty dict `{}` yields a tokenizer with only the three built-in meta tokens `0/1/2`.
 
 ### 2. Deterministic Viterbi vs. Stochastic Sampling (`alpha`)
 

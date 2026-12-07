@@ -171,7 +171,7 @@ def check_repo(root=REPO):
         parsed[rel] = blocks
     for rel, blocks in sorted(parsed.items()):
         parts = Path(rel).parts
-        if len(parts) > 1 and parts[0] not in ('docs', 'tests'):
+        if len(parts) > 1 and parts[0] not in ('docs', 'models', 'tests'):
             continue
         if rel.endswith('_en.md'):
             if rel[:-6] + '.md' not in parsed:

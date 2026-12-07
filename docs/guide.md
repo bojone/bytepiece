@@ -157,7 +157,7 @@ assert tok.ids_to_pieces(ids) == pieces
 print(tok.piece_score(pieces[0]))    # 该词片的对数概率 log(p)
 ```
 
-编码输入可以是 `str`（自动做 NFC 归一化后转 UTF-8）或原始 `bytes`。构建 `Tokenizer` 时传入 `[(piece, count), ...]` 列表会自动合并重复词片的频次；频次必须为正有限数，传入空字典 `{}` 则得到仅含 `0/1/2` 三个内置元符号的分词器。
+编码输入可以是 `str`（自动做 NFC 归一化后转 UTF-8）或原始 `bytes`。直接从内存词表构建 `Tokenizer` 时须传入 `{词片: 频次}` 字典（键支持 `str` 或 `bytes`，值为正有限数，不接受 `list`），传入空字典 `{}` 则得到仅含 `0/1/2` 三个内置元符号的分词器。
 
 ### 2. 确定性 Viterbi 与随机采样（`alpha`）
 

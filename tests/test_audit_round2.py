@@ -1,7 +1,7 @@
 """Targeted regression tests for state management and vocabulary edge cases.
 Verifies batch error indices reset across calls, removed added tokens clear caches and
-piece slots, empty/mixed/duplicate vocabularies behave consistently, and exact deletion-NLL
-pruning matches a pure-Python mathematical reference.
+piece slots, empty/mixed vocabularies and list-input rejection behave consistently, and
+exact deletion-NLL pruning matches a pure-Python mathematical reference.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -85,14 +85,17 @@ def test_build_items_and_order1():
 
     t_mixed = Tokenizer({'你好': 10, b'hello': 20})
     assert t_mixed.decode(t_mixed.encode('你好hello')) == '你好hello'
-    t_dup = Tokenizer([(b'a', 5), (b'a', 3), (b'ab', 2)])
-    assert t_dup.piece_score(b'a') > t_dup.piece_score(b'ab')
+    try:
+        Tokenizer([(b'a', 5), (b'ab', 2)])
+        raise AssertionError('expected ValueError for list pieces')
+    except ValueError as e:
+        assert 'dict' in str(e)
 
     docs = ['今天天气不错，我们一起去公园散步。', '今天天气真好！'] * 30
     tk = Trainer(order=1, max_vocab_size=300, min_count=2).train(docs, workers=4, verbose=False)
     for d in docs[:5]:
         assert tk.decode(tk.encode(d)) == d
-    print('PASS 3. Empty/mixed/dup piece inputs & BNLM order=1 training roundtrip')
+    print('PASS 3. Empty/mixed piece dicts, list rejection & BNLM order=1 training roundtrip')
 
 
 def _ref_prune_nll(pieces, sizes, max_len):

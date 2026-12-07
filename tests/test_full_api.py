@@ -123,11 +123,11 @@ def test_tokenizer_loading_and_serialization(tmp):
     with open(model_path, encoding="utf-8") as f:
         raw_dict = json.load(f)
     tok_dict = Tokenizer(raw_dict)
-    pair_items = [(tok_path.id_to_piece(i), 1) for i in range(3, min(500, tok_path.vocab_size))]
-    tok_pairs = Tokenizer(pair_items)
+    count_dict = {tok_path.id_to_piece(i): 1 for i in range(3, min(500, tok_path.vocab_size))}
+    tok_counts = Tokenizer(count_dict)
     assert tok_dict.encode(text) == tok_path.encode(text)
-    assert tok_pairs.vocab_size == len(pair_items) + 3
-    ok("Tokenizer(dumped dict & (bytes, count) list)")
+    assert tok_counts.vocab_size == len(count_dict) + 3
+    ok("Tokenizer(dumped JSON dict & {bytes: count} dict)")
 
     bpk = os.path.join(tmp, "m.bpk")
     tok_path.save(bpk)
@@ -431,8 +431,8 @@ def test_cross_line_chunks():
     assert all(tok.decode(ids) == doc for ids, doc in zip(s1, long_docs))
 
     huge_piece = '超长'.encode() * 150  # 900 bytes > 255: falls back to int32 node backpointers
-    base = [(bytes([i]), 1) for i in range(256)]
-    htok = Tokenizer([(huge_piece, 1000), ('超长', 50), ('尾', 50)] + base)
+    base = {bytes([i]): 1 for i in range(256)}
+    htok = Tokenizer({huge_piece: 1000, '超长': 50, '尾': 50, **base})
     hids = htok.encode(huge_piece.decode() * 3 + '尾')
     assert htok.ids_to_pieces(hids) == [huge_piece] * 3 + ['尾'.encode()]
     assert htok.decode(hids) == huge_piece.decode() * 3 + '尾'
