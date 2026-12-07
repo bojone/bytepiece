@@ -22,26 +22,36 @@ int main() {
         for (int i = 0; i < 800; ++i) s += "hello 今天天气\n    ";
         unigram_decode<false, true, false, true>(trie, (const uint8_t*)s.data(), int32_t(s.size()), seg, ids, &offs);
 
-        ShardedNGramModel ng(6);
-        FlatU64Map local(LOCAL_NGRAM_CAP);
-        uint64_t lb = 0;
-        count_ngrams_chunk<6>(ng, 6, (const uint8_t*)s.data(), s.size(), local, lb);
-        ng.flush_local(local, lb);
-        ng.prune(1, 4);
+        for (int dir = 0; dir < 4; ++dir) {
+            ShardedNGramModel ng(6, dir);
+            FlatU64Map local(LOCAL_NGRAM_CAP);
+            uint64_t lb = 0;
+            count_ngrams_chunk<6>(ng, 6, (const uint8_t*)s.data(), s.size(), local, lb);
+            ng.flush_local(local, lb);
+            ng.prune(1, 4);
 
-        ShardedPieceCounter counter;
-        FlatStrMap slocal(LOCAL_PIECE_CAP);
-        std::vector<uint8_t> routes;
-        bnlm_count_chunk(ng, true, (const uint8_t*)s.data(), s.size(), slocal, counter, routes);
-        counter.flush_local(slocal);
-
-        PieceCounts ref = cpp_prune(counter.extract(), {262}, 36, 4)[0];
-        ng.calibrate_boundaries(ref, 4);
-        ng.has_boundaries = true;
-        ShardedPieceCounter recounted;
-        bnlm_count_chunk(ng, true, (const uint8_t*)s.data(), s.size(), slocal, recounted, routes);
-        recounted.flush_local(slocal);
-        cpp_prune(recounted.extract(), {262}, 36, 4);
+            auto raw_pass = [&](bool backward) {
+                ShardedPieceCounter counter;
+                FlatStrMap slocal(LOCAL_PIECE_CAP);
+                std::vector<uint8_t> routes;
+                if (backward) bnlm_count_chunk<true>(ng, true, (const uint8_t*)s.data(), s.size(), slocal, counter, routes);
+                else bnlm_count_chunk<false>(ng, true, (const uint8_t*)s.data(), s.size(), slocal, counter, routes);
+                counter.flush_local(slocal);
+                return counter.extract();
+            };
+            auto pass = [&]() {
+                if (dir < 2) return raw_pass(dir == 1);
+                PieceCounts cf, cb;
+                cpp_prune(raw_pass(false), {262}, 36, 4, &cf);
+                cpp_prune(raw_pass(true), {262}, 36, 4, &cb);
+                return fuse_coarse_pools(std::move(cf), std::move(cb), dir == 3);
+            };
+            PieceCounts ref = cpp_prune(pass(), {262}, 36, 4, nullptr, dir >= 2)[0];
+            if (dir != 1) ng.calibrate_boundaries<false>(ref, 4);
+            if (dir != 0) ng.calibrate_boundaries<true>(ref, 4);
+            ng.has_boundaries = true;
+            cpp_prune(pass(), {262}, 36, 4, nullptr, dir >= 2);
+        }
     }
     printf("Pure C++ loop done.\n");
     return 0;

@@ -100,12 +100,16 @@ std::reverse(out.begin() + old_size, out.end());
 
 训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去冗用的 `_core.prune`（由 `Tokenizer(..., prune=True)` 调用）对称；Python 侧只负责参数校验、包装带进度条的可重复迭代视图 `_Corpus`，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后，直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。
 
-所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束：
-1. **第 1 遍（N-gram 统计）**：在局部作用域内创建 `ShardedNGramModel model`，经 `feed_texts_pipeline` 统计 N-gram，随后释放 GIL 执行 `model.prune`；
-2. **第 2 遍（经典 BNLM）与边界校准**（默认 `boundary_calibration=True`）：在内层花括号作用域中用 `init_counter` 跑经典 BNLM（$`T_{u,v}=0`$），提取候选池并释放 GIL 调 `cpp_prune` 剪出 `max(sizes)`（保底覆盖 3 个元符号 + 256 单字节）的初版词表 $`V_0`$；离开该作用域时 `init_counter` 自动析构，**在最终重切前释放未剪枝 Arena 以压低峰值内存**；随后释放 GIL 调 `model.calibrate_boundaries(ref)` 并置 `has_boundaries = true`；
-3. **第 3 遍（校准 BNLM）与统一剪枝**：复用同一个 `bnlm_pass` 以校准后的 BOW/EOW 权重重切语料生成候选池；提取候选频次后离开外层作用域，`model`（N-gram 与 EOW 表）与候选计数器一并析构，最后由 `run_prune` 释放 GIL 执行多尺寸统一二分渐进剪枝并返回结果。
+所有阶段调度与内存生命周期都由 C++ 局部作用域（RAII）精确管理，不存在跨调用的中间状态或顺序约束。`direction` 取值为 `0='l2r'`、`1='r2l'`、`2='bi-am'`、`3='bi-gm'`。核心收集函数 `collect()` 按模式分两条路径：
+- **单向（L2R / R2L）**：在局部作用域内创建 `ShardedPieceCounter` 跑一遍 `bnlm_pass`，返回 `counter.extract()` 时立即析构计数器（`extract()` 预分配输出并逐分片释放底层数组与 Arena，压低峰值内存）；
+- **双向（BI-AM / BI-GM）**：依次调用 `coarse_pass(false)` 与 `coarse_pass(true)`——每个方向独立跑一遍 `bnlm_pass` 后，立即释放原始计数器 Arena 并调 `cpp_prune(..., &coarse)` 粗筛+去冗至 $`4K_{\max}`$，**全程不驻留正反并集的原始噪声池**；随后由 `fuse_coarse_pools(fwd, bwd, geometric)` 将两份收敛词表按字典序线性合并（`bi-am` 求和、`bi-gm` 取 $`\lfloor\sqrt{(C_L+1)(C_R+1)}-1\rfloor`$）。反向发射查表经 `reverse_ngram_key`（`bswap64` 右移后直接拼回长度头，省去冗余高位掩码）映射到共享正向子串表。（注：粗剪枝阶段受内存带宽限制，且单趟融合扫描或双方向并行粗剪都会导致两份原始候选池同时驻留、使大语料峰值内存近乎翻倍，因此刻意保持逐方向顺序执行。）
 
-若传入 `boundary_calibration=False`，则跳过第 2 步的校准与第 3 遍重切，退回经典两遍 BNLM 流程（剪枝仍采用统一二分渐进剪枝）。
+整体流程：
+1. **第 1 遍（N-gram 统计）**：创建 `ShardedNGramModel model(ord, direction)`，经 `feed_texts_pipeline` 统计共享子串频次表，随后释放 GIL 执行 `model.prune`；
+2. **初版预分词与边界校准**（默认 `boundary_calibration=True`）：调用 `collect()` 获取初版候选，释放 GIL 调 `cpp_prune` 剪出 `max(sizes)`（保底覆盖 3 个元符号 + 256 单字节）的共享初版词表 $`V_0`$；随后在 $`V_0`$ 上按方向分别调用 `model.calibrate_boundaries<false>(ref)` / `calibrate_boundaries<true>(ref)`，并置 `has_boundaries = true`；
+3. **校准预分词与统一剪枝**：再次调用 `collect()` 以校准后的边界权重重切语料；离开外层作用域时 `model` 析构，最后由 `run_prune` 释放 GIL 执行多尺寸统一二分渐进剪枝并返回结果。
+
+若传入 `boundary_calibration=False`，则跳过第 2 步直接执行一次 `collect()` 并剪枝（单向两遍、双向三遍）。默认 `direction='l2r'` 的训练结果与 `0.9.2` 严格逐位一致。
 
 ### 1. 流式多线程流水线（`feed_texts_pipeline`，`_core.cpp`）
 
@@ -120,12 +124,11 @@ std::reverse(out.begin() + old_size, out.end());
 - **开放寻址**：泛型模板 `FlatMap<Entry>` 统一实现线性探测与扩容（负载因子 0.7），N-gram 表（`U64Entry`，16 字节单缓存行槽位）与候选词表（`StrEntry`）共用同一套内核，热路径全部内联。默认 `order=6` 通过模板参数 `count_ngrams_chunk<6>` 在编译期完全展开内层循环。
 - **本地缓冲 + 256 分片全局表（`ShardedTable<Map>`）**：每个线程持有固定大小（$`2^{17}`$ 槽）的本地表，每 256 字节预检一次容量，热循环内使用无分支 `add_fast`。刷出时由通用模板 `ShardedTable<Map>::flush_local` 按 `Map::shard_of(entry)` 聚合后逐分片加锁合并（N-gram 表与候选词表共用同一套分片逻辑），每次刷出最多 256 次锁。
 - **自适应频次阈值（`auto_min_count`）**：当 `Trainer(min_count='auto')`（向 `_core.train` 传入 `min_count=0`）时，第 1 遍统计结束后直接利用已有的 `model.total_bytes`（$`N_0`$）与最大目标词数 $`K_{\max}`$ 按 $`\mathrm{round}(\max(2, \sqrt{N_0 / K_{\max}}))`$ 计算 BNLM 的 N-gram 阈值（推导见 [algorithm.md](algorithm.md) 3.3 节），无需额外扫描语料。
-- **原地剪枝与降序条件概率（`ShardedNGramModel::prune`）**：并行过滤低于 `min_count` 的项并原地改写为 `log(count)`；随后按阶数 $`n \to 2`$ 降序，用 `pack_ngram(k >> 8, len - 1)` 取出**前缀键**并减去其 `log(count)`，无锁并行且避免读写冲突。
-- **边界概率校准建表（`ShardedNGramModel::calibrate_boundaries`，v0.9.0 起）**：直接在初版词表 $`V_0`$ 上解析统计，无需再扫语料：
-  - **双表并行计数**：每个线程持有两个 $`2^{14}`$ 槽的本地表 `tot`（前缀经过频次 $`N_{\mathrm{pre}}(h)`$）与 `end`（词尾结束频次 $`N_{\mathrm{eow}}(h)`$），达到阈值或结束时经 `flush_local` 刷入全局 256 分片表。遍历词 $`w`$ 时用滚动窗口 `w = (w << 8) | byte` 生成键 `pack_ngram(w, min(order, i + 1))`——词内前 `order` 字节累计**词首前缀**，之后累计**词内滚动 `order` 字节窗口**，与 DP 状态 `j` 的上下文键 `(w >> 8, j + 1)` 严格同构；
-  - **BOW 原地覆写**：`prune()` 后 `table` 的 256 个 1-gram 槽位存的是无条件对数概率 $`\ln p(b)`$，校准时直接用 `exp(bits_to_double(e.count))` 取回 $`p(b)`$ 作为 Dirichlet 先验，原地改写为 $`\ln\frac{N_{\mathrm{pre}}(b) + 256\,p(b)}{n_{\mathrm{tok}} + 256}`$，**零额外内存**；
-  - **按阶无锁 EOW 递推**：先由 $`q_0 = \mathrm{clamp}(n_{\mathrm{tok}} / n_{\mathrm{byte}}, 10^{-4}, 0.9999)`$ 算出兜底先验 `prior_le / prior_lc`；再按阶数 `len = 1..order` 升序构建 `eow_len[len]`，第 `len` 阶并行写自身分片时，仅通过 `lookup_eow` 只读已定稿的 `1..len-1` 阶表取后缀停止率 `q_suf = -expm1(lookup_eow(..., len-1).cont)`，计算 $`(N_{\mathrm{eow}}(h) + q_{\mathrm{suf}}) / (N_{\mathrm{pre}}(h) + 1)`$，天然无跨片读写竞争；
-  - **紧凑存储与回退查询**：`pack_eow` 在 `double` 下计算 `log(q)` 与 `log1p(-q)`（避免 `q` 接近 1 时的消减误差），转为两个 `float` 打包进单个 `uint64_t` 槽位；`lookup_eow(ctx, len)` 沿 `len -> 1` 逐级缩短后缀查 `eow_len[l]`，全部未命中时返回 `{prior_le, prior_lc}`。
+- **原地剪枝与正/反条件概率（`ShardedNGramModel::prune`）**：并行过滤低于 `min_count` 的项并原地改写为 `log(count)`；随后按阶数 $`n \to 1`$ 降序，正向发射减去**前缀键** `pack_ngram(k >> 8, len - 1)` 的 `log(count)`，反向发射减去**后缀键** `pack_ngram(k & mask, len - 1)` 的 `log(count)`，无锁并行且避免读写冲突。单向模式（`l2r` / `r2l`）以 `double` 存储对应方向对数概率；双向模式（`bi-am` / `bi-gm`，即 `direction >= 2`）将 `{float(log_p_fwd), float(log_p_bwd)}` 打包进同一个 `uint64_t` 槽位，**零额外哈希表内存**。
+- **对称边界概率校准（`ShardedNGramModel::calibrate_boundaries<Backward>`）**：直接在共享初版词表 $`V_0`$ 上解析统计，无需再扫语料。边界状态按方向索引：`boundary[2][8]`（`0` 为正向 EOW 表、`1` 为反向 BOW 表）、`prior[2][2]` 与 `bow1[2][256]`（校准后的扫描首字节对数得分）：
+  - **双表并行计数**：每个线程持有两个 $`2^{14}`$ 槽的本地表 `tot`（扫描前缀经过频次）与 `end`（词结束频次），达到阈值或结束时经 `flush_local` 刷入全局 256 分片表。正向从左往右读词、反向从右往左读词（`s[Backward ? slen - 1 - i : i]`），统一用滚动窗口 `w = (w << 8) | byte` 生成键 `pack_ngram(w, min(order, i + 1))`——因此反向表键天然就是扫描序后缀，与反向 DP 的滚动上下文键 `(w >> 8, j + 1)` **直接对齐，无需反转字符串**；
+  - **首字节分布（`bow1`）**：取出 `table` 中的无条件单字节对数概率 $`\ln p(b)`$ 作为 Dirichlet 先验，将扫描首字节（正向为词首、反向为词尾）得分写为 `bow1[d][b] = log((N_first(b) + 256 * p(b)) / (n_tok + 256))`；`has_boundaries` 开启后，`lookup<Backward>` 对 1-gram 直接返回 `bow1[d][b]`，不再原地改写 `table`；
+  - **按阶无锁递推与回退查询**：先由 $`q_0 = \mathrm{clamp}(n_{\mathrm{tok}} / n_{\mathrm{byte}}, 10^{-4}, 0.9999)`$ 算出兜底先验 `prior[d]`；再按 `len = 1..order` 升序构建 `boundary[d][len]`，写第 `len` 阶时只读已定稿的 `1..len-1` 阶表取后缀停止率 `q_suf = -expm1(lookup_boundary<Backward>(..., len-1).cont)`，计算 $`(N_{\mathrm{end}}(h) + q_{\mathrm{suf}}) / (N_{\mathrm{tot}}(h) + 1)`$。`pack_boundary` 将 `log(q)` 与 `log1p(-q)` 转为两个 `float` 打包进单个 `uint64_t` 槽位；查询沿 `len -> 1` 回退，全部未命中时返回 `prior[d]`。
 
 ### 3. 寄存器级 BNLM Viterbi（`bnlm_count_chunk`，`_core.cpp`）
 
@@ -134,7 +137,7 @@ std::reverse(out.begin() + old_size, out.end());
 ```cpp
 for (int j = 0; j < ord; ++j) {
     if (prev[j] == NEG_INF) continue;  // 死状态跳过哈希查表
-    const auto [le, lc] = model.has_boundaries ? model.lookup_eow(ctx, j + 1) : EowScore{0.0, 0.0};
+    const auto [le, lc] = model.has_boundaries ? model.lookup_boundary<Backward>(ctx, j + 1) : BoundaryScore{0.0, 0.0};
     cont[j] = prev[j] + lc;            // 延续分（经典模式 lc = 0）
     best_cut = max(best_cut, prev[j] + le);  // 切刀分（经典模式 le = 0，即 T_{u,v} = 0）
 }
@@ -143,13 +146,16 @@ for (int j = 1; j < ord; ++j)   // 延续当前词；j == ord - 1 时取 max(con
     curr[j] = cont[j - 1] + nodes[j];
 ```
 
-其中 `ctx = w >> 8` 是位置 `i` 之前最近 `j + 1` 个字节，与建表时的上下文键完全一致；1-gram 发射 `nodes[0]` 统一读 `model.lookup(pack_ngram(w, 1))`，校准后自动变为 $`\log p_{\text{bow}}(c_i)`$，无需修改发射逻辑。回溯指针 `routes` 与 8 KB 汇聚滑窗逻辑完全不变。
+其中 `ctx = w >> 8` 是扫描方向上位置 `i` 之前最近 `j + 1` 个字节，与建表时的上下文键完全一致；1-gram 发射 `nodes[0]` 统一读 `model.lookup<Backward>(pack_ngram(w, 1))`，校准后自动返回对应方向的首字节得分 `bow1`。回溯指针 `routes` 与 8 KB 汇聚滑窗逻辑在正反两个方向完全复用：
+- **零拷贝反向视图（`bnlm_count_chunk<true>`）**：通过 `byte_at(idx) = text[n - 1 - idx]` 从右往左读字节；切出的扫描区间 `[s, e)` 直接映射为原文连续切片 `text[n - pos - e .. n - pos - s)` 写入候选表，无需反转任何字节串；
+- **发射键翻转（`reverse_ngram_key`）**：反向滚动窗口经 `bswap64` 字节翻转并右移去掉原长度字节后重新 `pack_ngram`，即可查回正向子串频次表，已验证与“反转语料跑正向再反转词片”在所有阶数与校准模式下严格逐位一致；
+- **反向 `ensure_unicode`**：在原文中禁止切在 UTF-8 后续字节之前，等价于反向扫描在 `byte_at(pos + i - 1)`（原文右侧相邻字节）为后续字节时禁止开新词，保证多字节词片边界与正向同样合法。
 
 上下文键通过滚动窗口 `w = (w << 8) | byte` 逐字节生成。自 v0.8.1 引入有限惩罚分 `-1000.0`（v0.8.2 起由 `model.lookup` 统一返回 `MISSING_NGRAM_PENALTY`），配合 `ensure_unicode` 的后续字节开新词禁令，保证 DP 永不因低频字断流且不切碎字符（`ensure_unicode=False` 下结果与 $`-\infty`$ 等价）。切分出的候选词存入带内存块分配器（Arena）的 `FlatStrMap`，避免逐个 `malloc` 字符串。自 v0.8.2 起采用 **8 KB 状态汇聚滑窗**（将 `routes` 回溯表锁死在约 48 KB/线程）：非末窗将 `ord` 个状态沿 `routes` 同步回推，直至全部汇聚到同一 `(k, state)` 再退回词首（`state == 0`），仅提交已定型前缀；若未汇聚或回退至窗口起点仍未完成一个词（`k == 0`），则将窗口翻倍重算。死状态（`NEG_INF`）的哨兵指针只会使汇聚更保守，不会造成假汇聚。
 
-### 4. 并行候选词剪枝（`cpp_prune`，`_core.cpp`）
+### 4. 并行候选词剪枝（`cpp_prune` 与 `fuse_coarse_pools`，`_core.cpp`）
 
-整个剪枝共享同一个 `DoubleArrayTrie` 实例以跨轮复用底层缓冲，且每轮只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）。主流程为单条二分收缩轨迹：先滤除频次 `<2` 与超长词并回流一次；当词数 `> max(256, 4 * max_target)` 时，按频次用 $`O(n)`$ 的 `std::nth_element` 保留前一半（末轮对齐切换点）并回流；首次进入切换点后直接执行完整 `compact` 去冗（不做硬频次截断）；随后对每个目标尺寸循环调用 `refine_to(max(target, n / 2))`——由 `deletion_costs` 并行计算精确删除熵损 $`\Delta\mathrm{NLL}`$，用 `nth_element + 半程 sort` 选出前一半（保持确定顺序）并执行 `compact`。
+整个剪枝共享同一个 `DoubleArrayTrie` 实例以跨轮复用底层缓冲，且每轮只需对“词表内已有的短 piece”做确定性 Viterbi（直接整词解码，与跨行推理规则天然一致）。主流程为单条二分收缩轨迹：先滤除频次 `<2` 与超长词并回流一次；当词数 `> max(256, 4 * max_target)` 时，按频次用 $`O(n)`$ 的 `std::nth_element` 保留前一半（末轮对齐切换点）并回流；首次进入切换点后直接执行完整 `compact` 去冗（不做硬频次截断）——**双向模式下通过可选输出参数 `coarse_out` 在此截断返回单方向粗筛结果**，随后 `fuse_coarse_pools` 对两份已按词片排序的 $`4K_{\max}`$ 词表做双指针线性合并，再交回 `cpp_prune` 走标准细排。细排阶段对每个目标尺寸循环调用 `refine_to(max(target, n / 2))`——由 `deletion_costs` 并行计算精确删除熵损 $`\Delta\mathrm{NLL}`$，用 `nth_element + 半程 sort` 选出前一半（保持确定顺序）并执行 `compact`。
 
 重切分复用 `unigram_decode<false, false>`（计数与顺序无关，跳过翻转）并由 `parallel_for` 分摊频次累加：自重分词去冗时跳过“最优切分即自身”的自命中写入，仅把非平凡拆分累积到线程局部 `FlatU64Map`；仅当被删词数达到 `vocab.size() * n_threads`（每线程更新足够稠密）时才切换为逐线程密集数组并按固定线程序并行归并，避免大词表下数百 MB 的稀疏清零开销（整数加法严格确定）。`compact` 在同一 Trie 结构上回流频次、刷新分数并迭代去冗；每次删除词片后仅停用终结节点与更新幸存 ID。随后 `deletion_costs` 直接复用去冗后的结构，通过 `refresh_unigram` 取得当前分数与总词次，不再重复建表。`deletion_costs`（v0.8.3 起）对每个多字节词运行禁用整词边 $`(0 \to |w|)`$ 的微型 Viterbi DP（`thread_local` 复用得分与回溯缓冲），回溯最优替代切分并合并重复子词重数，用 `log1p` 数值稳定地算出精确熵损；逐轮减半并配合 `compact` 回收频次与消除连带冗余词，既直接最小化 BPB 损失，又避免一次性硬切产生零频空槽位。整个过程与线程数无关，结果严格确定。
 

@@ -298,15 +298,17 @@ def test_trainer_and_concurrency_determinism():
     for order in (1, 3, 6, 7):
         for iso in (False, True):
             for eu in (False, True):
-                kw = dict(order=order,
-                          max_vocab_size=350,
-                          min_count=2,
-                          isolate_digits=iso,
-                          ensure_unicode=eu,
-                          special_tokens=['<s1>', AddedToken('<s2>', atomic=False)])
-                t1 = Trainer(**kw).train(corpus, workers=1, batch_size=7, verbose=False)
-                t2 = Trainer(**kw).train(corpus, workers=16, batch_size=31, verbose=False)
-                assert t1.to_bytes() == t2.to_bytes(), (order, iso, eu)
+                for direction in ('l2r', 'r2l', 'bi-am', 'bi-gm'):
+                    kw = dict(order=order,
+                              max_vocab_size=350,
+                              min_count=2,
+                              isolate_digits=iso,
+                              ensure_unicode=eu,
+                              direction=direction,
+                              special_tokens=['<s1>', AddedToken('<s2>', atomic=False)])
+                    t1 = Trainer(**kw).train(corpus, workers=1, batch_size=7, verbose=False)
+                    t2 = Trainer(**kw).train(corpus, workers=16, batch_size=31, verbose=False)
+                    assert t1.to_bytes() == t2.to_bytes(), (order, iso, eu, direction)
 
     tok = Tokenizer(rand_vocab(rng, 200))
     tok.add_special_tokens(['<sp_a>', '<sp_b>'])

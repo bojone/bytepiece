@@ -30,18 +30,23 @@ class _Corpus:
 
     DESCS = ('Count Ngrams', 'Count Pieces', 'Recount Pieces')
 
-    def __init__(self, texts, verbose: bool):
-        self.texts, self.verbose = texts, verbose
+    def __init__(self, texts, verbose: bool, bidirectional: bool = False):
+        self.texts, self.verbose, self.bidirectional = texts, verbose, bidirectional
         self.passes = 0
 
     def __iter__(self):
         desc = self.DESCS[min(self.passes, len(self.DESCS) - 1)]
+        if self.bidirectional and self.passes > 0:
+            side = 'L2R' if self.passes % 2 == 1 else 'R2L'
+            desc = f'{desc} ({side})'
         self.passes += 1
         return iter(tqdm(self.texts, desc=desc)) if self.verbose else iter(self.texts)
 
 
 class Trainer:
     """BNLM-based unsupervised trainer producing BytePiece Tokenizer objects."""
+
+    _DIRECTIONS = {'l2r': 0, 'r2l': 1, 'bi-am': 2, 'bi-gm': 3}
 
     def __init__(self,
                  order: int = 6,
@@ -51,6 +56,7 @@ class Trainer:
                  isolate_digits: bool = False,
                  ensure_unicode: bool = True,
                  boundary_calibration: bool = True,
+                 direction: str = 'l2r',
                  special_tokens: str | AddedToken | list | dict | None = None):
         if not 1 <= order <= 7:
             raise ValueError('order must be between 1 and 7')
@@ -59,9 +65,11 @@ class Trainer:
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
         if min_count != 'auto' and not (isinstance(min_count, numbers.Integral) and min_count >= 1):
             raise ValueError("min_count must be 'auto' or an int >= 1")
+        if direction not in self._DIRECTIONS:
+            raise ValueError("direction must be 'l2r', 'r2l', 'bi-am', or 'bi-gm'")
         self.order, self.max_piece_length, self.min_count = order, max_piece_length, min_count
         self.isolate_digits, self.ensure_unicode = isolate_digits, ensure_unicode
-        self.boundary_calibration = boundary_calibration
+        self.boundary_calibration, self.direction = boundary_calibration, direction
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved = [tuple(e) for e in _assign_ids(entries, overwrite=False)[0]]
         self._multi = isinstance(max_vocab_size, (list, tuple))
@@ -83,7 +91,7 @@ class Trainer:
         mpl = self.max_piece_length
         limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
         sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
-        trained = _core.train(_Corpus(texts, verbose),
+        trained = _core.train(_Corpus(texts, verbose, self.direction in ('bi-am', 'bi-gm')),
                               sizes,
                               order=self.order,
                               min_count=0 if self.min_count == 'auto' else self.min_count,
@@ -91,6 +99,7 @@ class Trainer:
                               isolate_digits=self.isolate_digits,
                               ensure_unicode=self.ensure_unicode,
                               boundary_calibration=self.boundary_calibration,
+                              direction=self._DIRECTIONS[self.direction],
                               workers=workers,
                               batch_size=batch_size)
         self.tokenizers = []

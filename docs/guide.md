@@ -61,7 +61,7 @@ print(tokenizer.ids_to_pieces(ids))
 
 ### 1. 语料格式：必须可重复迭代
 
-BytePiece 训练需要遍历语料两遍或三遍：第一遍统计 N-gram，第二遍用经典 BNLM 预分词；默认开启 `boundary_calibration=True` 时，会先剪出初版词表校准字节级的词首/词结束概率，再进行第三遍重切分（关闭则保持两遍）。因此 **`texts` 不能是一次性 Generator**，可以是 `list`，也可以是实现了 `__iter__` 的流式读取类（语料不会一次性载入内存）：
+BytePiece 默认（`direction='l2r'`）需要遍历语料两遍或三遍：第一遍统计 N-gram，第二遍用经典 BNLM 预分词；开启 `boundary_calibration=True`（默认）时，会先剪出初版词表校准字节级的词首/词结束概率，再进行第三遍重切分（关闭则保持两遍）。若使用双向模式（`'bi-am'` / `'bi-gm'`），正反两个方向各预分词一遍、独立粗筛后融合细排，共需五遍（关闭校准时为三遍）。因此 **`texts` 不能是一次性 Generator**，可以是 `list`，也可以是实现了 `__iter__` 的流式读取类（语料不会一次性载入内存）：
 
 ```python
 import json
@@ -87,6 +87,7 @@ class JsonlCorpus:
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
 | `ensure_unicode` | `True` | `True` 时多字节词片不从 UTF-8 中间字节切开，保证可独立解码为合法字符 |
 | `boundary_calibration` | `True` | 用初版剪枝词表校准 BOW/EOW 边界概率并重切分一次，缓解短语粘连，提升压缩率并降低 BPB；`False` 恢复经典两遍流程 |
+| `direction` | `'l2r'` | BNLM 预分词与融合模式：`'l2r'`（L2R，从左往右，默认）、`'r2l'`（R2L，从右往左镜像）、`'bi-am'`（BI-AM，双向各自粗筛去冗后求和细排，混合语料 BPB 最低）、`'bi-gm'`（BI-GM，双向各自粗筛去冗后按 $`\lfloor\sqrt{(C_L+1)(C_R+1)}-1\rfloor`$ 融合细排，中文 BPB 与整体压缩率最优）；双向模式通过对称融合尽可能消除方向偏好，耗时约为单向 2 倍，原理见 [algorithm.md](algorithm.md) 3.6 节 |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |

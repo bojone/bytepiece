@@ -183,12 +183,23 @@ def test_trainer_params(tmp):
     assert [Tokenizer(dict(p)).to_bytes() for p in direct] == [t.to_bytes() for t in toks]
     raises(ValueError, lambda: _core.train(docs, [400], order=0), 'train order=0')
     raises(ValueError, lambda: _core.train(docs, [400], order=8), 'train order=8')
+    raises(ValueError, lambda: Trainer(direction='left'), 'Trainer invalid direction')
+    raises(ValueError, lambda: _core.train(docs, [400], direction=4), 'train direction=4')
     raises(TypeError, lambda: _core.train(iter(docs), [400]), 'train one-shot iterator')
     raises(OverflowError, lambda: _core.prune(VOCAB, [300], max_piece_length=-1),
            'prune negative max_piece_length')
     ok('Trainer(boundary_calibration=True/False) & stateless _core.train parity/validation')
 
-    assert Trainer().min_count == 'auto'
+    assert Trainer().min_count == 'auto' and Trainer().direction == 'l2r'
+    raises(ValueError, lambda: Trainer(direction='BI-AM'), 'Trainer uppercase direction rejected')
+    raises(ValueError, lambda: Trainer(direction='bi_am'), 'Trainer underscore direction rejected')
+    for d_code, d_name in enumerate(('l2r', 'r2l', 'bi-am', 'bi-gm')):
+        t_dir = Trainer(max_vocab_size=400, min_count=2, direction=d_name).train(docs,
+                                                                                 workers=2,
+                                                                                 verbose=False)
+        raw_dir = _core.train(docs, [400], min_count=2, direction=d_code, workers=2)[0]
+        assert Tokenizer(dict(raw_dir)).to_bytes() == t_dir.to_bytes()
+    ok('Trainer(direction=l2r/r2l/bi-am/bi-gm) & _core.train parity')
     assert Trainer(min_count=np.int64(2)).min_count == 2
     t_small_auto = Trainer(max_vocab_size=400).train(docs, verbose=False)
     assert t_small_auto.to_bytes() == toks[0].to_bytes()

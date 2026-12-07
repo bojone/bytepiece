@@ -31,6 +31,7 @@ Three optional training constraints are also available:
 - **`ensure_unicode` (default `True`)**: Forbids starting a new token at a UTF-8 continuation byte ($`128 \le c_i < 192`$, binary `10xxxxxx`), guaranteeing that every multi-byte token is a valid standalone Unicode string.
 - **`isolate_digits` (default `False`)**: Treats every decimal digit as its own minimal chunk, preventing tokens that mix multiple digits or digits with letters.
 - **`boundary_calibration` (default `True` since v0.9.0)**: After the initial BNLM pass and pruning, estimates byte-level **beginning-of-word (BOW)** and **end-of-word (EOW)** probabilities from the intermediate Unigram vocabulary, refines $`E(i,0)`$ and $`T_{u,v}`$, and re-segments the corpus once more (see Section 3.4). Setting it to `False` restores the classic two-pass BNLM.
+- **`direction` (since v0.9.3, default `'l2r'`)**: BNLM pre-segmentation and fusion mode—`'l2r'` (L2R, left-to-right), `'r2l'` (R2L, mirrored right-to-left), `'bi-am'` (BI-AM, bidirectional arithmetic fusion), or `'bi-gm'` (BI-GM, bidirectional smoothed-geometric fusion); see Section 3.6.
 
 ---
 
@@ -223,6 +224,55 @@ Let $`N = \sum_{w'} c_{w'}`$ and $`p_w = c_w / N`$. For each multi-byte piece $`
 $$\Delta\mathrm{NLL}(w) = c_w \ln p_w + \big[N + (k-1)c_w\big]\ln\Big(1 + (k-1)p_w\Big) - \sum_{u} \Big[(c_u + m_u c_w)\ln(p_u + m_u p_w) - c_u \ln p_u\Big]$$
 
 Since the total byte count is fixed, minimizing $`\Delta\mathrm{NLL}(w)`$ directly minimizes the increase in cross-entropy BPB; its first-order expansion is exactly $`c_w(\mathrm{PMI}(w) - 1)`$, where $`\mathrm{PMI}(w) = \ln\frac{p_w}{\prod_u p_u^{m_u}}`$ (single bytes have $`+\infty`$ cost and are always kept; ties break by `(-count, -len, w)`). When $`n \gg K`$, alternative segmentations of tail fragments are noisy, so halving by count accumulates genuine word frequencies at minimal cost; within $`4K_{\max}`$, counts have converged and halving by $`\Delta\mathrm{NLL}`$ directly optimizes BPB. With boundary calibration, this unified pruning applies to both $`V_0`$ and the final pool.
+
+### 3.6 Bidirectional Pre-Segmentation & Fusion (`direction`, new in v0.9.3)
+
+Unidirectional BNLM inherently carries a **directional bias** in its cut decisions. **The primary purpose of bidirectional pre-segmentation is to eliminate this directional bias as much as possible**: through strictly mirrored L2R/R2L scans and symmetric fusion, left and right boundaries are judged on complementary evidence, preventing the candidate vocabulary from systematically favoring one scan direction's segmentation habits rather than merely chasing a single metric.
+
+#### Directional blind spots of unidirectional scanning (L2R & R2L)
+
+Classic BNLM and the boundary calibration of Section 3.4 both factorize **left-to-right (L2R, `direction='l2r'`)**: when deciding whether to end the current word at position $`j`$, the model only sees the left-anchored prefix $`c_1\cdots c_j`$ read so far. This creates a natural blind spot for suffix-sensitive structures—English derivational suffixes (`-ization`, `-ing`), closing brackets and indentation blocks in code, or Chinese suffixes (`……大学`, `……主义`)—whose right boundary has not yet entered the window mid-word, allowing high-co-occurrence trailing bytes to glue onto the fragment. Conversely, the mirrored **right-to-left (R2L, `direction='r2l'`)** model anchors at the right edge of the word and locks in right boundaries early, at the cost of left-prefix context.
+
+#### Strictly mirrored backward BNLM & a shared substring table
+
+For a word $`w = c_1 c_2 \cdots c_k`$, the backward model factorizes right-to-left and swaps the boundary roles of Section 3.4: the initial factor becomes the last-byte distribution $`p_{\text{eow}}(c_k) := P(c_k \mid \mathrm{EOW})`$, and the explicit boundary becomes the suffix-conditioned word-start probability $`q_R(c_j \cdots c_k) := P(\mathrm{BOW} \mid c_j \cdots c_k)`$:
+
+$$P_{\text{gen}}^{R}(w) = p_{\text{eow}}(c_k) \prod_{j=1}^{k-1} p(c_j \mid c_{j+1} \cdots c_k) \times \left[\prod_{j=2}^{k} \big(1 - q_R(c_j \cdots c_k)\big)\right] \times q_R(c_1 \cdots c_k)$$
+
+Estimating $`q_R`$ simply reads each word of the shared vocabulary $`V_0`$ **from right to left**, reusing the exact hierarchical backoff smoothing of Section 3.4 (with the backoff chain now stepping from longer to shorter suffixes).
+
+**A single shared substring count table**: Reversing the corpus bytes bijects every occurrence of a reversed substring $`s^R`$ to an occurrence of $`s`$ in the original corpus. Pass 1 therefore counts forward N-grams $`N(\cdot)`$ just once and derives emission log-probabilities for both directions ($`|s| \ge 2`$):
+
+$$\log p_L(s) = \log N(s) - \log N(s_{\text{prefix}}), \qquad \log p_R(s) = \log N(s) - \log N(s_{\text{suffix}})$$
+
+Unigram byte probabilities are identical in both directions ($`\log N(c) - \log N_0`$). The adaptive threshold $`m = \mathrm{round}(\max(2, \sqrt{N_0/K}))`$ applies directly to this shared table, introducing no extra hyperparameters.
+
+#### Independent coarse pruning before symmetric fusion (BI-AM & BI-GM)
+
+A self-consistent generative model requires the language model and boundary calibration to share the same scan direction (injecting opposite-direction transition scores into a single Viterbi pass double-counts future bytes). Bidirectional modes therefore adopt **"self-consistent per-direction segmentation, independent coarse deduplication, and converged-count fusion"**:
+
+1. **Pass 1**: Count the shared $`1 \sim n`$ substring table and prune at `min_count`.
+2. **Passes 2 & 3 (initial pre-segmentation)**: Run L2R and R2L classic BNLM sequentially; **each direction** independently completes Section 3.5's initial redistribution, coarse count-halving to $`4K_{\max}`$, and `compact` deduplication (releasing its raw candidate pool before the next direction starts) to obtain converged counts $`\tilde{C}_L(w)`$ and $`\tilde{C}_R(w)`$. Fuse them with one of the rules below and run $`\Delta\mathrm{NLL}`$ refinement into a **shared intermediate vocabulary $`V_0`$**.
+3. **Bidirectional boundary calibration**: Estimate forward parameters $`(p_{\text{bow}}, q_L)`$ and backward parameters $`(p_{\text{eow}}, q_R)`$ analytically on the same $`V_0`$ (no corpus scan).
+4. **Passes 4 & 5 (calibrated pre-segmentation)**: Run L2R and R2L calibrated BNLM sequentially, again independently coarse-pruning each direction to $`4K_{\max}`$, fusing, and refining into the final vocabulary.
+
+With `boundary_calibration=False`, Step 3 is skipped and the whole pipeline takes just **3 passes**.
+
+**Why defer fusion until after independent coarse pruning?** Merging raw noisy pools double-counts short subwords traversed by both directions (crowding out whole words found by only one direction) and keeps the multi-million union pool resident in memory. Letting each direction first complete Viterbi count redistribution and wasted-piece elimination removes inflated counts and over-long glued templates, while pulling bidirectional peak RSS back near unidirectional levels. (Notably, uncalibrated Pass 2 pools overlap by 99.9% between directions; directional divergence emerges mainly in calibrated Pass 3.)
+
+Treating a missing direction's count as $`0`$, BytePiece offers two parameter-free symmetric fusion rules:
+- **BI-AM (arithmetic fusion, `direction='bi-am'`)**:
+
+  $$C(w) = \tilde{C}_L(w) + \tilde{C}_R(w)$$
+
+  Pruning ranks are invariant to positive global scaling, so summing is equivalent to the mean $`\frac{\tilde{C}_L+\tilde{C}_R}{2}`$ without integer-division rounding. It preserves full recall of direction-specific long words and achieves the **lowest mixed-corpus BPB**.
+- **BI-GM (Laplace-smoothed geometric fusion, `direction='bi-gm'`)**:
+
+  $$C(w) = \left\lfloor \sqrt{\big(\tilde{C}_L(w) + 1\big)\big(\tilde{C}_R(w) + 1\big)} - 1 \right\rfloor$$
+
+  It satisfies **diagonal identity** $`f(C, C) = C`$ (no bonus or penalty under agreement) and **zero origin** $`f(0, 0) = 0`$ (a single-sided count of 1 maps to $`\lfloor\sqrt{2}-1\rfloor = 0`$ and is filtered by the $`\ge 2`$ floor). When only one direction finds a word (e.g., $`\tilde{C}_R = 0`$), its score is compressed to $`\lfloor\sqrt{\tilde{C}_L+1}-1\rfloor \approx \sqrt{\tilde{C}_L}`$—a sublinear discount on single-sided evidence that rewards mutual confirmation. It yields the **best compression and lowest BPB on unspaced Chinese**, and the highest overall `B/Tok` among bidirectional modes.
+
+More generally, $`f_\alpha = \sqrt{(\tilde{C}_L+\alpha)(\tilde{C}_R+\alpha)}-\alpha`$ reduces to the hard intersection $`\sqrt{\tilde{C}_L\tilde{C}_R}`$ as $`\alpha \to 0`$ and Taylor-expands to the arithmetic mean $`\frac{\tilde{C}_L+\tilde{C}_R}{2}`$ as $`\alpha \to \infty`$. Hard intersection (pure geometric mean), whether early or late, vetoes complementary long words and severely degrades EN/Code BPB; $`\alpha = 1`$ (BI-GM) and $`\alpha \to \infty`$ (BI-AM) mark the sweet spots for "strong mutual denoising" and "high complementary recall", respectively. Regardless of mode, the exported model is a standard Unigram tokenizer—**inference speed and model format are completely unchanged**.
 
 ---
 

@@ -8,6 +8,7 @@ Blogs:
 """
 
 import math
+import re
 import struct
 import unicodedata
 import warnings
@@ -410,6 +411,47 @@ def test_batch_input_lifetime():
     print('PASS 7. Temporary batch inputs survive decoding (generators, Flat, sampling, threads)')
 
 
+def test_bidirectional_bnlm():
+    docs = ['今天天气不错，我们去散步。', 'Hello 123 １２３ 😀', 'ab' * 6000 + '\n\n' * 50] * 6
+    chunks = [c.encode() for d in docs for c in re.findall(r'\D+|\d', d)]
+    rev_chunks = [c[::-1] for c in chunks]
+    for bc in (False, True):
+        for order in (1, 3, 6):
+            kw = dict(order=order,
+                      min_count=2,
+                      ensure_unicode=False,
+                      boundary_calibration=bc,
+                      workers=4)
+            fwd = _core.train(chunks, [350], direction=0, **kw)[0]
+            bwd = _core.train(rev_chunks, [350], direction=1, **kw)[0]
+            assert sorted(fwd) == sorted((p[::-1], c) for p, c in bwd)
+
+    raw_doc = b'raw invalid \x80\x81 bytes \xff'
+    for direction in ('l2r', 'r2l', 'bi-am', 'bi-gm'):
+        for bc in (False, True):
+            kw = dict(max_vocab_size=[350, 250],
+                      min_count=2,
+                      ensure_unicode=True,
+                      isolate_digits=True,
+                      direction=direction,
+                      boundary_calibration=bc)
+            t1 = Trainer(**kw).train(docs, workers=1, batch_size=2, verbose=False)
+            t2 = Trainer(**kw).train(docs, workers=8, batch_size=11, verbose=False)
+            assert [t.to_bytes() for t in t1] == [t.to_bytes() for t in t2]
+            for i in range(3, t1[0].vocab_size):
+                p = t1[0].id_to_piece(i)
+                if isinstance(p, bytes) and len(p) > 1:
+                    assert not 0x80 <= p[0] < 0xC0
+                    p.decode('utf-8')
+            t_raw = Trainer(**kw).train(docs + [raw_doc], workers=4, verbose=False)[0]
+            assert b''.join(t_raw.ids_to_pieces(t_raw.encode(raw_doc))) == raw_doc
+            for i in range(3, t_raw.vocab_size):
+                p = t_raw.id_to_piece(i)
+                if isinstance(p, bytes) and len(p) > 1:
+                    assert not 0x80 <= p[0] < 0xC0
+    print('PASS 8. Backward mirror equivalence & bidirectional determinism/UTF-8 safety')
+
+
 if __name__ == '__main__':
     test_stale_batch_errors()
     test_added_tokens_removal()
@@ -418,4 +460,5 @@ if __name__ == '__main__':
     test_calibrated_bnlm_reference()
     test_unified_pruning()
     test_batch_input_lifetime()
+    test_bidirectional_bnlm()
     print('ALL AUDIT ROUND-2 TESTS PASSED!')

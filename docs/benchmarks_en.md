@@ -295,6 +295,40 @@ On a **10 GB mixed validation run** (exporting all four tiers from a single 200k
 - **10 GB held-out validation improves both metrics at all tiers**: `auto` picks `222`, lowering BPB by **0.49%–0.83%** over `m=2` and **0.15%–0.28%** over `m=32`, while raising `B/Tok` at every tier (e.g. 50k `4.6037 → 4.6176`, 200k `5.8468 → 5.8538`) and skipping the extra prune-stage cutoff pass.
 - **Robust across orders and without calibration**: On the 300 MB mix (50k), `order=4/5/6/7` reduces BPB over `m=2` by **1.64% / 1.77% / 0.98% / 1.02%**, respectively. Without boundary calibration, the empirical sweet spots at 300 MB (50k) and 900 MB (100k) lie at `m=64` (`2.7419`) and `m=64~96` (`2.5856`), with `auto`'s `77` and `95` sitting squarely inside the sweet basin.
 
+#### Bidirectional Pre-Segmentation & Fusion Ablation (L2R / R2L / BI-AM / BI-GM, v0.9.3)
+
+v0.9.3 adds four `direction` modes (see [algorithm_en.md](algorithm_en.md) Section 3.6): bidirectional modes (`'bi-am'` / `'bi-gm'`) aim primarily to **eliminate unidirectional scan bias**: sharing the Pass 1 N-gram table, let L2R and R2L **independently** complete pre-segmentation, coarse count-halving to $`4K_{\max}`$, and deduplication, then symmetrically fuse counts into $`\Delta\mathrm{NLL}`$ refinement (5 corpus passes, zero new hyperparameters). Results below use 32 threads, default `min_count='auto'`, and streaming training (reproduce: `python docs/run_benchmark.py --direction bi-am --libs bytepiece`):
+
+| Mixed Corpus (Vocab) | `direction` | Train Time | Peak RSS | ZH / EN / Code B/Tok | Mixed B/Tok↑ | Mixed Bit/B↓ |
+| :--- | :--- | ---: | ---: | :---: | ---: | ---: |
+| **96 MB** (50k) | `'l2r'` (L2R, default) | **6.46 s** | 940 MiB | 4.496 / **4.512** / **5.011** | **4.661** | 2.7530 |
+| | `'r2l'` (R2L) | 6.63 s | **878 MiB** | 4.538 / 4.502 / 4.968 | 4.660 | 2.7434 (-0.35%) |
+| | **`'bi-am'` (BI-AM)** | 11.71 s | 944 MiB | 4.548 / 4.458 / 4.935 | 4.638 | **2.7369 (-0.58%)** |
+| | **`'bi-gm'` (BI-GM)** | 11.98 s | 919 MiB | **4.568** / 4.454 / 4.945 | **4.646** (best bidir) | **2.7501 (-0.11%)** |
+| **300 MB** (50k) | `'l2r'` (L2R, default) | **15.55 s** | 1,459 MiB | 4.496 / **4.492** / **5.030** | **4.659** | 2.7279 |
+| | `'r2l'` (R2L) | 15.84 s | 1,474 MiB | 4.521 / 4.469 / 5.010 | 4.654 | 2.7198 (-0.30%) |
+| | **`'bi-am'` (BI-AM)** | 28.47 s | **1,427 MiB** | 4.540 / 4.428 / 4.993 | 4.641 | **2.7137 (-0.52%)** |
+| | **`'bi-gm'` (BI-GM)** | 28.94 s | 1,452 MiB | **4.569** / 4.429 / 4.978 | **4.647** (best bidir) | **2.7265 (-0.05%)** |
+| **900 MB** (100k) | `'l2r'` (L2R, default) | **48.44 s** | **2,611 MiB** | 5.050 / **5.122** / **5.701** | **5.276** | 2.5615 |
+| | `'r2l'` (R2L) | 48.45 s | 2,610 MiB | 5.050 / 5.105 / 5.676 | 5.262 | 2.5596 (-0.07%) |
+| | **`'bi-am'` (BI-AM)** | 90.22 s | 2,920 MiB | 5.072 / 5.057 / 5.665 | 5.250 | **2.5534 (-0.32%)** |
+| | **`'bi-gm'` (BI-GM)** | 89.17 s | 2,904 MiB | **5.108** / 5.029 / 5.619 | 5.239 | 2.5721 (+0.41%) |
+
+300 MB single-domain corpora (50k, `min_count='auto'`, 32 MB heldout each):
+
+| Domain | L2R B/Tok / Bit/B | R2L B/Tok / Bit/B | BI-AM B/Tok / Bit/B | BI-GM B/Tok / Bit/B |
+| :--- | ---: | ---: | ---: | ---: |
+| ZH Cosmopedia | **6.6664** / 1.9568 | 6.6332 / 1.9569 | 6.6040 / **1.9548 (-0.10%)** | 6.6226 / 1.9579 (+0.06%) |
+| EN Web | **5.6251** / **2.2247** | 5.5825 / 2.2373 | 5.5652 / 2.2283 (+0.16%) | 5.5064 / 2.2528 (+1.26%) |
+| JA Web | **6.5241** / 1.9457 | 6.4961 / 1.9442 | 6.5049 / **1.9397 (-0.31%)** | 6.4641 / 1.9500 (+0.22%) |
+| RU Web | **7.9425** / **1.5709** | 7.7364 / 1.5748 | **7.7592** / **1.5633 (-0.48%)** | 7.7023 / 1.5931 (+1.41%) |
+| Math | **4.4634** / 2.6478 | 4.3449 / 2.6536 | 4.3624 / **2.6448 (-0.11%)** | 4.3620 / 2.6671 (+0.73%) |
+
+- **BI-AM: lowest mixed BPB at every scale, beating L2R on all three domain splits**: Mixed BPB drops **0.32%–0.58%** across the three tiers, and **ZH, EN, and Code BPB all improve over L2R simultaneously** at every tier (e.g., 900 MB `2.7830 / 2.5751 / 2.3018` vs. `2.7959 / 2.5778 / 2.3104`); 7 of 8 tasks achieve lower BPB (only EN Web single-domain rises `+0.16%`).
+- **BI-GM: strongest on unspaced Chinese Wikipedia, at the cost of space-delimited domains**: Across all three mixed tiers, the **ZH split** gains **+1.14% to +1.62%** `B/Tok` and **-1.44% to -2.14%** `BPB`, with the highest overall `B/Tok` among bidirectional modes and lower 96 / 300 MB mixed BPB than L2R. However, on the 900 MB mix and EN/RU/Math single domains, the $`\sqrt{C}`$ discount on single-sided evidence penalizes genuine words in cleanly delimited text, raising BPB by **0.2%–1.4%**.
+- **Deferred fusion slashes memory and removes coarse-ranking bias**: Compared to summing raw noisy pools (early fusion), independent coarse deduplication before fusion cuts 900 MB bidirectional peak RSS from **5,095 MiB to 2,920 MiB** (just 12% above L2R, and below L2R at 300 MB), lowers mixed BPB from `2.5557` to `2.5534`, and eliminates double-counted short subwords and over-long cross-boundary templates. Pure geometric hard intersection ($`\alpha=0`$, early or late) vetoes complementary long words and degrades 96 MB mixed BPB to `2.79+`, leaving BI-AM and BI-GM as the two sweet spots.
+- **Cost & default**: Bidirectional modes take **1.8–1.9×** unidirectional training time, with identical model format, inference speed, and sampling. v0.9.3 keeps **`'l2r'` as the default** (bit-identical to `0.9.2`); choose `'bi-am'` for the lowest mixed-corpus `BPB`, or `'bi-gm'` for Chinese-dominant corpora prioritizing both compression and `BPB`.
+
 ### 3.5 Cross-Entropy (BPB), Compression & Vocabulary Scaling
 
 While compression assigns a unit cost to every token, BPB charges each token by its log-probability $`-\log_2 p(w_i)`$ (fitted from training-split token frequencies for BPE). Heldout BPB (`Bit/B`) and compression (`B/Tok`) across 50k models trained on the 96 MB open mix:

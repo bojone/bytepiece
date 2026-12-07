@@ -18,6 +18,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -1647,10 +1648,14 @@ struct ShardedTable {
         local.clear();
     }
 
-    auto extract() const {
+    auto extract() {
+        size_t total = 0;
+        for (const auto& shard : shards) total += shard.count;
         std::vector<std::pair<std::string, uint64_t>> out;
-        for (const auto& shard : shards) {
+        out.reserve(total);
+        for (auto& shard : shards) {
             shard.for_each([&](const auto& e) { out.emplace_back(std::string(e.ptr, e.len), e.count); });
+            shard = Map{};
         }
         return out;
     }
@@ -1658,40 +1663,64 @@ struct ShardedTable {
 
 constexpr double MISSING_NGRAM_PENALTY = -1000.0;
 
-struct EowScore {
+struct BoundaryScore {
     double end, cont;
 };
 
-static inline uint64_t pack_eow(double p) {
-    float pair[2] = {float(std::log(p)), float(std::log1p(-p))};
+static inline uint64_t bswap64(uint64_t x) {
+#if defined(_MSC_VER)
+    return _byteswap_uint64(x);
+#else
+    return __builtin_bswap64(x);
+#endif
+}
+
+static inline uint64_t pack_f32_pair(float a, float b) {
+    float pair[2] = {a, b};
     uint64_t bits;
     std::memcpy(&bits, pair, sizeof(bits));
     return bits;
 }
 
+static inline double unpack_f32(uint64_t bits, int idx) {
+    float pair[2];
+    std::memcpy(pair, &bits, sizeof(pair));
+    return double(pair[idx]);
+}
+
+static inline uint64_t pack_boundary(double p) {
+    return pack_f32_pair(float(std::log(p)), float(std::log1p(-p)));
+}
+
+static inline uint64_t reverse_ngram_key(uint64_t key) {
+    return (key & (0xFFULL << 56)) | (bswap64(key) >> (8 * (8 - ngram_len(key))));
+}
+
 struct ShardedNGramModel {
-    int order = 6;
+    int order = 6, direction = 0;
     std::atomic<uint64_t> total_bytes{0};
     ShardedTable<FlatU64Map> table;
-    ShardedTable<FlatU64Map> eow_len[8];
+    ShardedTable<FlatU64Map> boundary[2][8];
+    double prior[2][2] = {{-3.0, -0.02}, {-3.0, -0.02}};
+    double bow1[2][kNumBytes] = {};
     bool has_boundaries = false;
-    double prior_le = -3.0, prior_lc = -0.02;
 
-    explicit ShardedNGramModel(int ord) : order(ord) {}
+    explicit ShardedNGramModel(int ord, int dir) : order(ord), direction(dir) {}
 
-    EowScore lookup_eow(uint64_t ctx, int len) const {
+    template <bool Backward>
+    BoundaryScore lookup_boundary(uint64_t ctx, int len) const {
+        constexpr int d = Backward ? 1 : 0;
         for (int l = len; l >= 1; --l) {
             uint64_t key = pack_ngram(ctx, l);
-            if (const uint64_t* ev = eow_len[l].shards[FlatU64Map::shard_of(key)].find(key)) {
-                float pair[2];
-                std::memcpy(pair, ev, sizeof(pair));
-                return {double(pair[0]), double(pair[1])};
-            }
+            if (const uint64_t* ev = boundary[d][l].shards[FlatU64Map::shard_of(key)].find(key))
+                return {unpack_f32(*ev, 0), unpack_f32(*ev, 1)};
         }
-        return {prior_le, prior_lc};
+        return {prior[d][0], prior[d][1]};
     }
 
+    template <bool Backward>
     void calibrate_boundaries(const PieceCounts& init_pieces, int n_threads) {
+        constexpr int d = Backward ? 1 : 0;
         uint64_t n_tok = 0, n_byte = 0;
         for (const auto& [s, f] : init_pieces) {
             n_tok += f;
@@ -1707,11 +1736,12 @@ struct ShardedNGramModel {
             if (s.empty() || f == 0) return;
             auto& [lt, le] = locals[tid];
             uint64_t w = 0;
-            for (size_t i = 0; i < s.size(); ++i) {
-                w = (w << 8) | uint8_t(s[i]);
+            const size_t slen = s.size();
+            for (size_t i = 0; i < slen; ++i) {
+                w = (w << 8) | uint8_t(s[Backward ? slen - 1 - i : i]);
                 uint64_t key = pack_ngram(w, std::min<int>(order, int(i) + 1));
                 lt.insert_or_add(key, f);
-                if (i + 1 == s.size()) le.insert_or_add(key, f);
+                if (i + 1 == slen) le.insert_or_add(key, f);
             }
             if (lt.count >= lt.grow_limit || le.count >= le.grow_limit) {
                 tot.flush_local(lt);
@@ -1723,31 +1753,26 @@ struct ShardedNGramModel {
             end.flush_local(le);
         }
         const double prior_q = std::clamp(double(n_tok) / double(std::max<uint64_t>(1, n_byte)), 1e-4, 0.9999);
-        prior_le = std::log(prior_q);
-        prior_lc = std::log1p(-prior_q);
+        prior[d][0] = std::log(prior_q);
+        prior[d][1] = std::log1p(-prior_q);
         constexpr double bos_prior = 256.0;
         const double bos_denom = double(n_tok) + bos_prior;
         for (size_t b = 0; b < kNumBytes; ++b) {
             const uint64_t key = pack_ngram(b, 1);
-            const size_t s = FlatU64Map::shard_of(key);
-            auto& shard = table.shards[s];
-            const uint64_t* first = tot.shards[s].find(key);
-            if (!first || shard.empty()) continue;
-            U64Entry& e = shard.table[shard.find_slot(key, key)];
-            if (e.key == key) {
-                e.count = double_to_bits(std::log((double(*first) + bos_prior * std::exp(bits_to_double(e.count))) / bos_denom));
-            }
+            const double lp = lookup<Backward>(key);
+            const uint64_t* first = tot.shards[FlatU64Map::shard_of(key)].find(key);
+            bow1[d][b] = first ? std::log((double(*first) + bos_prior * std::exp(lp)) / bos_denom) : lp;
         }
         for (int len = 1; len <= order; ++len) {
             const uint64_t mask = (1ULL << (len * 8)) - 1;
             parallel_for(kNumShards, n_threads, [&](size_t s, int) {
-                auto& dst = eow_len[len].shards[s];
+                auto& dst = boundary[d][len].shards[s];
                 if (dst.empty()) dst.init(1024);
                 tot.shards[s].for_each([&](const U64Entry& e) {
                     if (ngram_len(e.key) != len) return;
-                    const double q_suf = -std::expm1(lookup_eow(e.key & mask, len - 1).cont);
+                    const double q_suf = -std::expm1(lookup_boundary<Backward>(e.key & mask, len - 1).cont);
                     const uint64_t* ec = end.shards[s].find(e.key);
-                    dst.insert_or_add(e.key, pack_eow((double(ec ? *ec : 0) + q_suf) / (double(e.count) + 1.0)));
+                    dst.insert_or_add(e.key, pack_boundary((double(ec ? *ec : 0) + q_suf) / (double(e.count) + 1.0)));
                 });
             });
         }
@@ -1784,22 +1809,39 @@ struct ShardedNGramModel {
             });
             m = std::move(pruned);
         });
+        const bool bidir = direction >= 2;
         for (int len = order; len >= 1; --len) {
-            double base_log = (len == 1) ? std::log(static_cast<double>(total_bytes)) : 0.0;
+            const double base_log = (len == 1) ? std::log(static_cast<double>(total_bytes)) : 0.0;
+            const uint64_t suf_mask = (len > 1) ? ((1ULL << (8 * (len - 1))) - 1) : 0;
             for_shards([&](size_t s, int) {
                 for (auto& e : table.shards[s].table) {
                     if (!e.occupied() || ngram_len(e.key) != len) continue;
-                    const uint64_t* prefix = (len > 1) ? find_global(pack_ngram(e.key >> 8, len - 1)) : nullptr;
-                    double log_prefix = prefix ? bits_to_double(*prefix) : base_log;
-                    e.count = double_to_bits(bits_to_double(e.count) - log_prefix);
+                    const double log_n = bits_to_double(e.count);
+                    double lp = 0.0;
+                    if (direction != 1) {
+                        const uint64_t* prefix = (len > 1) ? find_global(pack_ngram(e.key >> 8, len - 1)) : nullptr;
+                        lp = log_n - (prefix ? bits_to_double(*prefix) : base_log);
+                    }
+                    if (direction == 0) {
+                        e.count = double_to_bits(lp);
+                    } else {
+                        const uint64_t* suffix = (len > 1) ? find_global(pack_ngram(e.key & suf_mask, len - 1)) : nullptr;
+                        const double rp = log_n - (suffix ? bits_to_double(*suffix) : base_log);
+                        e.count = bidir ? pack_f32_pair(float(lp), float(rp)) : double_to_bits(rp);
+                    }
                 }
             });
         }
     }
 
+    template <bool Backward = false>
     inline double lookup(uint64_t key) const {
+        if (has_boundaries && ngram_len(key) == 1)
+            return bow1[Backward ? 1 : 0][uint8_t(key)];
+        if constexpr (Backward) key = reverse_ngram_key(key);
         const uint64_t* v = find_global(key);
-        return v ? bits_to_double(*v) : MISSING_NGRAM_PENALTY;
+        if (!v) return MISSING_NGRAM_PENALTY;
+        return direction >= 2 ? unpack_f32(*v, Backward ? 1 : 0) : bits_to_double(*v);
     }
 };
 
@@ -1869,33 +1911,39 @@ static uint8_t argmax_state(const double* prev, int ord) {
 
 constexpr size_t kChunkBytes = 8192;
 
+template <bool Backward = false>
 static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode,
                              const uint8_t* text, size_t n, FlatStrMap& local,
                              ShardedPieceCounter& counter, std::vector<uint8_t>& routes) {
     const int ord = model.order;
     size_t emitted = 0;
-    auto emit = [&](const uint8_t* s, size_t len) {
+    auto byte_at = [&](size_t idx) -> uint8_t {
+        if constexpr (Backward) return text[n - 1 - idx];
+        else return text[idx];
+    };
+    auto emit = [&](size_t pos, size_t s, size_t e) {
         if ((emitted++ & 63) == 0 && local.count + 64 > local.grow_limit) counter.flush_local(local);
-        local.add_fast(reinterpret_cast<const char*>(s), uint32_t(len));
+        const uint8_t* ptr = Backward ? text + (n - pos - e) : text + (pos + s);
+        local.add_fast(reinterpret_cast<const char*>(ptr), uint32_t(e - s));
     };
 
     for (size_t pos = 0; pos < n;) {
         size_t m = std::min(n - pos, kChunkBytes), used = 0;
         uint8_t state = 0;
         while (true) {
-            const uint8_t* p = text + pos;
             double prev[8], curr[8], nodes[8];
             routes.resize((m - 1) * ord);
-            uint64_t w = p[0];
-            prev[0] = model.lookup(pack_ngram(w, 1));
+            uint64_t w = byte_at(pos);
+            prev[0] = model.lookup<Backward>(pack_ngram(w, 1));
             for (int j = 1; j < ord; ++j) prev[j] = NEG_INF;
             for (size_t i = 1; i < m; ++i) {
-                uint8_t b = p[i];
+                uint8_t b = byte_at(pos + i);
                 w = (w << 8) | b;
-                bool bad_start = ensure_unicode && is_utf8_continuation(b);
-                nodes[0] = bad_start ? NEG_INF : model.lookup(pack_ngram(w, 1));
+                bool bad_start = ensure_unicode &&
+                    (Backward ? is_utf8_continuation(byte_at(pos + i - 1)) : is_utf8_continuation(b));
+                nodes[0] = bad_start ? NEG_INF : model.lookup<Backward>(pack_ngram(w, 1));
                 int max_j = std::min<int>(ord - 1, static_cast<int>(i));
-                for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup(pack_ngram(w, j + 1));
+                for (int j = 1; j <= max_j; ++j) nodes[j] = model.lookup<Backward>(pack_ngram(w, j + 1));
                 for (int j = max_j + 1; j < ord; ++j) nodes[j] = NEG_INF;
                 uint8_t* r = routes.data() + (i - 1) * ord;
                 double cont[8], best_cut = NEG_INF;
@@ -1904,7 +1952,7 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
                 for (int j = 0; j < ord; ++j) {
                     cont[j] = NEG_INF;
                     if (prev[j] == NEG_INF) continue;
-                    const auto [le, lc] = model.has_boundaries ? model.lookup_eow(ctx, j + 1) : EowScore{0.0, 0.0};
+                    const auto [le, lc] = model.has_boundaries ? model.lookup_boundary<Backward>(ctx, j + 1) : BoundaryScore{0.0, 0.0};
                     cont[j] = prev[j] + lc;
                     if (prev[j] + le > best_cut) { best_cut = prev[j] + le; best_from = uint8_t(j); }
                 }
@@ -1951,16 +1999,15 @@ static void bnlm_count_chunk(const ShardedNGramModel& model, bool ensure_unicode
             m = std::min(n - pos, m * 2);
         }
 
-        const uint8_t* p = text + pos;
         size_t end = used;
         for (size_t i = used - 1; i > 0; --i) {
             if (state == 0) {
-                emit(p + i, end - i);
+                emit(pos, i, end);
                 end = i;
             }
             state = routes[(i - 1) * ord + state];
         }
-        emit(p, end);
+        emit(pos, 0, end);
         pos += used;
     }
 }
@@ -2094,7 +2141,8 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
 }
 
 static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
-                                          size_t max_piece_length, int n_threads) {
+                                          size_t max_piece_length, int n_threads,
+                                          PieceCounts* coarse_out = nullptr, bool refine_only = false) {
     n_threads = std::clamp(n_threads, 1, 32);
     bool present[kNumBytes] = {false};
     for (const auto& kv : pieces) {
@@ -2294,7 +2342,7 @@ static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<
         if (sa != sb) return sa;
         return rank_less(a, b);
     };
-    while (keep.size() > switch_size) {
+    while (!refine_only && keep.size() > switch_size) {
         const size_t step = std::max(switch_size, keep.size() / 2);
         std::nth_element(keep.begin(), keep.begin() + step, keep.end(), better);
         drop.clear();
@@ -2306,6 +2354,10 @@ static std::vector<PieceCounts> cpp_prune(PieceCounts pieces, const std::vector<
     }
     drop.clear();
     compact();
+    if (coarse_out) {
+        *coarse_out = std::move(keep);
+        return {};
+    }
 
     auto refine_to = [&](size_t step) {
         auto costs = deletion_costs();
@@ -2351,10 +2403,11 @@ static bool parse_int64_list(PyObject* obj, std::vector<int64_t>& out) {
 }
 
 static PyObject* run_prune(PieceCounts pieces, const std::vector<int64_t>& sizes, size_t max_len,
-                           long workers) {
+                           long workers, bool refine_only = false) {
     auto finals = [&]() {
         AllowThreads gil;
-        return cpp_prune(std::move(pieces), sizes, max_len, static_cast<int>(std::max(1L, workers)));
+        return cpp_prune(std::move(pieces), sizes, max_len, static_cast<int>(std::max(1L, workers)),
+                         nullptr, refine_only);
     }();
     return vec_to_list(finals, [](const PieceCounts& v) {
         return vec_to_list(v, [](const auto& kv) {
@@ -2392,18 +2445,44 @@ static PyObject* py_auto_min_count(PyObject*, PyObject* const* args, Py_ssize_t 
     return PyLong_FromUnsignedLongLong(auto_min_count(n_bytes, vocab_size));
 }
 
+static PieceCounts fuse_coarse_pools(PieceCounts fwd, PieceCounts bwd, bool geometric) {
+    auto by_piece = [](const auto& a, const auto& b) { return a.first < b.first; };
+    std::sort(fwd.begin(), fwd.end(), by_piece);
+    std::sort(bwd.begin(), bwd.end(), by_piece);
+    PieceCounts out;
+    out.reserve(fwd.size() + bwd.size());
+    size_t i = 0, j = 0;
+    while (i < fwd.size() || j < bwd.size()) {
+        if (j == bwd.size() || (i < fwd.size() && fwd[i].first < bwd[j].first)) {
+            uint64_t c = fwd[i].second;
+            out.emplace_back(std::move(fwd[i++].first), geometric ? uint64_t(std::sqrt(double(c + 1)) - 1.0) : c);
+        } else if (i == fwd.size() || bwd[j].first < fwd[i].first) {
+            uint64_t c = bwd[j].second;
+            out.emplace_back(std::move(bwd[j++].first), geometric ? uint64_t(std::sqrt(double(c + 1)) - 1.0) : c);
+        } else {
+            uint64_t cl = fwd[i].second, cr = bwd[j].second;
+            uint64_t c = geometric ? uint64_t(std::sqrt(double(cl + 1) * double(cr + 1)) - 1.0) : cl + cr;
+            out.emplace_back(std::move(fwd[i++].first), c);
+            ++j;
+        }
+    }
+    return out;
+}
+
 static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
-    long order = 6, workers = 1, batch_size = 1000;
+    long order = 6, workers = 1, batch_size = 1000, direction = 0;
     uint64_t min_count = 0, max_len = 36;
     bool isolate_digits = false, ensure_unicode = true, boundary_calibration = true;
     if (!parse_args({args, nargs, kwnames},
                     {{"order", &order, 'i'}, {"min_count", &min_count, 'u'}, {"max_piece_length", &max_len, 'u'},
                      {"isolate_digits", &isolate_digits, 'b'}, {"ensure_unicode", &ensure_unicode, 'b'},
-                     {"boundary_calibration", &boundary_calibration, 'b'},
+                     {"boundary_calibration", &boundary_calibration, 'b'}, {"direction", &direction, 'i'},
                      {"workers", &workers, 'i'}, {"batch_size", &batch_size, 'i'}}, 2)) return nullptr;
     if (order < 1 || order > 7) return py_err(PyExc_ValueError, "order must be between 1 and 7");
+    if (direction < 0 || direction > 3)
+        return py_err(PyExc_ValueError, "direction must be 0 (l2r), 1 (r2l), 2 (bi-am), or 3 (bi-gm)");
     {
         PyRef it(PyObject_GetIter(texts));
         if (!it) return nullptr;
@@ -2417,7 +2496,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
 
     auto candidates = [&]() -> std::optional<PieceCounts> {
         const int ord = static_cast<int>(order);
-        ShardedNGramModel model(ord);
+        ShardedNGramModel model(ord, static_cast<int>(direction));
         int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
                                      [&](const std::vector<std::string>& batch, int) {
             FlatU64Map local(LOCAL_NGRAM_CAP);
@@ -2439,7 +2518,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             model.prune(min_count, n_workers);
         }
 
-        auto bnlm_pass = [&](ShardedPieceCounter& counter) {
+        auto bnlm_pass = [&](ShardedPieceCounter& counter, bool backward) {
             return feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
                                        [&](const std::vector<std::string>& batch, int) {
                 FlatStrMap local(LOCAL_PIECE_CAP);
@@ -2448,34 +2527,53 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                     const auto* p = reinterpret_cast<const uint8_t*>(chunk.data());
                     const size_t n = chunk.size();
                     if (local.count + n > local.grow_limit) counter.flush_local(local);
-                    bnlm_count_chunk(model, ensure_unicode, p, n, local, counter, routes);
+                    if (backward) bnlm_count_chunk<true>(model, ensure_unicode, p, n, local, counter, routes);
+                    else bnlm_count_chunk<false>(model, ensure_unicode, p, n, local, counter, routes);
                 }
                 counter.flush_local(local);
             }) == 0;
         };
+        const int64_t calib_size = std::max<int64_t>(
+            sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end()), int64_t(kNumMetaTokens + kNumBytes));
+        auto coarse_pass = [&](bool backward) -> std::optional<PieceCounts> {
+            ShardedPieceCounter counter;
+            if (!bnlm_pass(counter, backward)) return std::nullopt;
+            PieceCounts coarse;
+            AllowThreads gil;
+            cpp_prune(counter.extract(), {calib_size}, size_t(max_len), n_workers, &coarse);
+            return coarse;
+        };
+        auto collect = [&]() -> std::optional<PieceCounts> {
+            if (direction < 2) {
+                ShardedPieceCounter counter;
+                if (!bnlm_pass(counter, direction == 1)) return std::nullopt;
+                return counter.extract();
+            }
+            auto fwd = coarse_pass(false);
+            if (!fwd) return std::nullopt;
+            auto bwd = coarse_pass(true);
+            if (!bwd) return std::nullopt;
+            AllowThreads gil;
+            return fuse_coarse_pools(std::move(*fwd), std::move(*bwd), direction == 3);
+        };
 
-        ShardedPieceCounter counter;
         if (boundary_calibration) {
+            auto init = collect();
+            if (!init) return std::nullopt;
             PieceCounts ref;
             {
-                ShardedPieceCounter init_counter;
-                if (!bnlm_pass(init_counter)) return std::nullopt;
-                int64_t calib_size = sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end());
-                calib_size = std::max<int64_t>(calib_size, kNumMetaTokens + kNumBytes);
                 AllowThreads gil;
-                ref = cpp_prune(init_counter.extract(), {calib_size}, size_t(max_len), n_workers)[0];
+                ref = cpp_prune(std::move(*init), {calib_size}, size_t(max_len), n_workers,
+                                nullptr, direction >= 2)[0];
+                if (direction != 1) model.calibrate_boundaries<false>(ref, n_workers);
+                if (direction != 0) model.calibrate_boundaries<true>(ref, n_workers);
             }
-            {
-                AllowThreads gil;
-                model.calibrate_boundaries(ref, n_workers);
-                model.has_boundaries = true;
-            }
+            model.has_boundaries = true;
         }
-        if (!bnlm_pass(counter)) return std::nullopt;
-        return counter.extract();
+        return collect();
     }();
     if (!candidates) return nullptr;
-    return run_prune(std::move(*candidates), sizes, size_t(max_len), n_workers);
+    return run_prune(std::move(*candidates), sizes, size_t(max_len), n_workers, direction >= 2);
 }
 
 static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {

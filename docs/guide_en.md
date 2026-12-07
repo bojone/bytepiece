@@ -61,7 +61,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-Training reads the corpus two or three times: the first pass counts N-grams and the second runs classic BNLM pre-segmentation; with `boundary_calibration=True` (the default), an intermediate vocabulary is pruned to calibrate byte-level BOW/EOW probabilities before a third re-segmentation pass (`False` keeps two passes). Therefore **`texts` cannot be a one-shot generator**. Pass a `list` or a streaming class implementing `__iter__` (the corpus is streamed in bounded batches rather than loaded into memory all at once):
+By default (`direction='l2r'`), training reads the corpus two or three times: the first pass counts N-grams and the second runs classic BNLM pre-segmentation; with `boundary_calibration=True` (the default), an intermediate vocabulary is pruned to calibrate byte-level BOW/EOW probabilities before a third re-segmentation pass (`False` keeps two passes). With bidirectional modes (`'bi-am'` / `'bi-gm'`), both directions pre-segment the corpus, independently coarse-prune, and fuse before refinement, taking five passes (three without calibration). Therefore **`texts` cannot be a one-shot generator**. Pass a `list` or a streaming class implementing `__iter__` (the corpus is streamed in bounded batches rather than loaded into memory all at once):
 
 ```python
 import json
@@ -87,6 +87,7 @@ class JsonlCorpus:
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
 | `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
 | `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing, improve `B/Tok`, and lower `BPB`; `False` restores classic two-pass BNLM |
+| `direction` | `'l2r'` | BNLM scan/fusion mode: `'l2r'` (L2R, left-to-right, default), `'r2l'` (R2L, mirrored right-to-left), `'bi-am'` (BI-AM, independent coarse pruning per direction then arithmetic-sum fusion—lowest mixed-corpus `BPB`), `'bi-gm'` (BI-GM, independent coarse pruning then $`\lfloor\sqrt{(C_L+1)(C_R+1)}-1\rfloor`$ fusion—best Chinese `BPB` and overall `B/Tok`); bidirectional modes eliminate directional bias via symmetric fusion and take ~2× training time (see [algorithm_en.md](algorithm_en.md) Section 3.6) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |

@@ -203,7 +203,8 @@ def train_worker(args):
             trainer = Trainer(order=6,
                               max_vocab_size=args.vocab_size,
                               min_count=bp_mc,
-                              boundary_calibration=not args.no_boundary_calibration)
+                              boundary_calibration=not args.no_boundary_calibration,
+                              direction=args.direction)
             corpus = JsonlCorpus(train_file)
             t0 = time.perf_counter()
             if args.worker == 'bytepiece':
@@ -731,6 +732,10 @@ def main():
                    default='auto',
                    help="'auto' for BytePiece (16 for other libraries), or a positive integer")
     p.add_argument('--no-boundary-calibration', action='store_true', help='classic 2-pass BNLM')
+    p.add_argument('--direction',
+                   default='l2r',
+                   choices=['l2r', 'r2l', 'bi-am', 'bi-gm'],
+                   help='BytePiece BNLM scan/fusion mode')
     p.add_argument('--threads', type=int, default=min(32, os.cpu_count() or 1))
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--libs', nargs='+', default=LIBS, choices=LIBS)
@@ -771,6 +776,7 @@ def main():
                 '--vocab-size': args.vocab_size,
                 '--min-count': args.min_count,
                 '--threads': args.threads,
+                '--direction': args.direction,
                 '--legacy-repo': args.legacy_repo,
             }
             cmd = [sys.executable, __file__, '--worker', lib]
