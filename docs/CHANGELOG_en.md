@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [0.9.4] - In Development
+## [0.9.4] - 2026-12-14
 
 ### Algorithm & Training Engine (Major Upgrade)
 - **Retire BNLM in favor of deterministic bottom-up minimum-entropy merging + Grow-and-Trim**: Removes the legacy 6-gram BNLM hash model, pre-segmentation, boundary calibration, and bidirectional fusion code in favor of a fully engineered local minimum-entropy merging engine—starting from the 256 single bytes, running full-core single-pass streaming Viterbi rounds with exact 1-gram NLL reduction $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ along an unclamped $`1.5\times`$ geometric schedule, and trimming transitional pieces via exact deletion-NLL pruning (`cpp_prune`) at the first milestone with $`|V| \ge 1.5 K`$ (see [algorithm_en.md](algorithm_en.md) Section 3):

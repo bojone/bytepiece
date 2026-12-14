@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过**确定性自底向上最小熵合并 + Grow-and-Trim 精剪**无监督训练获得高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`0.9.4` 开发中，相对上一版 `0.9.3`）**：**正式移除历史 BNLM 引擎**，切换为全新的**确定性自底向上最小熵合并引擎（Minimum-Entropy Viterbi-BPE + Grow-and-Trim）**——从 256 个单字节起步，经十几轮满核整段精确单遍 Viterbi 批量合并与 6 态 UTF-8 合法前缀门控沿 $`1.5\times`$ 几何步长生长，在首个满足 $`|V| \ge 1.5K`$ 的节点顺路精剪导出目标词表（**多档导出与单档独立训练严格逐位一致**）。全规模（96 MB / 300 MB / 900 MB / 10 GB）在**训练速度、峰值内存、压缩率与混合 `BPB` 四项指标上全面超越 `0.9.3`**（96 MB 50k 训练仅 **`3.12s / 624 MB`**，900 MB 100k 仅 **`24.27s`**（64 线程 **`18.65s`**）；300 MB 与 900 MB 压缩率双双反超调优版 `SP-BPE-Raw`；10 GB 一次导出 `200k / 150k / 100k / 50k` 四档仅需 **`213.9s / 6.19 GB`**，较 `0.9.2` 省 **81.6%** 内存）。`Trainer` 接口同步精简，移除 `order`、`min_count`、`direction`、`boundary_calibration` 四个 BNLM 专属参数，彻底消除方向偏好与超参负担（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`0.9.4`，相对上一版 `0.9.3`）**：**正式移除历史 BNLM 引擎**，切换为全新的**确定性自底向上最小熵合并引擎（Minimum-Entropy Viterbi-BPE + Grow-and-Trim）**——从 256 个单字节起步，经十几轮满核整段精确单遍 Viterbi 批量合并与 6 态 UTF-8 合法前缀门控沿 $`1.5\times`$ 几何步长生长，在首个满足 $`|V| \ge 1.5K`$ 的节点顺路精剪导出目标词表（**多档导出与单档独立训练严格逐位一致**）。全规模（96 MB / 300 MB / 900 MB / 10 GB）在**训练速度、峰值内存、压缩率与混合 `BPB` 四项指标上全面超越 `0.9.3`**（96 MB 50k 训练仅 **`3.12s / 624 MB`**，900 MB 100k 仅 **`24.27s`**（64 线程 **`18.65s`**）；300 MB 与 900 MB 压缩率双双反超调优版 `SP-BPE-Raw`；10 GB 一次导出 `200k / 150k / 100k / 50k` 四档仅需 **`213.9s / 6.19 GB`**，较 `0.9.2` 省 **81.6%** 内存）。`Trainer` 接口同步精简，移除 `order`、`min_count`、`direction`、`boundary_calibration` 四个 BNLM 专属参数，彻底消除方向偏好与超参负担（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
