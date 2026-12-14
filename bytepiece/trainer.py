@@ -1,22 +1,18 @@
-"""Unsupervised Byte-based N-gram Language Model (BNLM) trainer.
-Streams the corpus through shared-memory C++ workers to count N-grams and candidate pieces,
-scales the N-gram count threshold automatically from corpus bytes and vocabulary size,
-calibrates byte boundary (BOW/EOW) probabilities from an intermediate Unigram vocabulary
-for a cleaner final re-segmentation pass, and returns trained Tokenizer objects.
+"""Unsupervised bottom-up minimum-entropy trainer for BytePiece.
+Starts from the 256 raw bytes and grows the vocabulary via multi-round streaming
+Viterbi decoding and exact 1-gram NLL-reduction pair merging, followed by
+Grow-and-Trim entropy-loss pruning to produce BytePiece Tokenizer objects.
 
 Blogs:
 - https://kexue.fm/archives/9752
-- https://kexue.fm/archives/3956
-- https://kexue.fm/archives/12036
-- https://kexue.fm/archives/12042
+- https://kexue.fm/archives/5476
 """
 
 from __future__ import annotations
 
+import math
 import os
 import sys
-import math
-import numbers
 
 from . import _core
 from .tokenizer import Tokenizer, FIRST_PIECE_ID
@@ -24,39 +20,26 @@ from .pipeline import AddedToken, _added_entries, _assign_ids
 
 
 class Trainer:
-    """BNLM-based unsupervised trainer producing BytePiece Tokenizer objects."""
-
-    _DIRECTIONS = {'l2r': 0, 'r2l': 1, 'bi-am': 2, 'bi-gm': 3}
+    """Unsupervised minimum-entropy trainer producing BytePiece Tokenizer objects."""
 
     def __init__(self,
-                 order: int = 6,
                  max_vocab_size: int | list[int] = 10000,
                  max_piece_length: int | float | None = 36,
-                 min_count: int | str = 'auto',
                  isolate_digits: bool = False,
                  ensure_unicode: bool = True,
-                 boundary_calibration: bool = True,
-                 direction: str = 'l2r',
                  special_tokens: str | AddedToken | list | dict | None = None):
-        if not 1 <= order <= 7:
-            raise ValueError('order must be between 1 and 7')
         mpl = max_piece_length
         if mpl is not None and not (mpl >= 1 or mpl == math.inf):
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
-        if min_count != 'auto' and not (isinstance(min_count, numbers.Integral) and min_count >= 1):
-            raise ValueError("min_count must be 'auto' or an int >= 1")
-        if direction not in self._DIRECTIONS:
-            raise ValueError("direction must be 'l2r', 'r2l', 'bi-am', or 'bi-gm'")
-        self.order, self.max_piece_length, self.min_count = order, max_piece_length, min_count
-        self.isolate_digits, self.ensure_unicode = isolate_digits, ensure_unicode
-        self.boundary_calibration, self.direction = boundary_calibration, direction
+        self.max_piece_length = max_piece_length
+        self.isolate_digits = isolate_digits
+        self.ensure_unicode = ensure_unicode
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved = [tuple(e) for e in _assign_ids(entries, overwrite=False)[0]]
         self._multi = isinstance(max_vocab_size, (list, tuple))
         if self._multi and not max_vocab_size:
             raise ValueError('max_vocab_size list must not be empty')
-        sizes = max_vocab_size if self._multi else [max_vocab_size]
-        self.max_vocab_size = sorted(sizes, reverse=True)
+        self.max_vocab_size = list(max_vocab_size) if self._multi else [max_vocab_size]
 
     def train(self,
               texts,
@@ -73,13 +56,9 @@ class Trainer:
         sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
         trained = _core.train(texts,
                               sizes,
-                              order=self.order,
-                              min_count=0 if self.min_count == 'auto' else self.min_count,
                               max_piece_length=limit,
                               isolate_digits=self.isolate_digits,
                               ensure_unicode=self.ensure_unicode,
-                              boundary_calibration=self.boundary_calibration,
-                              direction=self._DIRECTIONS[self.direction],
                               workers=workers,
                               batch_size=batch_size,
                               verbose=verbose)

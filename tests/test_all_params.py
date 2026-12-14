@@ -152,65 +152,44 @@ def test_trainer_params(tmp):
     print('[3] Trainer parameters')
     docs = ['今天天气不错123，我们去散步。', '今天天气真好456！'] * 40
     for mpl in (None, math.inf, 8.0):
-        tr = Trainer(order=3,
-                     max_vocab_size=(400, ),
+        tr = Trainer(max_vocab_size=(400, ),
                      max_piece_length=mpl,
-                     min_count=2,
                      isolate_digits=True,
                      ensure_unicode=False,
                      special_tokens={'<sp>': 3})
         tok, = tr.train(docs, workers=0, batch_size=1, verbose=True)
         assert tok.piece_to_id('<sp>') == 3
-    ok('Trainer(order, 1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0, batch_size=1)')
+    ok('Trainer(1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0, batch_size=1)')
 
     raises(ValueError, lambda: Trainer(max_vocab_size=[]), 'Trainer empty max_vocab_size list')
-    raises(ValueError, lambda: Trainer(order=0), 'Trainer order=0')
-    raises(ValueError, lambda: Trainer(order=8), 'Trainer order=8')
+    raises(ValueError, lambda: Trainer(max_piece_length=0), 'Trainer zero max_piece_length')
     raises(ValueError, lambda: Trainer(max_piece_length=-1), 'Trainer negative max_piece_length')
     raises(ValueError, lambda: Trainer(max_piece_length=math.nan), 'Trainer NaN max_piece_length')
-    for bad_mc in (0, -1, 1.5, 'bad', None):
-        raises(ValueError, lambda: Trainer(min_count=bad_mc),
-               f'Trainer invalid min_count={bad_mc!r}')
     raises(TypeError, lambda: Trainer().train((x for x in docs), verbose=False),
            'Trainer one-shot generator')
 
-    toks = Trainer(max_vocab_size=[400, 300], min_count=2).train(docs, workers=-1, verbose=False)
+    toks = Trainer(max_vocab_size=[400, 300]).train(docs, workers=-1, verbose=False)
     for s, tok in zip((400, 300), toks):
         p_bin = os.path.join(tmp, f'multi.{s}.bpk')
         tok.save(p_bin)
         assert Tokenizer(p_bin).vocab_size <= s
     ok('Trainer multi-vocab list[Tokenizer] & Tokenizer.save & workers=-1')
 
-    t_off = Trainer(max_vocab_size=400, min_count=2,
-                    boundary_calibration=False).train(docs, verbose=False)
-    assert t_off.to_bytes() != toks[1].to_bytes()
     from bytepiece import _core
-    direct = _core.train(docs, [400, 300], min_count=2, workers=2)
+    direct = _core.train(docs, [400, 300], workers=2)
     assert [Tokenizer(dict(p)).to_bytes() for p in direct] == [t.to_bytes() for t in toks]
-    raises(ValueError, lambda: _core.train(docs, [400], order=0), 'train order=0')
-    raises(ValueError, lambda: _core.train(docs, [400], order=8), 'train order=8')
-    raises(ValueError, lambda: Trainer(direction='left'), 'Trainer invalid direction')
-    raises(ValueError, lambda: _core.train(docs, [400], direction=4), 'train direction=4')
+    spill = _core.train(docs, [400, 300], workers=2, cache_mb=1)
+    stream = _core.train(docs, [400, 300], workers=2, cache_mb=0)
+    assert direct == spill == stream
     raises(TypeError, lambda: _core.train(iter(docs), [400]), 'train one-shot iterator')
     raises(OverflowError, lambda: _core.prune(VOCAB, [300], max_piece_length=-1),
            'prune negative max_piece_length')
-    ok('Trainer(boundary_calibration=True/False) & stateless _core.train parity/validation')
+    ok('Stateless _core.train parity (RAM == pread spill == streaming) & validation')
 
-    assert Trainer().min_count == 'auto' and Trainer().direction == 'l2r'
-    raises(ValueError, lambda: Trainer(direction='BI-AM'), 'Trainer uppercase direction rejected')
-    raises(ValueError, lambda: Trainer(direction='bi_am'), 'Trainer underscore direction rejected')
-    for d_code, d_name in enumerate(('l2r', 'r2l', 'bi-am', 'bi-gm')):
-        t_dir = Trainer(max_vocab_size=400, min_count=2, direction=d_name).train(docs,
-                                                                                 workers=2,
-                                                                                 verbose=False)
-        raw_dir = _core.train(docs, [400], min_count=2, direction=d_code, workers=2)[0]
-        assert Tokenizer(dict(raw_dir)).to_bytes() == t_dir.to_bytes()
-    ok('Trainer(direction=l2r/r2l/bi-am/bi-gm) & _core.train parity')
     prog_code = (
         "import sys; from bytepiece import Trainer; "
-        "Trainer(max_vocab_size=350, min_count=2, direction='bi-am', "
-        "boundary_calibration=(sys.argv[1] != 'nocal')).train("
-        "['今天天气不错123，我们去散步。', '今天的天气真好456！'] * 20, workers=2, verbose=(sys.argv[1] != '0'))")
+        "Trainer(max_vocab_size=350).train("
+        "['今天天气不错123，我们去散步。', '今天的天气真好456！'] * 40, workers=2, verbose=(sys.argv[1] != '0'))")
     p_quiet = subprocess.run([sys.executable, '-c', prog_code, '0'],
                              capture_output=True,
                              text=True,
@@ -220,40 +199,15 @@ def test_trainer_params(tmp):
                             capture_output=True,
                             text=True,
                             check=True)
-    for tag in ('[Count Ngrams] done:', '[Count Pieces (L2R)] done:', '[Count Pieces (R2L)] done:',
-                '[Recount Pieces (L2R)] done:', '[Recount Pieces (R2L)] done:',
-                '[Coarse Prune (L2R)] done:', '[Coarse Prune (R2L)] done:',
-                '[Calibrate Boundaries] done', '[Fine Prune] done:'):
+    for tag in ('[Round 0 (256 bytes)] done:', '[Merge R1', '[Fine Prune (K=350)] done:'):
         assert tag in p_verb.stderr, (tag, p_verb.stderr)
-    assert p_verb.stderr.count('[Fine Prune] done:') == 2
-    p_nocal = subprocess.run([sys.executable, '-c', prog_code, 'nocal'],
-                             capture_output=True,
-                             text=True,
-                             check=True)
-    assert 'Calibrate' not in p_nocal.stderr and 'Recount' not in p_nocal.stderr
-    assert p_nocal.stderr.count('[Fine Prune] done:') == 1
-    ok('Built-in C++ progress logging (verbose, calibration on/off, quiet mode)')
-    assert Trainer(min_count=np.int64(2)).min_count == 2
-    t_small_auto = Trainer(max_vocab_size=400).train(docs, verbose=False)
-    assert t_small_auto.to_bytes() == toks[0].to_bytes()
-    for n, k, expected in [
-        (0, 10000, 2),
-        (1000, 10000, 2),
-        (96_151_981, 50_000, 44),
-        (96_151_981, 100_000, 31),
-        (300_005_403, 50_000, 77),
-        (900_019_660, 100_000, 95),
-        (3_650_008_731, 50_000, 270),
-        (9_892_954_471, 200_000, 222),
-    ]:
-        assert _core.auto_min_count(n, k) == expected
+    ok('Built-in C++ progress logging (verbose & quiet mode)')
+
     big_docs = ['今天天气不错123，我们去散步。\n'] * 6000
-    n_big = sum(len(s.encode()) for s in big_docs)
-    assert _core.auto_min_count(n_big, 300) > 2
-    auto_raw = _core.train(big_docs, [300], min_count=0, workers=4)
-    auto_tr = Trainer(max_vocab_size=300).train(big_docs, workers=1, verbose=False)
-    assert Tokenizer(dict(auto_raw[0])).to_bytes() == auto_tr.to_bytes()
-    ok("Trainer(min_count='auto') scaling, tiny-corpus parity & multi-thread determinism")
+    t_1w = Trainer(max_vocab_size=300).train(big_docs, workers=1, verbose=False)
+    t_4w = Trainer(max_vocab_size=300).train(big_docs, workers=4, verbose=False)
+    assert t_1w.to_bytes() == t_4w.to_bytes()
+    ok('Trainer multi-thread determinism (1 vs 4 workers)')
 
 
 def test_tokenizer_init_and_serialization(tmp):

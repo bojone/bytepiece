@@ -20,15 +20,15 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | :--- | :--- |
 | `test_docs.py` | 全仓 Markdown 文档静态检查（行内 `$`...`$`、块级 `$$` 前后空行与多行禁缩进、LaTeX 括号/环境/上下标配对、中英文档公式一致性，含正反例自检） |
 | `run_guide_examples.py` | 自动提取并执行 `docs/guide.md` 与 `docs/guide_en.md` 中全部 32 个 Python 示例块 |
-| `test_all_params.py` | **80 组全参数矩阵**（所有公开类/方法的每一个参数、`boundary_calibration` / `prune` 开关、边界值与非法输入校验） |
+| `test_all_params.py` | **67 组全参数矩阵**（所有公开类/方法的每一个参数、`prune` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
 | `test_full_api.py` | **33 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、批量/Offset/截断/Padding/张量、生态导出） |
-| `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、BNLM 低频字不断流与 UTF-8 合法性 |
+| `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、6 态 UTF-8 合法前缀合并门控与原始字节无损往返 |
 | `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |
-| `test_audit_round2.py` | 生成器临时输入的批量生命周期（ASCII / Unicode / bytes、Flat、采样、多线程）、批量错误状态跨调用重置、特殊符号移除清理、空/混合词片与 list 输入拒绝、`order=1` 训练、**统一二分渐进剪枝（频次粗筛 + 精确删除熵损精选）及经典/校准 BNLM（BOW + 层级 EOW，含 >8 KB 滑窗）与纯 Python 数学参考实现逐位对照** |
+| `test_audit_round2.py` | 生成器临时输入的批量生命周期（ASCII / Unicode / bytes、Flat、采样、多线程）、批量错误状态跨调用重置、特殊符号移除清理、空/混合词片与 list 输入拒绝、**自底向上最小熵合并（含 6 态 UTF-8 门控、整段精确解码与单/多档逐位一致性）及精确删除熵损剪枝与纯 Python 数学参考实现逐位对照**、RAM / `pread` 溢盘 / 流式三路逐位一致 |
 | `test_special_fix.py` | 特殊符号白/黑名单与 `split_special_tokens` 匹配控制 |
 | `test_sampling.py` | **完美采样统计检验**（穷举全切分对比 TVD / KL 散度）、跨线程种子确定性、极端 `alpha`（`1e308`/`NaN`/`inf`）防御、残缺/非 UTF-8/重名词表的 SP 导出回归 |
-| `stress_fuzz.py` | **13,000 轮模糊压测**（随机字节/采样/HF 对齐、特殊符号注入、截断填充、损坏二进制头、`order 1..7` 训练确定性） |
-| `test_regression.py` | **回归锚点**（1,500 条开源三域样本 `.bpk` SHA256 与 `spawn` 多进程 pickle；旧版 80k JSON 模型在开源样本上的推理 SHA256；开源 5,000 篇切片训练：`min_count='auto'/16` × 经典两遍/校准三遍 × `ensure_unicode` 开/关共 8 组的纯 C++ 词频与 `.bpk` SHA256，以及 `Trainer` 封装逐字节一致性）；全部哈希跨 Python / NumPy 版本逐位一致 |
+| `stress_fuzz.py` | **13,000 轮模糊压测**（随机字节/采样/HF 对齐、特殊符号注入、截断填充、损坏二进制头、`isolate_digits × ensure_unicode` 训练确定性） |
+| `test_regression.py` | **回归锚点**（1,500 条开源三域样本 `.bpk` SHA256 与 `spawn` 多进程 pickle；旧版 80k JSON 模型在开源样本上的推理 SHA256；开源 5,000 篇切片训练：`isolate_digits` × `ensure_unicode` 共 4 组的纯 C++ 词频与 `.bpk` SHA256，以及 `Trainer` 封装逐字节一致性）；全部哈希跨 Python / NumPy 版本逐位一致 |
 
 > 测试会自动探测仓库同级的 `../tmp/` 工作区（可用环境变量 `BYTEPIECE_WORK` 指定其他路径）并复用其中的缓存模型与语料；对外发布环境下若无缓存，会自动退化为内置语料迷你训练或跳过外部语料检查，不会报错。
 

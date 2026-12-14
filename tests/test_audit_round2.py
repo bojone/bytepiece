@@ -76,7 +76,7 @@ def test_added_tokens_removal():
     print('PASS 2. Removed added tokens clear piece slots & caches; built-in 0/1/2 preserved')
 
 
-def test_build_items_and_order1():
+def test_build_items_and_basic_train():
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter('always')
         t_empty = Tokenizer({})
@@ -92,10 +92,10 @@ def test_build_items_and_order1():
         assert 'dict' in str(e)
 
     docs = ['今天天气不错，我们一起去公园散步。', '今天天气真好！'] * 30
-    tk = Trainer(order=1, max_vocab_size=300, min_count=2).train(docs, workers=4, verbose=False)
+    tk = Trainer(max_vocab_size=300).train(docs, workers=4, verbose=False)
     for d in docs[:5]:
         assert tk.decode(tk.encode(d)) == d
-    print('PASS 3. Empty/mixed piece dicts, list rejection & BNLM order=1 training roundtrip')
+    print('PASS 3. Empty/mixed piece dicts, list rejection & basic training roundtrip')
 
 
 def _ref_prune_nll(pieces, sizes, max_len):
@@ -201,141 +201,171 @@ def test_exact_deletion_nll_pruning():
     print('PASS 4. Exact deletion-NLL pruning matches Python reference (dups, target+1, >255B)')
 
 
-def _ref_calibrated_train(docs, order, vocab_size, min_count, ensure_unicode):
+def _ref_utf8_kind(s: bytes) -> int:
+    n = len(s)
+    if n == 0:
+        return 5
+    if n == 1:
+        b = s[0]
+        if b < 0x80:
+            return 0
+        if 0x80 <= b < 0xC0:
+            return 1
+        if 0xC2 <= b <= 0xDF:
+            return 2
+        if 0xE0 <= b <= 0xEF:
+            return 3
+        if 0xF0 <= b <= 0xF4:
+            return 4
+        return 5
+    if n <= 3 and 0xE0 <= s[0] <= 0xF4:
+        need = 3 if s[0] <= 0xEF else 4
+        if n < need and all(0x80 <= b < 0xC0 for b in s[1:]):
+            if (s[0] == 0xE0 and s[1] < 0xA0) or (s[0] == 0xED and s[1] >= 0xA0):
+                return 5
+            if (s[0] == 0xF0 and s[1] < 0x90) or (s[0] == 0xF4 and s[1] >= 0x90):
+                return 5
+            return 1 + (need - n)
+    try:
+        s.decode('utf-8')
+        return 0
+    except UnicodeDecodeError:
+        return 5
+
+
+def _ref_bottom_up_train(docs, vocab_size, ensure_unicode):
     chunks = [unicodedata.normalize('NFC', d).encode() for d in docs if d]
+    target = max(256, vocab_size - 3)
+    grow_target = max(target, math.ceil(target * 1.5))
 
-    def pack_key(w, length):
-        return (length << 56) | (w & ((1 << (length * 8)) - 1))
+    def xlnx(x):
+        return x * math.log(x) if x > 0 else 0.0
 
-    def argmax_state(prev):
-        best = 0
-        for j in range(1, len(prev)):
-            if prev[j] > prev[best]:
-                best = j
-        return best
+    def gain(total, cu, cv, cnt, same):
+        fe = min(cnt, cu // 2) if same else min(cnt, cu, cv)
+        if fe < 1:
+            return -math.inf
+        if same:
+            return xlnx(total) - xlnx(max(1.0, total - fe)) + xlnx(fe) - (xlnx(cu) - xlnx(cu - 2 * fe))
+        return (xlnx(total) - xlnx(max(1.0, total - fe)) + xlnx(fe) -
+                (xlnx(cu) - xlnx(cu - fe)) - (xlnx(cv) - xlnx(cv - fe)))
 
-    counts, uni_total = Counter(), 0
-    for p in chunks:
-        uni_total += len(p)
-        for i in range(len(p)):
-            for length in range(1, min(order, i + 1) + 1):
-                counts[p[i - length + 1:i + 1]] += 1
-    for b in range(256):
-        if bytes([b]) not in counts:
-            counts[bytes([b])] = 1
-            uni_total += 1
-    log_total = math.log(uni_total)
-    logp = {k: math.log(v) - log_total for k, v in counts.items() if len(k) == 1}
-    for length in range(2, order + 1):
-        for k, v in counts.items():
-            if len(k) == length and v >= min_count:
-                logp[k] = math.log(v) - math.log(counts[k[:-1]])
+    def ok_merge(ku, kv):
+        return (ku == 0 and kv == 0) or (2 <= ku <= 4 and kv == 1)
 
-    def bnlm_segment(p, bos, lookup_eow):
-        n = len(p)
-        prev = [bos(p[0])] + [-math.inf] * (order - 1)
-        back = [[0] * order for _ in range(n)]
-        w = p[0]
-        for i in range(1, n):
-            b = p[i]
-            w = ((w << 8) | b) & 0xFFFFFFFFFFFFFFFF
-            nodes = [-math.inf] * order
-            if not (ensure_unicode and 128 <= b < 192):
-                nodes[0] = bos(b)
-            for j in range(1, min(order - 1, i) + 1):
-                nodes[j] = logp.get(p[i - j:i + 1], -1000.0)
-            best_from, best_cut, cont = argmax_state(prev), -math.inf, [-math.inf] * order
-            if lookup_eow is None:
-                best_cut = prev[best_from]
-                cont = prev
+    bc0, p0 = Counter(), Counter()
+    for ch in chunks:
+        bc0[ch[0]] += 1
+        skip = False
+        for i in range(1, len(ch)):
+            u, v = ch[i - 1], ch[i]
+            bc0[v] += 1
+            if u == v:
+                if skip:
+                    skip = False
+                    continue
+                skip = True
             else:
-                best_from = 0
-                ctx = w >> 8
-                for j in range(order):
-                    if prev[j] == -math.inf:
-                        continue
-                    le, lc = lookup_eow(ctx, j + 1)
-                    cont[j] = prev[j] + lc
-                    if prev[j] + le > best_cut:
-                        best_cut, best_from = prev[j] + le, j
-            curr = [best_cut + nodes[0]]
-            back[i][0] = 0 if curr[0] == -math.inf else best_from
-            for j in range(1, order):
-                from_j, sc = j - 1, cont[j - 1]
-                if j == order - 1 and cont[j] > sc:
-                    from_j, sc = j, cont[j]
-                curr.append(sc + nodes[j])
-                back[i][j] = 0 if curr[j] == -math.inf else from_j
-            prev = curr
-        state, end, out = argmax_state(prev), n, Counter()
-        for i in range(n - 1, 0, -1):
-            if state == 0:
-                out[p[i:end]] += 1
-                end = i
-            state = back[i][state]
-        out[p[:end]] += 1
-        return out
+                skip = False
+            p0[(u, v)] += 1
 
-    def uni_bos(b):
-        return logp.get(bytes([b]), -1000.0)
-
-    pass2 = Counter()
-    for p in chunks:
-        pass2.update(bnlm_segment(p, uni_bos, None))
-    prune_kw = dict(max_piece_length=36, workers=1)
-    classic = dict(_core.prune(pass2, [vocab_size], **prune_kw)[0])
-    ref_vocab = dict(_core.prune(pass2, [max(vocab_size, 259)], **prune_kw)[0])
-
-    n_tok = sum(f for s, f in ref_vocab.items() if s and f > 0)
-    n_byte = sum(len(s) * f for s, f in ref_vocab.items() if s and f > 0)
-    prior_q = min(max(n_tok / max(1, n_byte), 1e-4), 0.9999)
-    prior_le, prior_lc = math.log(prior_q), math.log1p(-prior_q)
-    bos_denom = n_tok + 256.0
-    bos_arr = [
-        math.log((sum(f for s, f in ref_vocab.items() if len(s) > 0 and s[0] == b and f > 0) +
-                  256.0 * math.exp(uni_bos(b))) / bos_denom) for b in range(256)
-    ]
-    tot, end = Counter(), Counter()
-    for s, f in ref_vocab.items():
-        if not s or f <= 0:
+    keep = {bytes([b]): max(1, bc0[b]) for b in range(256)}
+    tried = set(keep)
+    total0 = float(sum(keep.values()))
+    uk0 = [_ref_utf8_kind(bytes([b])) for b in range(256)]
+    sc0 = []
+    for (u, v), c in p0.items():
+        if c < 2 or (ensure_unicode and not ok_merge(uk0[u], uk0[v])):
             continue
-        w = 0
-        for i, b in enumerate(s):
-            w = ((w << 8) | b) & 0xFFFFFFFFFFFFFFFF
-            key = pack_key(w, min(order, i + 1))
-            tot[key] += f
-            if i + 1 == len(s):
-                end[key] += f
+        g = gain(total0, keep[bytes([u])], keep[bytes([v])], c, u == v)
+        if g > 0:
+            sc0.append((g, c, bytes([u]), bytes([v])))
+    sc0.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
+    need0 = 512 - len(keep) if grow_target > 256 else 0
+    for _, c, pu, pv in sc0:
+        if need0 <= 0:
+            break
+        m = pu + pv
+        if m not in tried:
+            tried.add(m)
+            keep[m] = max(1, c)
+            need0 -= 1
 
-    def f32(x):
-        return struct.unpack('<f', struct.pack('<f', x))[0]
+    def strip_bad(pcs):
+        if not ensure_unicode:
+            return pcs
+        clean = {}
+        for p, c in pcs.items():
+            if len(p) == 1 or _ref_utf8_kind(p) == 0:
+                clean[p] = clean.get(p, 0) + c
+            else:
+                for b in p:
+                    clean[bytes([b])] = clean.get(bytes([b]), 0) + c
+        return clean
 
-    eow_len = [{} for _ in range(order + 1)]
-
-    def lookup_eow(ctx, length):
-        for l in range(length, 0, -1):
-            key = pack_key(ctx, l)
-            if key in eow_len[l]:
-                return eow_len[l][key]
-        return prior_le, prior_lc
-
-    for length in range(1, order + 1):
-        mask = (1 << (length * 8)) - 1
-        for key, c_tot in tot.items():
-            if key >> 56 != length:
+    step_cap = max(len(keep) + 1, int(len(keep) * 1.5))
+    while True:
+        need_more = len(keep) < grow_target
+        tok = Tokenizer(keep)
+        tcnt, pcnt = Counter(), Counter()
+        uk = {p: _ref_utf8_kind(p) for p in keep} if ensure_unicode else {}
+        for ch in chunks:
+            pcs = tok.tokenize(ch)
+            for p in pcs:
+                tcnt[p] += 1
+            if need_more:
+                skip = False
+                for i in range(len(pcs) - 1):
+                    u, v = pcs[i], pcs[i + 1]
+                    if u == v:
+                        if skip:
+                            skip = False
+                            continue
+                        skip = True
+                    else:
+                        skip = False
+                    if len(u) + len(v) > 36:
+                        continue
+                    if ensure_unicode and not ok_merge(uk[u], uk[v]):
+                        continue
+                    pcnt[(u, v)] += 1
+        for p in list(keep):
+            keep[p] = max(1, tcnt[p]) if len(p) == 1 else tcnt[p]
+        total = float(sum(keep.values()))
+        if not need_more:
+            keep = {p: c for p, c in keep.items() if len(p) == 1 or c > 0}
+            break
+        alive_now = sum(1 for p, c in keep.items() if len(p) == 1 or c > 0)
+        want = max(alive_now + 1, step_cap)
+        need = max(0, want - alive_now)
+        sc = []
+        for (u, v), c in pcnt.items():
+            if c < 2:
                 continue
-            _, lc = lookup_eow(key & mask, length - 1)
-            p = (end.get(key, 0) - math.expm1(lc)) / (c_tot + 1.0)
-            eow_len[length][key] = (f32(math.log(p)), f32(math.log1p(-p)))
+            g = gain(total, keep[u], keep[v], c, u == v)
+            if g > 0:
+                sc.append((g, c, u, v))
+        sc.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
+        added = []
+        for _, c, u, v in sc:
+            if len(added) >= need:
+                break
+            m = u + v
+            if m not in tried:
+                tried.add(m)
+                added.append((m, max(1, c)))
+        keep = {p: c for p, c in keep.items() if len(p) == 1 or c > 0}
+        if not added:
+            break
+        for m, c in added:
+            keep[m] = c
+        step_cap = max(len(keep) + 1, int(len(keep) * 1.5))
 
-    pass3 = Counter()
-    for p in chunks:
-        pass3.update(bnlm_segment(p, lambda b: bos_arr[b], lookup_eow))
-    calibrated = dict(_core.prune(pass3, [vocab_size], **prune_kw)[0])
-    return classic, calibrated
+    keep = strip_bad(keep)
+    return _ref_prune_nll(list(keep.items()), [vocab_size], 36)[0]
 
 
-def test_calibrated_bnlm_reference():
+def test_bottom_up_reference():
     base = [
         '今天天气不错，我们一起去公园散步。',
         '今天的天气真好！',
@@ -344,34 +374,33 @@ def test_calibrated_bnlm_reference():
         'The quick brown fox jumps over the lazy dog. ',
         'e\u0301 café 龘 😀\x00',
     ]
-    docs = (base + ['今天天气不错，Hello world!\n    return 0;\n' * 300]) * 3
-    for order in (1, 3, 6):
-        for eu in (True, False):
-            exp_classic, exp_calib = _ref_calibrated_train(docs, order, 400, 2, eu)
-            kw = dict(order=order, max_vocab_size=400, min_count=2, ensure_unicode=eu)
-            t_off = Trainer(boundary_calibration=False, **kw).train(docs, workers=4, verbose=False)
-            t_on = Trainer(boundary_calibration=True, **kw).train(docs, workers=4, verbose=False)
-            assert t_off.to_bytes() == Tokenizer(
-                exp_classic).to_bytes(), f'classic mismatch ({order}, {eu})'
-            assert t_on.to_bytes() == Tokenizer(
-                exp_calib).to_bytes(), f'calib mismatch ({order}, {eu})'
-    print('PASS 5. Classic & calibrated BNLM match Python reference (incl. >8KB window)')
+    docs = (base + ['今天天气不错，Hello world!\n    return 0;\n' * 120]) * 3
+    for eu in (True, False):
+        exp = _ref_bottom_up_train(docs, 400, eu)
+        got = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=4, verbose=False)
+        assert got.to_bytes() == Tokenizer(exp).to_bytes(), f'bottom-up ref mismatch (eu={eu})'
+        # Multi-tier export preserves input order and is bit-identical to standalone single-tier training.
+        ks = [259, 600, 400]
+        multi = Trainer(max_vocab_size=ks, ensure_unicode=eu).train(docs, workers=4, verbose=False)
+        for tok, k in zip(multi, ks):
+            solo = Trainer(max_vocab_size=k, ensure_unicode=eu).train(docs, workers=4, verbose=False)
+            assert tok.to_bytes() == solo.to_bytes(), f'multi vs solo mismatch (eu={eu}, K={k})'
+    print('PASS 5. Bottom-up training matches Python reference & multi==solo bit-exactness')
 
 
 def test_unified_pruning():
     docs = (['今天天气不错，我们一起去公园散步。'] * 30 + ['今天的天气真好！'] * 12 + ['这是一家不错的餐厅'] * 7 +
-            ['这个主意不错，大家都觉得可行。'] * 4 + ['def foo(x):\n    return x + 12345\n'] * 15)
-    for mc in (1, 2, 6):
-        for bc in (False, True):
-            kw = dict(min_count=mc, max_vocab_size=400, boundary_calibration=bc)
-            a = Trainer(**kw).train(docs, workers=1, batch_size=7, verbose=False)
-            b = Trainer(**kw).train(docs, workers=8, batch_size=31, verbose=False)
-            assert a.to_bytes() == b.to_bytes()
+            ['这个主意不错，大家都觉得可行。'] * 4 + ['def foo(x):\n    return x + 12345\n'] * 15 +
+            ['The quick brown fox jumps over the lazy dog.\n'] * 10)
+    for eu in (False, True):
+        a = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=1, batch_size=7, verbose=False)
+        b = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=8, batch_size=31, verbose=False)
+        assert a.to_bytes() == b.to_bytes()
 
     pool = Counter()
     for d in docs:
         b = d.encode()
-        for n in range(2, 13):
+        for n in range(1, min(9, len(b) + 1)):
             for i in range(len(b) - n + 1):
                 pool[b[i:i + n]] += 1 + (i % 7 == 0)
     pieces = list(pool.items())
@@ -382,7 +411,7 @@ def test_unified_pruning():
         assert got1 == got4
         assert [dict(o) for o in got4] == _ref_prune_nll(pieces, [target], 36)
     text = ''.join(chr(c) for c in range(1, 1024))
-    tiny = Trainer(max_vocab_size=100, min_count=2).train([text] * 5, workers=2, verbose=False)
+    tiny = Trainer(max_vocab_size=100).train([text] * 5, workers=2, verbose=False)
     byte_pieces = {p for i in range(3, tiny.vocab_size) if len(p := tiny.id_to_piece(i)) == 1}
     assert tiny.vocab_size == 259 and byte_pieces == {bytes([b]) for b in range(256)}
     assert tiny.decode(tiny.encode(text)) == unicodedata.normalize('NFC', text)
@@ -414,54 +443,41 @@ def test_batch_input_lifetime():
     print('PASS 7. Temporary batch inputs survive decoding (generators, Flat, sampling, threads)')
 
 
-def test_bidirectional_bnlm():
+def test_symmetry_spill_and_utf8_safety():
     docs = ['今天天气不错，我们去散步。', 'Hello 123 １２３ 😀', 'ab' * 6000 + '\n\n' * 50] * 6
-    chunks = [c.encode() for d in docs for c in re.findall(r'\D+|\d', d)]
-    rev_chunks = [c[::-1] for c in chunks]
-    for bc in (False, True):
-        for order in (1, 3, 6):
-            kw = dict(order=order,
-                      min_count=2,
-                      ensure_unicode=False,
-                      boundary_calibration=bc,
-                      workers=4)
-            fwd = _core.train(chunks, [350], direction=0, **kw)[0]
-            bwd = _core.train(rev_chunks, [350], direction=1, **kw)[0]
-            assert sorted(fwd) == sorted((p[::-1], c) for p, c in bwd)
-
     raw_doc = b'raw invalid \x80\x81 bytes \xff'
-    for direction in ('l2r', 'r2l', 'bi-am', 'bi-gm'):
-        for bc in (False, True):
-            kw = dict(max_vocab_size=[350, 250],
-                      min_count=2,
-                      ensure_unicode=True,
-                      isolate_digits=True,
-                      direction=direction,
-                      boundary_calibration=bc)
-            t1 = Trainer(**kw).train(docs, workers=1, batch_size=2, verbose=False)
-            t2 = Trainer(**kw).train(docs, workers=8, batch_size=11, verbose=False)
-            assert [t.to_bytes() for t in t1] == [t.to_bytes() for t in t2]
-            for i in range(3, t1[0].vocab_size):
-                p = t1[0].id_to_piece(i)
-                if isinstance(p, bytes) and len(p) > 1:
-                    assert not 0x80 <= p[0] < 0xC0
-                    p.decode('utf-8')
-            t_raw = Trainer(**kw).train(docs + [raw_doc], workers=4, verbose=False)[0]
-            assert b''.join(t_raw.ids_to_pieces(t_raw.encode(raw_doc))) == raw_doc
-            for i in range(3, t_raw.vocab_size):
-                p = t_raw.id_to_piece(i)
-                if isinstance(p, bytes) and len(p) > 1:
-                    assert not 0x80 <= p[0] < 0xC0
-    print('PASS 8. Backward mirror equivalence & bidirectional determinism/UTF-8 safety')
+    for iso in (False, True):
+        kw = dict(max_vocab_size=[350, 280], ensure_unicode=True, isolate_digits=iso)
+        t1 = Trainer(**kw).train(docs, workers=1, batch_size=2, verbose=False)
+        t2 = Trainer(**kw).train(docs, workers=8, batch_size=11, verbose=False)
+        assert [t.to_bytes() for t in t1] == [t.to_bytes() for t in t2]
+        # Verify RAM == pread spill == pure streaming parity
+        r_ram = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=4096)
+        r_sp = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=1)
+        r_st = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=0)
+        assert r_ram == r_sp == r_st
+        for i in range(3, t1[0].vocab_size):
+            p = t1[0].id_to_piece(i)
+            if isinstance(p, bytes) and len(p) > 1:
+                assert not 0x80 <= p[0] < 0xC0
+                p.decode('utf-8')
+        t_raw = Trainer(**kw).train(docs + [raw_doc], workers=4, verbose=False)[0]
+        assert b''.join(t_raw.ids_to_pieces(t_raw.encode(raw_doc))) == raw_doc
+        for i in range(3, t_raw.vocab_size):
+            p = t_raw.id_to_piece(i)
+            if isinstance(p, bytes) and len(p) > 1:
+                assert not 0x80 <= p[0] < 0xC0
+                p.decode('utf-8')
+    print('PASS 8. Storage-tier parity (RAM/spill/stream), determinism & UTF-8 safety')
 
 
 if __name__ == '__main__':
     test_stale_batch_errors()
     test_added_tokens_removal()
-    test_build_items_and_order1()
+    test_build_items_and_basic_train()
     test_exact_deletion_nll_pruning()
-    test_calibrated_bnlm_reference()
+    test_bottom_up_reference()
     test_unified_pruning()
     test_batch_input_lifetime()
-    test_bidirectional_bnlm()
+    test_symmetry_spill_and_utf8_safety()
     print('ALL AUDIT ROUND-2 TESTS PASSED!')

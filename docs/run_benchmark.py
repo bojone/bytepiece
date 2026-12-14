@@ -189,9 +189,7 @@ class TreeRssMonitor:
 
 def train_worker(args):
     os.environ['RAYON_NUM_THREADS'] = str(args.threads)
-    auto_mc = str(args.min_count) == 'auto'
-    base_mc = 16 if auto_mc else int(args.min_count)
-    bp_mc = args.min_count if auto_mc and args.worker == 'bytepiece' else base_mc
+    base_mc = 16 if str(args.min_count) == 'auto' else int(args.min_count)
     train_file = Path(args.slice_dir) / 'train_mix.jsonl'
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -200,11 +198,14 @@ def train_worker(args):
             if args.worker == 'bytepiece_legacy':
                 sys.path.insert(0, str(Path(args.legacy_repo).resolve()))
             from bytepiece import Trainer
-            trainer = Trainer(order=6,
-                              max_vocab_size=args.vocab_size,
-                              min_count=bp_mc,
-                              boundary_calibration=not args.no_boundary_calibration,
-                              direction=args.direction)
+            if args.worker == 'bytepiece':
+                trainer = Trainer(max_vocab_size=args.vocab_size)
+            else:
+                trainer = Trainer(order=6,
+                                  max_vocab_size=args.vocab_size,
+                                  min_count=base_mc,
+                                  boundary_calibration=not args.no_boundary_calibration,
+                                  direction=args.direction)
             corpus = JsonlCorpus(train_file)
             t0 = time.perf_counter()
             if args.worker == 'bytepiece':
@@ -729,20 +730,23 @@ def main():
     p.add_argument('--eval-mb', type=int, default=8, help='heldout MB per domain')
     p.add_argument('--vocab-size', type=int, default=50000)
     p.add_argument('--min-count',
-                   default='auto',
-                   help="'auto' for BytePiece (16 for other libraries), or a positive integer")
-    p.add_argument('--no-boundary-calibration', action='store_true', help='classic 2-pass BNLM')
+                   default='16',
+                   help='count cutoff for legacy BytePiece (--legacy-repo); unused by 0.9.4+')
+    p.add_argument('--no-boundary-calibration',
+                   action='store_true',
+                   help='disable BOW/EOW calibration on legacy BytePiece (--legacy-repo)')
     p.add_argument('--direction',
                    default='l2r',
                    choices=['l2r', 'r2l', 'bi-am', 'bi-gm'],
-                   help='BytePiece BNLM scan/fusion mode')
+                   help='BNLM scan/fusion mode for legacy BytePiece (--legacy-repo)')
     p.add_argument('--threads', type=int, default=min(32, os.cpu_count() or 1))
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--libs', nargs='+', default=LIBS, choices=LIBS)
     p.add_argument('--quick', action='store_true', help='8 MB/domain train, 2 MB eval, 16k vocab')
     p.add_argument('--skip-train', action='store_true')
     p.add_argument('--sampling', action='store_true', help='benchmark randomized tokenization')
-    p.add_argument('--legacy-repo', help='path to a BytePiece 0.6.3 checkout for comparison')
+    p.add_argument('--legacy-repo',
+                   help='path to a legacy BytePiece checkout (e.g. v0.6.3–v0.9.3) for comparison')
     p.add_argument('--worker', choices=LIBS, help=argparse.SUPPRESS)
     p.add_argument('--slice-dir', help=argparse.SUPPRESS)
     args = p.parse_args()

@@ -53,7 +53,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
 ```
 
-> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more); the default `min_count='auto'` scales the N-gram frequency threshold automatically with corpus size and target vocabulary.
+> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more); no manual count-threshold tuning is required.
 
 ---
 
@@ -61,7 +61,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-By default (`direction='l2r'`), training reads the corpus two or three times: the first pass counts N-grams and the second runs classic BNLM pre-segmentation; with `boundary_calibration=True` (the default), an intermediate vocabulary is pruned to calibrate byte-level BOW/EOW probabilities before a third re-segmentation pass (`False` keeps two passes). With bidirectional modes (`'bi-am'` / `'bi-gm'`), both directions pre-segment the corpus, independently coarse-prune, and fuse before refinement, taking five passes (three without calibration). Therefore **`texts` cannot be a one-shot generator**. Pass a `list` or a streaming class implementing `__iter__` (the corpus is streamed in bounded batches rather than loaded into memory all at once):
+BytePiece uses **deterministic bottom-up minimum-entropy merging with Grow-and-Trim pruning**. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact 16 MiB RAM slabs so subsequent merge rounds run purely in C++ memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially via `pread` with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
 
 ```python
 import json
@@ -80,18 +80,14 @@ class JsonlCorpus:
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `order` | `6` | N-gram language model order (`1~7`); the default works well in most cases |
-| `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[100000, 50000]`) to export multiple sizes in one run |
+| `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[50000, 100000]`) to export multiple sizes in the given order in one run—each bit-identical to standalone training at only milliseconds of extra pruning time |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
-| `min_count` | `'auto'` | Minimum N-gram count threshold for BNLM (applied only after Pass 1; candidate pruning uses no hard count cutoff); `'auto'` derives it from corpus bytes $`N_0`$ and target vocabulary $`K`$ (see [algorithm_en.md](algorithm_en.md) Section 3.3), or pass an `int >= 1` to fix it |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
-| `ensure_unicode` | `True` | When `True`, prevents multi-byte pieces from starting at UTF-8 continuation bytes so every piece decodes as valid standalone Unicode |
-| `boundary_calibration` | `True` | Calibrates BOW/EOW boundary probabilities from the intermediate pruned vocabulary and re-segments once to reduce phrase gluing, improve `B/Tok`, and lower `BPB`; `False` restores classic two-pass BNLM |
-| `direction` | `'l2r'` | BNLM scan/fusion mode: `'l2r'` (L2R, left-to-right, default), `'r2l'` (R2L, mirrored right-to-left), `'bi-am'` (BI-AM, independent coarse pruning per direction then arithmetic-sum fusion—lowest mixed-corpus `BPB`), `'bi-gm'` (BI-GM, independent coarse pruning then $`\lfloor\sqrt{(C_L+1)(C_R+1)}-1\rfloor`$ fusion—best Chinese `BPB` and overall `B/Tok`); bidirectional modes eliminate directional bias via symmetric fusion and take ~2× training time (see [algorithm_en.md](algorithm_en.md) Section 3.6) |
+| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during growth and strips transitional incomplete prefixes before final trimming so every multi-byte piece decodes as valid standalone Unicode |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
-| `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-stage `done` timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
+| `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-round merge and final pruning timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
 
 > **Note**: Because pruning iteratively removes redundant pieces with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 

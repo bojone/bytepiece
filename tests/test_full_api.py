@@ -54,10 +54,10 @@ def test_module_and_helpers():
 
 def test_trainer_and_save(tmp):
     docs = ["今天天气不错，我们一起去公园散步。今天天气真好！"] * 30
-    t400, t200 = Trainer(order=6, max_vocab_size=[400, 200], min_count=5).train(docs,
-                                                                                workers=4,
-                                                                                batch_size=10,
-                                                                                verbose=False)
+    t400, t200 = Trainer(max_vocab_size=[400, 200]).train(docs,
+                                                          workers=4,
+                                                          batch_size=10,
+                                                          verbose=False)
     assert t400.vocab_size > t200.vocab_size
     for s, tok in ((400, t400), (200, t200)):
         p = os.path.join(tmp, f"multi.{s}.bpk")
@@ -71,9 +71,7 @@ def test_trainer_and_save(tmp):
         assert open(jp2, encoding="utf-8").read() == open(jp, encoding="utf-8").read()
     ok("Trainer.train (multi-vocab -> list[Tokenizer]) & Tokenizer.save (.bpk/.json)")
 
-    t_single = Trainer(order=4, max_vocab_size=300, min_count=5).train(docs,
-                                                                       workers=1,
-                                                                       verbose=False)
+    t_single = Trainer(max_vocab_size=300).train(docs, workers=1, verbose=False)
     bpk_path = os.path.join(tmp, "single.bpk")
     t_single.save(bpk_path)
     with open(bpk_path, "rb") as f:
@@ -85,7 +83,7 @@ def test_trainer_and_save(tmp):
 
     for iso in (True, False):
         for eu in (True, False):
-            tk = Trainer(max_vocab_size=250, min_count=2, isolate_digits=iso,
+            tk = Trainer(max_vocab_size=280, isolate_digits=iso,
                          ensure_unicode=eu).train(["abc123中文１２３"] * 10, workers=2, verbose=False)
             assert tk.decode(tk.encode("abc123中文")) == "abc123中文"
     ok("Trainer (isolate_digits x ensure_unicode combinations)")
@@ -96,8 +94,8 @@ def test_trainer_and_save(tmp):
     except TypeError:
         pass
     try:
-        Trainer(order=8)
-        raise AssertionError("order=8 should fail")
+        Trainer(max_piece_length=0)
+        raise AssertionError("max_piece_length=0 should fail")
     except ValueError:
         pass
     ok("Trainer error checks")

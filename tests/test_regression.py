@@ -1,6 +1,6 @@
 """Bit-exact regression anchors guarding against unintended algorithmic drift.
 Verifies open-corpus .bpk encoding, legacy JSON model compatibility, spawn-pool pickling,
-and pure-C++ training digests on an open 5,000-doc slice across calibration/unicode modes.
+and pure-C++ training digests on an open 5,000-doc slice across isolate_digits/ensure_unicode modes.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -27,25 +27,17 @@ EDGE_DOCS = [
     '', '\n', '\n\nabc\n', 'abc\n\ndef\n\n', '今天天气不错', 'Hello, world! 123 ﬁｶﾞ 😀\x00', 'e\u0301',
     'a' * 5000
 ]
-# Open 5,000-doc slice (9,535,948 UTF-8 bytes) -> 5,000 vocab; keys: (min_count, bc, eu).
-# Locks BNLM counting, boundary calibration, unified pruning (no prune-stage min_count) & float64 scores.
+# Open 5,000-doc slice (9,535,948 UTF-8 bytes) -> 5,000 vocab; keys: (isolate_digits, ensure_unicode).
+# Locks bottom-up minimum-entropy merging, Grow-and-Trim pruning & float64 scores.
 OPEN_TRAIN_ANCHORS = {
-    ('auto', False, True): ('42f23081fca4297097b9df24206e1da00687728303f6fb7596c84829be3f74f4',
-                            '7f3f43ff0ef5594fd0d23e34f1245859b3e45a83ce06cc3f8d1d06e2e8bd3b70'),
-    ('auto', False, False): ('475ff0267bcb3f672b61842c1a7a2c660c6af695bb44ac0345db8cdc7545975c',
-                             'f3fc9698040c4992a98c53d571646c4675c8ce09f969b11b18d5af3c74ade4f4'),
-    ('auto', True, True): ('8225cf28f443bbd66ebe2657b6bb64373c7b700382680b19c2fdb95a664d4f66',
-                           '8fbbacaf37c473bb7ef458732d4c7a778034d0587dc097938bfeb337a17fbc8c'),
-    ('auto', True, False): ('53c1fccd0b5e33b6b7c94912f176f67ce937dd7d26077f477b59ca0e154e0064',
-                            'a2811cb7b1af1bc4b05e11ea1e1c3a05cd8c6a43ea4af202a4d76b5b5f808d53'),
-    (16, False, True): ('258e8cea1a34ee497043305453ab05699307fdc3f2d2d40b2064db332d27549a',
-                        '4f8730331894891eecc8ee988d5c6ac873a4a861737010f75c83f804ccc989f0'),
-    (16, False, False): ('c779ca2889d120b9804a19cacf762748975ff83e17811f35ed1c28c29c87b891',
-                         '780d8ecadf90b952f289b65b39ce0b4553fa89fc3d390e3c03cda91bcfcb302b'),
-    (16, True, True): ('d5a045e2f30243f50a665a9373aec8b5cf8669ec3f03113f4144e699f66f81b5',
-                       '9dfa6f00f2a02b6ba79c4e150ff31a96f37b9a904db55e0963d8c968e9e0872b'),
-    (16, True, False): ('11d8a1cce5b528fc284d926d66ffd61d02903065a707aae78c3e23cd8fedef7a',
-                        '8818bbf8ef3d6cbba85b47312446f3fd967eb83b4663a467f73a5037afbcd9d8'),
+    (False, True): ('3d038b0cf64023471ed7326f2e9708e9047ec0f00c127932057e0803026aa222',
+                    '7040f804f813cea4cc8c66de318e982f709621411cc171c752c6e3045fe9dcb5'),
+    (False, False): ('a693c7e6613f38a14f6516ee827cac9cbdd7024608453a62132ad32574737915',
+                     'a33c15699b3bbf1277cdd7d2973766ccdfb422ef270b5e36f634f30d98c18022'),
+    (True, True): ('e148d624033c966ccdde5b5a2bfc053688cc6241520e539930c1789da4748957',
+                   '8a37a2fc69c6d5be097aa78718d43e09067403633caca1f8faa10ffba98d5f0f'),
+    (True, False): ('d52c4874bb888dc380f35c139d909b1e17991385ed8050f257756d6b26af7df0',
+                    '35cecb2a5c4d1a88ee3522b40ae0bbc54bc06371a67a4118d5646a17c8984b4a'),
 }
 
 
@@ -68,7 +60,7 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '0.9.3'
+    assert bytepiece.__version__ == '0.9.4'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():
@@ -96,22 +88,16 @@ if __name__ == '__main__':
 
         with open(OPEN_EVAL_DIR / 'train_mix.jsonl', encoding='utf-8') as f:
             train_docs = [json.loads(l)['text'] for _, l in zip(range(5000), f)]
-        for (mc, bc, eu), (exp_pieces, exp_bpk) in OPEN_TRAIN_ANCHORS.items():
-            kw = dict(order=6, min_count=mc, ensure_unicode=eu, boundary_calibration=bc)
+        for (iso, eu), (exp_pieces, exp_bpk) in OPEN_TRAIN_ANCHORS.items():
+            kw = dict(isolate_digits=iso, ensure_unicode=eu)
             t0 = time.perf_counter()
-            core_mc = 0 if mc == 'auto' else mc
-            raw = _core.train(train_docs, [5000],
-                              workers=32,
-                              order=6,
-                              min_count=core_mc,
-                              ensure_unicode=eu,
-                              boundary_calibration=bc)[0]
+            raw = _core.train(train_docs, [5000], workers=32, isolate_digits=iso, ensure_unicode=eu)[0]
             bpk = Tokenizer(dict(raw)).to_bytes()
-            assert digest_pieces(dict(raw)) == exp_pieces, f'pieces mismatch ({mc}, {bc}, {eu})'
-            assert hashlib.sha256(bpk).hexdigest() == exp_bpk, f'bpk mismatch ({mc}, {bc}, {eu})'
+            assert digest_pieces(dict(raw)) == exp_pieces, f'pieces mismatch ({iso}, {eu})'
+            assert hashlib.sha256(bpk).hexdigest() == exp_bpk, f'bpk mismatch ({iso}, {eu})'
             tok = Trainer(max_vocab_size=5000, **kw).train(train_docs, workers=4, verbose=False)
             assert tok.to_bytes() == bpk
-            if mc == 'auto' and bc and eu:
+            if not iso and eu:
                 import tempfile
                 with tempfile.TemporaryDirectory() as td:
                     jp, bp, jp2 = (Path(td) / n for n in ('m.json', 'm.bpk', 'm2.json'))
@@ -123,7 +109,7 @@ if __name__ == '__main__':
             tok_sp = Trainer(max_vocab_size=5000, special_tokens=['<x>'],
                              **kw).train(train_docs[:500], workers=4, verbose=False)
             assert tok_sp.vocab_size <= 5000 and tok_sp.special_tokens['<x>'] == 3
-            print(f'[open-train] mc={mc} bc={bc} eu={eu}: {len(raw)} pieces OK '
+            print(f'[open-train] iso={iso} eu={eu}: {len(raw)} pieces OK '
                   f'({time.perf_counter() - t0:.2f}s)')
     else:
         print('[skip] open anchor cache missing (run docs/run_benchmark.py to regenerate)')

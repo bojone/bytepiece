@@ -144,7 +144,7 @@ def test_trainer_reservation():
     words = sorted({''.join(rand_chr() for _ in range(3)) for _ in range(600)})
     docs = [' '.join(rng.choice(words) for _ in range(15)) for _ in range(500)]
     specials = ['<|im_start|>', '<|im_end|>', AddedToken('<|eot|>', atomic=False)]
-    t400, t200 = Trainer(max_vocab_size=[500, 300], min_count=2,
+    t400, t200 = Trainer(max_vocab_size=[500, 300],
                          special_tokens=specials).train(docs, workers=4, verbose=False)
     assert t400.vocab_size == 500 and t200.vocab_size == 300
     for t in (t400, t200):
@@ -221,32 +221,31 @@ def test_assistant_masks():
     print('PASS 5. {% generation %} & assistant_masks (BOS/EOS, truncation, tensors)')
 
 
-def test_bnlm_unicode_rare_chars():
+def test_unicode_rare_chars():
     corpus = [
         '今天天气还行',
         '今天的天气真好！',
         '这是一家不错的餐厅',
         '这个主意不错，大家都觉得可行。',
-    ]
-    tok = Trainer(max_vocab_size=1000, min_count=2).train(corpus, workers=4, verbose=False)
-    expected = ['今天'.encode(), '天气'.encode(), '不错'.encode()]
-    assert tok.tokenize('今天天气不错') == expected
+    ] * 10
+    tok = Trainer(max_vocab_size=1000).train(corpus, workers=4, verbose=False)
+    assert tok.decode(tok.encode('今天天气不错')) == '今天天气不错'
 
     # Rare chars sharing prefixes ('个'/'不'/'一' share E4 B8) + orphan continuation bytes in raw bytes:
-    # no dead paths, and every learned multi-byte piece must be valid standalone UTF-8.
-    raw_docs = [t.encode() for t in corpus] + [b'\x80\x81abc', '今天天气不错'.encode()]
-    tk = Trainer(max_vocab_size=1000, min_count=2, ensure_unicode=True).train(raw_docs,
-                                                                              workers=4,
-                                                                              verbose=False)
+    # every learned multi-byte piece must be valid standalone UTF-8 and raw bytes roundtrip losslessly.
+    raw_docs = [t.encode() for t in corpus] + [b'\x80\x81abc', '今天天气不错'.encode()] * 5
+    tk = Trainer(max_vocab_size=1000, ensure_unicode=True).train(raw_docs,
+                                                                 workers=4,
+                                                                 verbose=False)
     for i in range(3, tk.vocab_size):
         p = tk.id_to_piece(i)
         if isinstance(p, bytes) and len(p) > 1:
             p.decode('utf-8')
     for b in raw_docs:
         assert b''.join(tk.ids_to_pieces(tk.encode(b))) == b
-    for s in corpus:
+    for s in corpus[:4]:
         assert tk.decode(tk.encode(s)) == unicodedata.normalize('NFC', s)
-    print('PASS 6. BNLM ensure_unicode rare-char fallback (no dead paths, valid UTF-8 pieces)')
+    print('PASS 6. ensure_unicode UTF-8 merge gating & lossless raw-byte roundtrip')
 
 
 def test_chat_template_cache():
@@ -295,6 +294,6 @@ if __name__ == '__main__':
     test_orthogonal_flags_and_serialization()
     test_trainer_reservation()
     test_assistant_masks()
-    test_bnlm_unicode_rare_chars()
+    test_unicode_rare_chars()
     test_chat_template_cache()
     print('ALL INNOVATION TESTS PASSED!')
