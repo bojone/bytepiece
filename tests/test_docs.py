@@ -73,6 +73,10 @@ def lint_markdown(text, name='<memory>'):
                 errors.append(f'{loc}: missing blank line before $$ block')
             if s.endswith('$$') and len(s) > 4:
                 body = s[2:-2]
+                if r'\\' in body or r'\begin{' in body:
+                    errors.append(
+                        f'{loc}: multiline LaTeX (\\\\ or \\begin{{...}}) must use a multiline $$ block '
+                        '(GitHub escapes \\\\ in single-line $$ spans)')
             else:
                 if line.startswith((' ', '\t', '>')):
                     errors.append(f'{loc}: multiline $$ block must not be indented or quoted')
@@ -145,6 +149,7 @@ def self_test():
         '$`x_`$',
         '$`x_i_j`$',
         '$`a &lt; b`$',
+        '$$\\begin{cases} x, & a > 0 \\\\ 0, & a = 0 \\end{cases}$$',
         '```python\nprint(1)',
     ]
     for snippet in bad_cases:

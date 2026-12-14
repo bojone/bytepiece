@@ -69,7 +69,12 @@ $$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum
 
 在当前切分流上，统计所有相邻 token 对 $`(u, v)`$ 的共现次数 $`C_{uv}`$（当 $`u = v`$ 时，对连续相同 token 段采用不重叠配对计数，保证 $`2 C_{uu} \le C_u`$）。若将 $`(u, v)`$ 合并为一个新词 $`w = u \circ v`$，有效合并次数为 $`f = \min(C_{uv}, C_u, C_v)`$（当 $`u = v`$ 时为 $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$），合并后总词次降为 $`T - f`$。记 $`\phi(x) = x \ln x`$（$`\phi(0) = 0`$），则精确的一元 NLL 下降量（合并收益）为：
 
-$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases} \phi(C_u) - \phi(C_u - f) + \phi(C_v) - \phi(C_v - f), & u \neq v \\ \phi(C_u) - \phi(C_u - 2 f), & u = v \end{cases}$$
+$$
+\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases}
+\phi(C_u) - \phi(C_u - f) + \phi(C_v) - \phi(C_v - f), & u \neq v \\[6pt]
+\phi(C_u) - \phi(C_u - 2 f), & u = v
+\end{cases}
+$$
 
 由于语料总字节数 $`N_0`$ 恒定，最大化 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ 直接等价于最小化每字节交叉熵（BPB）。在 $`f \ll C_u, C_v \ll T`$ 下取一阶泰勒展开，即得[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的经典近似：
 

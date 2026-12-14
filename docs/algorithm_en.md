@@ -69,7 +69,12 @@ $$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum
 
 On the segmented stream, we count all adjacent token pairs $`(u, v)`$ with frequency $`C_{uv}`$ (counting non-overlapping pairs across runs of $`u = v`$ so that $`2 C_{uu} \le C_u`$). Merging $`(u, v)`$ into a new piece $`w = u \circ v`$ yields effective merge count $`f = \min(C_{uv}, C_u, C_v)`$ (or $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$ when $`u = v`$) and lowers the total token count to $`T - f`$. Writing $`\phi(x) = x \ln x`$ ($`\phi(0) = 0`$), the exact 1-gram NLL reduction (merge gain) is:
 
-$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases} \phi(C_u) - \phi(C_u - f) + \phi(C_v) - \phi(C_v - f), & u \neq v \\ \phi(C_u) - \phi(C_u - 2 f), & u = v \end{cases}$$
+$$
+\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases}
+\phi(C_u) - \phi(C_u - f) + \phi(C_v) - \phi(C_v - f), & u \neq v \\[6pt]
+\phi(C_u) - \phi(C_u - 2 f), & u = v
+\end{cases}
+$$
 
 Since total corpus bytes $`N_0`$ are fixed, maximizing $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ directly minimizes bits-per-byte (BPB). Expanding to first order for $`f \ll C_u, C_v \ll T`$ recovers the classic approximation from [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476):
 
