@@ -23,6 +23,8 @@ def check_tex(tex, loc, errors):
         errors.append(f'{loc}: bare "*" in math (use \\ast or \\cdot)')
     if r'\operatorname' in tex:
         errors.append(f'{loc}: disallowed macro \\operatorname (use \\mathrm)')
+    if r'\\[' in tex:
+        errors.append(f'{loc}: GitHub swallows one backslash in "\\\\["; use bare "\\\\" (or "\\\\ [6pt]")')
     if re.search(r'&(lt|gt|amp|quot);', tex):
         errors.append(f'{loc}: HTML entity in math')
     plain = TEXT_RE.sub('', tex)
@@ -150,6 +152,7 @@ def self_test():
         '$`x_i_j`$',
         '$`a &lt; b`$',
         '$$\\begin{cases} x, & a > 0 \\\\ 0, & a = 0 \\end{cases}$$',
+        '$$\nx = \\begin{cases}\n1, & a > 0 \\\\[6pt]\n0, & a = 0\n\\end{cases}\n$$',
         '```python\nprint(1)',
     ]
     for snippet in bad_cases:
