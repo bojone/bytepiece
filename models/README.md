@@ -100,5 +100,5 @@ for k, v in pieces2.items():
     if k not in pieces:
         pieces[k] = v
 
-Tokenizer(pieces, prune=True).save('bytepiece.jieba.410k.bpk')
+Tokenizer(pieces, drop_dead=True).save('bytepiece.jieba.410k.bpk')
 ```

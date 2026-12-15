@@ -87,7 +87,6 @@ class JsonlCorpus:
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `order` | `1` | 剪枝阶段优化的语言模型阶数：`1` 为默认 1 阶最小熵（零外部依赖）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式，在快速 1 阶生长后经 `any-gram>=0.1.2` 的文档级留一法（LOO）微扰优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
-| `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |
 | `verbose` | `True` | `True` 时向 `stderr` 输出 C++ 内置阶段进度日志（每轮合并与末尾精剪结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
 > **注意**：由于剪枝阶段会迭代消除“重切分后频次为 0”的冗余词，最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
@@ -133,13 +132,13 @@ assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气
 
 ### 5. 从外部词频表导入
 
-已有统计好的 `{词: 频次}` 字典（频次须为正整数）时，无需重新训练，向 `Tokenizer` 传入 `prune=True` 即可自动完成 Unigram 冗余词消除并补齐全部 256 个单字节（保证任意文本可无损编码），直接得到可用的 `Tokenizer`：
+已有统计好的 `{词: 频次}` 字典（频次须为正整数）时，无需重新训练，向 `Tokenizer` 传入 `drop_dead=True` 即可自动完成 Unigram 死词消除并补齐全部 256 个单字节（保证任意文本可无损编码），直接得到可用的 `Tokenizer`：
 
 ```python
 from bytepiece import Tokenizer
 import tempfile, os
 
-tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, prune=True)
+tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, drop_dead=True)
 assert tok.decode(tok.encode('你好世界')) == '你好世界'
 
 with tempfile.TemporaryDirectory() as d:
@@ -420,7 +419,7 @@ assert ''.join(chunks) == '你好世界'
 from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
-tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
+tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, drop_dead=True)
 
 with tempfile.TemporaryDirectory() as d:
     bpk = os.path.join(d, 'model.bpk')
@@ -475,7 +474,7 @@ with tempfile.TemporaryDirectory() as d:
 | 名称 | 作用 |
 | :--- | :--- |
 | `Trainer(...)` / `train()` | 训练词表并直接返回 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`） |
-| `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去冗）、JSON、二进制缓冲区或目录加载分词器 |
+| `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去死词）、JSON、二进制缓冲区或目录加载分词器 |
 | `save()` / `to_bytes()` / `save_pretrained()` | 保存 `.bpk` 二进制、可读 JSON 词表或完整配置目录 |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
 | `tokenize()` / `tokenize_batch()` | 返回词片序列（普通词片为 `bytes`，Added Token 为 `str`） |

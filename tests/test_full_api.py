@@ -54,10 +54,7 @@ def test_module_and_helpers():
 
 def test_trainer_and_save(tmp):
     docs = ["今天天气不错，我们一起去公园散步。今天天气真好！"] * 30
-    t400, t200 = Trainer(max_vocab_size=[400, 200]).train(docs,
-                                                          workers=4,
-                                                          batch_size=10,
-                                                          verbose=False)
+    t400, t200 = Trainer(max_vocab_size=[400, 200]).train(docs, workers=4, verbose=False)
     assert t400.vocab_size > t200.vocab_size
     for s, tok in ((400, t400), (200, t200)):
         p = os.path.join(tmp, f"multi.{s}.bpk")
@@ -101,11 +98,11 @@ def test_trainer_and_save(tmp):
     ok("Trainer error checks")
 
     freq = {"你好": 100, "世界": 80, "hello": 50}
-    tc1 = Tokenizer(freq, prune=True)
-    tc2 = Tokenizer({k.encode(): v for k, v in freq.items()}, prune=True)
+    tc1 = Tokenizer(freq, drop_dead=True)
+    tc2 = Tokenizer({k.encode(): v for k, v in freq.items()}, drop_dead=True)
     assert tc1.to_bytes() == tc2.to_bytes()
     assert tc1.decode(tc1.encode("你好世界hello")) == "你好世界hello"
-    ok("Tokenizer(prune=True) (str & bytes keys)")
+    ok("Tokenizer(drop_dead=True) (str & bytes keys)")
 
 
 def test_tokenizer_loading_and_serialization(tmp):

@@ -28,7 +28,7 @@ Since **v0.8.2**, **newlines (`\n`) carry no special boundary status**: they par
 
 Two optional training constraints are also available:
 
-- **`ensure_unicode` (default `True`)**: Enables **6-state UTF-8 valid-prefix merge gating** during bottom-up growth (see Section 3.2), allowing 2–4 byte characters to close sequentially along valid byte prefixes while blocking cross-character partial-byte merges; any rare unclosed transitional prefixes remaining before final trimming redistribute their counts conservatively back to single bytes, guaranteeing every multi-byte token decodes as valid standalone Unicode.
+- **`ensure_unicode` (default `True`)**: Enables **6-state UTF-8 valid-prefix merge gating** during bottom-up growth (see Section 3.2), allowing 2–4 byte characters to close sequentially along valid byte prefixes while blocking cross-character partial-byte merges; any rare unclosed transitional prefixes remaining before final pruning redistribute their counts conservatively back to single bytes, guaranteeing every multi-byte token decodes as valid standalone Unicode.
 - **`isolate_digits` (default `False`)**: Treats every decimal digit as its own minimal chunk, preventing tokens that mix multiple digits or digits with letters.
 
 ---
@@ -106,7 +106,7 @@ $$(k(u) = 0 \;\wedge\; k(v) = 0) \;\;\vee\;\; (2 \le k(u) \le 4 \;\wedge\; k(v) 
 
 ### 3.3 Grow-and-Prune (Exact Deletion NLL & Multi-Size Export)
 
-Bottom-up pairwise growth inevitably creates a small number of transitional fragments (such as 2-byte prefixes of rare 3-byte characters or intermediate subwords) that survive with small residual counts even after full words emerge. At the **first geometric milestone satisfying $`|V_t| \ge \lceil 1.5 K_i \rceil`$**, applying **exact deletion-NLL pruning (Grow-and-Prune)** on that round's exact full-corpus Viterbi counts eliminates these transitional pieces and exports target size $`K_i`$ (the same pruner also powers `Tokenizer(pieces, prune=True)` for external frequency dicts). Because the main growth trajectory never clamps to intermediate targets, multi-tier training (`[200k, 150k, 100k, 50k]`) simply forks a snapshot of the exact counts already computed by the round that first crosses $`1.5 K_i`$, achieving **100% bit-exact parity with standalone single-tier training at zero extra corpus-scan cost**:
+Bottom-up pairwise growth inevitably creates a small number of transitional fragments (such as 2-byte prefixes of rare 3-byte characters or intermediate subwords) that survive with small residual counts even after full words emerge. At the **first geometric milestone satisfying $`|V_t| \ge \lceil 1.5 K_i \rceil`$**, applying **exact deletion-NLL pruning (Grow-and-Prune)** on that round's exact full-corpus Viterbi counts eliminates these transitional pieces and exports target size $`K_i`$ (the same engine's `drop_dead` path also powers `Tokenizer(pieces, drop_dead=True)` for external frequency dicts). Because the main growth trajectory never clamps to intermediate targets, multi-tier training (`[200k, 150k, 100k, 50k]`) simply forks a snapshot of the exact counts already computed by the round that first crosses $`1.5 K_i`$, achieving **100% bit-exact parity with standalone single-tier training at zero extra corpus-scan cost**:
 
 1. **Wasted-piece elimination**: Builds the Unigram model $`s(w) = \ln C_w - \ln \sum_{w'} C_{w'}`$ and Viterbi-decodes each piece itself; any $`w`$ whose optimal split is not itself (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$) can never be emitted and is removed with count redistribution until convergence.
 2. **Exact deletion-NLL halving ($`n \to K`$)**: While $`n > K`$, each step retains the top $`\max(K, \lfloor n / 2 \rfloor)`$ pieces ranked by **exact global NLL increase upon deletion $`\Delta\mathrm{NLL}_{\text{del}}(w)`$**, redistributes dropped counts, and repeats wasted-piece elimination until $`n = K`$.
@@ -119,7 +119,20 @@ Single bytes receive $`+\infty`$ so all 256 fallbacks are guaranteed; ties break
 
 ### 3.4 High-Order Language-Model Pruning (`order >= 2` / `'inf'`)
 
-The default 1st-order pruner (`unigram_prune`) minimizes unigram cross-entropy ($`\text{BPB-1}`$) under token independence, favoring long glued phrases. Downstream autoregressive LLMs, however, minimize conditional cross-entropy ($`\text{BPB-}n`$ and $`\text{BPB-}\infty`$): on finite corpora, overly specific long pieces fragment subword context sharing and can actually worsen held-out conditional cross-entropy.
+#### What Are $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$?
+
+Conventional tokenizers are evaluated by uniform compression (`B/Tok`) or unigram cross-entropy ($`\text{BPB-1}`$), whereas downstream autoregressive LLMs optimize **conditional next-token prediction given preceding context**. To probe how well a vocabulary aligns with downstream LLM modeling without training full neural networks, we evaluate higher-order conditional cross-entropy $`\text{BPB-}n`$ (Bits Per Byte at order $`n`$):
+
+Let tokenizer $`\tau`$ deterministically segment each document $`d`$ (of raw UTF-8 byte length $`L_d`$) into tokens $`(x_1, x_2, \dots, x_{T_d})`$. After tokenizing the training corpus with $`\tau`$ and fitting a token-level $`n`$-gram statistical language model $`P^{(n)}`$ (using [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN model, supporting any finite $`n \ge 1`$ as well as $`n = \infty`$), $`\text{BPB-}n`$ measures the average conditional negative log-likelihood per byte on held-out documents (in bits/byte):
+
+$$\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 P^{(n)}\!\big(x_t \mid x_{\max(1,\, t - n + 1) : t - 1}\big)$$
+
+Three properties make $`\text{BPB-}n`$ a principled probe:
+- **Tokenizer-agnostic comparability**: Because the denominator is raw UTF-8 bytes $`\sum_d L_d`$ rather than token count, scores are directly comparable across different vocabulary sizes and algorithms (Unigram, BPE, byte-level); lower is better.
+- **Unified spectrum from unigram to infinite order**: $`n = 1`$ recovers standard context-free unigram $`\text{BPB-1}`$; $`n \ge 2`$ conditions on up to $`n - 1`$ preceding tokens; $`n = \infty`$ ($`\text{BPB-}\infty`$) uses all available in-document context as a fast, reproducible proxy for autoregressive LLMs.
+- **Exposes the 1st-order vs. high-order trade-off**: Minimizing $`\text{BPB-1}`$ assumes token independence and favors gluing frequent phrases into long pieces to reduce independent prediction steps; on finite corpora, overly specific long pieces fragment subword context sharing and can actually raise held-out conditional $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$.
+
+#### High-Order Grow-and-Prune Pipeline
 
 When `order=n` (an integer $`n \ge 2`$ or `'inf'`) is specified, BytePiece keeps the **exact same fast 1st-order $`1.5\times`$ minimum-entropy growth phase**, and at each milestone with $`|V_t| \ge \lceil 1.5 K_i \rceil`$ swaps only the pruning criterion from 1st-order deletion loss to **first-order perturbation of document-level leave-one-out (LOO) $`n`$-gram NLL** via [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN engine (`anygram_prune`):
 
@@ -133,7 +146,7 @@ $$\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) = -\sum_{t:\, x_t = w} \Big(\underbra
 
 ### 3.5 Fundamental Differences from Classic BPE and Legacy BNLM
 
-Although `0.9.4` shares BPE's bottom-up pairwise growth shell from the 256 raw bytes, it differs fundamentally in four structural ways:
+Although BytePiece (since `0.9.4`) shares BPE's bottom-up pairwise growth shell from the 256 raw bytes, it differs fundamentally in four structural ways:
 
 1. **Global optimal probabilistic decoding vs. greedy merge replay**: BPE produces an ordered merge table and must replay merges greedily during both training and inference (no global optimum, no exact posterior sampling). BytePiece maintains an unordered probabilistic vocabulary and runs global Viterbi at both training and inference time, preserving fast Double-Array Trie decoding and exact reservoir sampling.
 2. **Batched geometric reversible growth vs. strictly sequential irreversible steps**: Standard BPE must merge strictly one pair per step (~50,000 sequential dependent steps for a 50k vocab, underutilizing many-core CPUs) and cannot delete transitional or ghost tokens without breaking downstream rules. Because BytePiece re-segments with global Viterbi, it grows geometrically at $`1.5\times`$ in just **12–15 embarrassingly parallel read-only passes**, drops zero-count ghosts every round, and removes transitional fragments via Grow-and-Prune.

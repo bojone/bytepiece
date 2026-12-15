@@ -87,7 +87,6 @@ class JsonlCorpus:
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `order` | `1` | Language-model order optimized during pruning: `1` (default) uses standalone 1-gram minimum entropy with zero extra dependencies; an integer $`\ge 2`$ or `'inf'` keeps the fast 1-gram growth phase and prunes via `any-gram>=0.1.2` document-level leave-one-out (LOO) perturbation to minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
-| `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
 | `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-round merge and final pruning timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
 
 > **Note**: Because pruning iteratively removes redundant pieces with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
@@ -133,13 +132,13 @@ High-order mode reuses the fast $`1.5\times`$ 1-gram growth phase and swaps only
 
 ### 5. Importing an External Frequency Dictionary
 
-If you already have a `{word: count}` dictionary with positive integer counts, pass `prune=True` to `Tokenizer` to eliminate wasted Unigram pieces and add all 256 single-byte fallbacks automatically—returning a ready-to-use `Tokenizer` without retraining:
+If you already have a `{word: count}` dictionary with positive integer counts, pass `drop_dead=True` to `Tokenizer` to eliminate dead Unigram pieces and add all 256 single-byte fallbacks automatically—returning a ready-to-use `Tokenizer` without retraining:
 
 ```python
 from bytepiece import Tokenizer
 import tempfile, os
 
-tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, prune=True)
+tok = Tokenizer({'你好': 100, '世界': 80, 'hello': 50}, drop_dead=True)
 assert tok.decode(tok.encode('你好世界')) == '你好世界'
 
 with tempfile.TemporaryDirectory() as d:
@@ -420,7 +419,7 @@ assert ''.join(chunks) == '你好世界'
 from bytepiece import Tokenizer, TemplateProcessor
 import tempfile, os, pickle
 
-tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, prune=True)
+tok = Tokenizer({'今天': 100, '天气': 80, '不错': 60}, drop_dead=True)
 
 with tempfile.TemporaryDirectory() as d:
     bpk = os.path.join(d, 'model.bpk')
@@ -475,7 +474,7 @@ Semantic mapping on export:
 | Name | Purpose |
 | :--- | :--- |
 | `Trainer(...)` / `train()` | Train a vocabulary and return a `Tokenizer` directly (`list[Tokenizer]` for multiple sizes) |
-| `Tokenizer(pieces, prune=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load from a count dict (optional pruning), JSON, binary buffer, or directory |
+| `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load from a count dict (optional dead-piece removal), JSON, binary buffer, or directory |
 | `save()` / `to_bytes()` / `save_pretrained()` | Save `.bpk` binary, inspectable JSON vocabularies, or full config directories |
 | `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |
 | `tokenize()` / `tokenize_batch()` | Return piece sequences (`bytes` for normal pieces, `str` for Added Tokens) |

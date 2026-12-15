@@ -193,8 +193,8 @@ def test_exact_deletion_nll_pruning():
           (b'ab' * 130, 40)], [262], 1000, [259]),
     ]
     for pieces, sizes, max_len, expected_lens in cases:
-        got1 = _core.prune(pieces, sizes, max_piece_length=max_len, workers=1)
-        got4 = _core.prune(pieces, sizes, max_piece_length=max_len, workers=4)
+        got1 = _core.unigram_prune(pieces, sizes, max_piece_length=max_len, workers=1)
+        got4 = _core.unigram_prune(pieces, sizes, max_piece_length=max_len, workers=4)
         assert got1 == got4, 'pruning must be thread-count independent'
         assert [dict(o) for o in got4] == _ref_prune_nll(pieces, sizes, max_len)
         assert [len(o) for o in got4] == expected_lens
@@ -393,8 +393,8 @@ def test_unified_pruning():
             ['这个主意不错，大家都觉得可行。'] * 4 + ['def foo(x):\n    return x + 12345\n'] * 15 +
             ['The quick brown fox jumps over the lazy dog.\n'] * 10)
     for eu in (False, True):
-        a = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=1, batch_size=7, verbose=False)
-        b = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=8, batch_size=31, verbose=False)
+        a = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=1, verbose=False)
+        b = Trainer(max_vocab_size=400, ensure_unicode=eu).train(docs, workers=8, verbose=False)
         assert a.to_bytes() == b.to_bytes()
 
     pool = Counter()
@@ -406,8 +406,8 @@ def test_unified_pruning():
     pieces = list(pool.items())
     assert len(pieces) > 256 + 267 * 4
     for target in (270, 400):
-        got1 = _core.prune(pieces, [target], workers=1)
-        got4 = _core.prune(pieces, [target], workers=4)
+        got1 = _core.unigram_prune(pieces, [target], workers=1)
+        got4 = _core.unigram_prune(pieces, [target], workers=4)
         assert got1 == got4
         assert [dict(o) for o in got4] == _ref_prune_nll(pieces, [target], 36)
     text = ''.join(chr(c) for c in range(1, 1024))
@@ -415,7 +415,7 @@ def test_unified_pruning():
     byte_pieces = {p for i in range(3, tiny.vocab_size) if len(p := tiny.id_to_piece(i)) == 1}
     assert tiny.vocab_size == 259 and byte_pieces == {bytes([b]) for b in range(256)}
     assert tiny.decode(tiny.encode(text)) == unicodedata.normalize('NFC', text)
-    assert len(_core.prune(pieces, [10])[0]) == 256
+    assert len(_core.unigram_prune(pieces, [10])[0]) == 256
     print('PASS 6. Unified pruning matches Python reference, 256-byte floor & thread determinism')
 
 
@@ -448,8 +448,8 @@ def test_symmetry_spill_and_utf8_safety():
     raw_doc = b'raw invalid \x80\x81 bytes \xff'
     for iso in (False, True):
         kw = dict(max_vocab_size=[350, 280], ensure_unicode=True, isolate_digits=iso)
-        t1 = Trainer(**kw).train(docs, workers=1, batch_size=2, verbose=False)
-        t2 = Trainer(**kw).train(docs, workers=8, batch_size=11, verbose=False)
+        t1 = Trainer(**kw).train(docs, workers=1, verbose=False)
+        t2 = Trainer(**kw).train(docs, workers=8, verbose=False)
         assert [t.to_bytes() for t in t1] == [t.to_bytes() for t in t2]
         # Verify RAM == pread spill == pure streaming parity
         r_ram = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=4096)

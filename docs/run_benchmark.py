@@ -212,7 +212,7 @@ def train_worker(args):
                 tok = trainer.train(corpus, workers=args.threads, verbose=False)
                 tok.save(str(out_dir / 'bytepiece.bpk'))
             else:
-                trainer.train(corpus, workers=args.threads, batch_size=1000)
+                trainer.train(corpus, workers=args.threads)
                 trainer.save(str(out_dir / 'bytepiece_legacy.model'))
         elif args.worker.startswith('sp_'):
             import sentencepiece as spm

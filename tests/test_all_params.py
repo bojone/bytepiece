@@ -35,22 +35,23 @@ def raises(exc, fn, name):
         raise AssertionError(f'{name}: expected {exc.__name__}')
 
 
-def test_prune_option(tmp):
-    print('[1] Tokenizer(prune=True)')
+def test_drop_dead_option(tmp):
+    print('[1] Tokenizer(drop_dead=True)')
     counts = {'你好': 10, b'hello': 20, b'ab': 1, b'a': 100, b'b': 100}
-    t = Tokenizer(counts, prune=True)
+    t = Tokenizer(counts, drop_dead=True)
     assert t.vocab_size == 261 and Tokenizer(counts).vocab_size == 8
-    raises(KeyError, lambda: t.piece_to_id(b'ab'), 'prune=True removes wasted piece')
+    raises(KeyError, lambda: t.piece_to_id(b'ab'), 'drop_dead=True removes wasted piece')
     assert isinstance(Tokenizer(counts).piece_to_id(b'ab'), int)
     p = os.path.join(tmp, 'ext.bpk')
     t.save(p)
     assert Tokenizer(p).decode(Tokenizer(p).encode('你好hello ab')) == '你好hello ab'
     raises(ValueError, lambda: Tokenizer(list(counts.items())), 'Tokenizer with list')
-    raises(ValueError, lambda: Tokenizer(list(counts.items()), prune=True), 'prune=True with list')
+    raises(ValueError, lambda: Tokenizer(list(counts.items()), drop_dead=True),
+           'drop_dead=True with list')
     mixed_keys = {'a': 30, b'a': 1, 'ab': 5}
     assert Tokenizer(mixed_keys).piece_count(b'a') == 31
-    assert Tokenizer(mixed_keys, prune=True).piece_count(b'a') == 31
-    ok('Tokenizer(prune=True) removes wasted pieces & saves .bpk')
+    assert Tokenizer(mixed_keys, drop_dead=True).piece_count(b'a') == 31
+    ok('Tokenizer(drop_dead=True) removes wasted pieces & saves .bpk')
 
     import json
     cases = [
@@ -87,12 +88,16 @@ def test_prune_option(tmp):
     raises(TypeError, lambda: t.piece_count('你好'), 'piece_count str rejected')
     ok('Tokenizer.save(.json) raw counts symmetric across .bpk/pickle & float fallback')
     raises(ValueError, lambda: t.save(p, format='bad'), 'save invalid format')
-    raises(ValueError, lambda: Tokenizer(None, prune=True), 'prune=True with None')
-    raises(ValueError, lambda: Tokenizer(t.to_bytes(), prune=True), 'prune=True with binary')
-    raises(ValueError, lambda: Tokenizer({'a': 0}, prune=True), 'prune=True with zero count')
-    raises(ValueError, lambda: Tokenizer({'a': 1.5}, prune=True), 'prune=True with float count')
+    raises(ValueError, lambda: Tokenizer(None, drop_dead=True), 'drop_dead=True with None')
+    raises(ValueError, lambda: Tokenizer(t.to_bytes(), drop_dead=True),
+           'drop_dead=True with binary')
+    raises(ValueError, lambda: Tokenizer({'a': 0}, drop_dead=True),
+           'drop_dead=True with zero count')
+    raises(ValueError, lambda: Tokenizer({'a': 1.5}, drop_dead=True),
+           'drop_dead=True with float count')
     raises(ValueError, lambda: Tokenizer({'a': True}), 'bool count rejected')
-    raises(ValueError, lambda: Tokenizer({'a': True}, prune=True), 'prune=True with bool count')
+    raises(ValueError, lambda: Tokenizer({'a': True}, drop_dead=True),
+           'drop_dead=True with bool count')
 
 
 def test_added_token_and_processors():
@@ -159,9 +164,9 @@ def test_trainer_params(tmp):
                      isolate_digits=True,
                      ensure_unicode=False,
                      special_tokens={'<sp>': 3})
-        tok, = tr.train(docs, workers=0, batch_size=1, verbose=True)
+        tok, = tr.train(docs, workers=0, verbose=True)
         assert tok.piece_to_id('<sp>') == 3
-    ok('Trainer(1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0, batch_size=1)')
+    ok('Trainer(1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0)')
 
     raises(ValueError, lambda: Trainer(max_vocab_size=[]), 'Trainer empty max_vocab_size list')
     raises(ValueError, lambda: Trainer(max_piece_length=0), 'Trainer zero max_piece_length')
@@ -184,8 +189,19 @@ def test_trainer_params(tmp):
     stream = _core.train(docs, [400, 300], workers=2, cache_mb=0)
     assert direct == spill == stream
     raises(TypeError, lambda: _core.train(iter(docs), [400]), 'train one-shot iterator')
-    raises(OverflowError, lambda: _core.prune(VOCAB, [300], max_piece_length=-1),
-           'prune negative max_piece_length')
+    raises(OverflowError, lambda: _core.unigram_prune(VOCAB, [300], max_piece_length=-1),
+           'unigram_prune negative max_piece_length')
+    assert dict(_core.unigram_prune({
+        b'a': 10,
+        b'b': 10,
+        b'ab': 1
+    })) == {
+        **{
+            bytes([i]): 1
+            for i in range(256)
+        }, b'a': 11,
+        b'b': 11
+    }
     ok('Stateless _core.train parity (RAM == pread spill == streaming) & validation')
 
     prog_code = (
@@ -401,7 +417,7 @@ def test_lookup_decode_chat_export(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
-        test_prune_option(tmp)
+        test_drop_dead_option(tmp)
         test_added_token_and_processors()
         test_trainer_params(tmp)
         test_tokenizer_init_and_serialization(tmp)

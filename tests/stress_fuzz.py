@@ -304,8 +304,8 @@ def test_trainer_and_concurrency_determinism():
                       isolate_digits=iso,
                       ensure_unicode=eu,
                       special_tokens=['<s1>', AddedToken('<s2>', atomic=False)])
-            t1 = Trainer(**kw).train(corpus, workers=1, batch_size=7, verbose=False)
-            t2 = Trainer(**kw).train(corpus, workers=16, batch_size=31, verbose=False)
+            t1 = Trainer(**kw).train(corpus, workers=1, verbose=False)
+            t2 = Trainer(**kw).train(corpus, workers=16, verbose=False)
             assert t1.to_bytes() == t2.to_bytes(), (iso, eu)
 
     tok = Tokenizer(rand_vocab(rng, 200))

@@ -1074,15 +1074,13 @@ static bool need_args(Py_ssize_t nargs, const char* msg) {
     return nargs > 0 || fail(msg, PyExc_TypeError);
 }
 
-template <typename T>
-static PyObject* py_alloc(PyTypeObject* type, PyObject*, PyObject*) {
-    auto* self = reinterpret_cast<T*>(type->tp_alloc(type, 0));
+static PyObject* PyTokenizer_new(PyTypeObject* type, PyObject*, PyObject*) {
+    auto* self = reinterpret_cast<PyTokenizer*>(type->tp_alloc(type, 0));
     if (self) self->core = nullptr;
     return reinterpret_cast<PyObject*>(self);
 }
 
-template <typename T>
-static void py_dealloc(T* self) {
+static void PyTokenizer_dealloc(PyTokenizer* self) {
     delete self->core;
     Py_TYPE(self)->tp_free(reinterpret_cast<PyObject*>(self));
 }
@@ -1122,21 +1120,6 @@ static PyObject* map_sequence(PyObject* obj, const char* err, F&& fn) {
         PyList_SET_ITEM(out.p, i, item);
     }
     return out.release();
-}
-
-static PyTypeObject make_type(const char* name, Py_ssize_t size, destructor dealloc, initproc init,
-                              newfunc new_fn, PyMethodDef* methods, PyGetSetDef* getset = nullptr,
-                              int flags = Py_TPFLAGS_DEFAULT) {
-    PyTypeObject t{PyVarObject_HEAD_INIT(nullptr, 0)};
-    t.tp_name = name;
-    t.tp_basicsize = size;
-    t.tp_dealloc = dealloc;
-    t.tp_flags = flags;
-    t.tp_methods = methods;
-    t.tp_getset = getset;
-    t.tp_init = init;
-    t.tp_new = new_fn;
-    return t;
 }
 
 static int PyTokenizer_init(PyTokenizer* self, PyObject* args, PyObject* kwds) {
@@ -1520,11 +1503,18 @@ static PyGetSetDef PyTokenizer_getset[] = {
     {nullptr, nullptr, nullptr, nullptr, nullptr}
 };
 
-static PyTypeObject PyTokenizerType = make_type(
-    "bytepiece._core.CoreTokenizer", sizeof(PyTokenizer),
-    reinterpret_cast<destructor>(py_dealloc<PyTokenizer>), reinterpret_cast<initproc>(PyTokenizer_init),
-    py_alloc<PyTokenizer>,
-    PyTokenizer_methods, PyTokenizer_getset, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE);
+static PyTypeObject PyTokenizerType = []() {
+    PyTypeObject t{PyVarObject_HEAD_INIT(nullptr, 0)};
+    t.tp_name = "bytepiece._core.CoreTokenizer";
+    t.tp_basicsize = sizeof(PyTokenizer);
+    t.tp_dealloc = reinterpret_cast<destructor>(PyTokenizer_dealloc);
+    t.tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE;
+    t.tp_methods = PyTokenizer_methods;
+    t.tp_getset = PyTokenizer_getset;
+    t.tp_init = reinterpret_cast<initproc>(PyTokenizer_init);
+    t.tp_new = PyTokenizer_new;
+    return t;
+}();
 
 constexpr int kNumShards = 256;
 
@@ -1698,11 +1688,12 @@ struct Progress {
     }
 };
 
+constexpr size_t kBatchDocs = 1000;
 constexpr size_t kBatchBytes = 4 << 20;
 
 template <typename WorkerFn, typename OnBatchFn = std::nullptr_t>
 static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers,
-                               size_t batch_size, WorkerFn&& worker_fn, Progress* prog = nullptr,
+                               WorkerFn&& worker_fn, Progress* prog = nullptr,
                                OnBatchFn&& on_batch = nullptr) {
     PyRef it(PyObject_GetIter(texts));
     if (!it) return -1;
@@ -1722,7 +1713,7 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
     }
 
     std::vector<std::string> batch;
-    batch.reserve(batch_size);
+    batch.reserve(kBatchDocs);
     size_t batch_idx = 0, batch_docs = 0, batch_bytes = 0;
     auto flush = [&]() {
         if (prog) prog->tick(batch_docs, batch_bytes);
@@ -1730,7 +1721,7 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
         AllowThreads gil;
         queue.push(batch_idx++, std::move(batch));
         batch.clear();
-        batch.reserve(batch_size);
+        batch.reserve(kBatchDocs);
         batch_docs = batch_bytes = 0;
     };
     int rc = 0;
@@ -1748,7 +1739,7 @@ static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers
         split_training_chunks(text.data, text.len, isolate_digits, batch);
         ++batch_docs;
         batch_bytes += text.len;
-        if (batch.size() >= batch_size || batch_bytes >= kBatchBytes) flush();
+        if (batch.size() >= kBatchDocs || batch_bytes >= kBatchBytes) flush();
     }
     if (!batch.empty() && rc == 0) flush();
     if (rc != 0) failed.store(true);
@@ -2440,14 +2431,14 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
     uint64_t max_len = 36, cache_mb = 4096;
-    long workers = 1, batch_size = 1000;
+    long workers = 1;
     bool isolate_digits = false, ensure_unicode = true, verbose = false;
     PyObject* ag_obj = nullptr;
     if (!parse_args({args, nargs, kwnames},
                     {{"max_piece_length", &max_len, 'u'}, {"isolate_digits", &isolate_digits, 'b'},
                      {"ensure_unicode", &ensure_unicode, 'b'}, {"workers", &workers, 'i'},
-                     {"batch_size", &batch_size, 'i'}, {"cache_mb", &cache_mb, 'u'},
-                     {"verbose", &verbose, 'b'}, {"anygram_config", &ag_obj, 'O'}}, 2)) return nullptr;
+                     {"cache_mb", &cache_mb, 'u'}, {"verbose", &verbose, 'b'},
+                     {"anygram_config", &ag_obj, 'O'}}, 2)) return nullptr;
     AnyGramConfig ag;
     if (ag_obj && ag_obj != Py_None) {
         unsigned long long fp = 0, dp = 0, xp = 0;
@@ -2475,7 +2466,6 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     constexpr double kGrowth = 1.5;
     constexpr size_t kMaxPackedVocab = (1u << 20) - 1;
     const int n_workers = std::clamp(int(workers), 1, 64);
-    const size_t n_batch = size_t(std::max(1L, batch_size));
     std::vector<size_t> grow_targets(sizes.size());
     size_t grow_target = kNumBytes;
     for (size_t i = 0; i < sizes.size(); ++i) {
@@ -2494,7 +2484,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
 
     {
         Progress prog("Round 0 (256 bytes)", verbose);
-        int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+        int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
                                      [&](const std::vector<std::string>& batch, int t) {
             auto& bc = thr_b0[t];
             uint64_t* pc = thr_p0[t].data();
@@ -2739,7 +2729,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             }
         } else {
             std::mutex mu;
-            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
                                          [&](const std::vector<std::string>& batch, int tid, size_t bidx) {
                 FlatBatch fb;
                 if (out) {
@@ -3068,7 +3058,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             if (io_err.load()) return py_err(PyExc_OSError, "failed reading temporary spill file");
         } else {
             Progress prog(label, verbose);
-            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers, n_batch,
+            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
                                          [&](const std::vector<std::string>& batch, int tid) {
                 uint64_t* tcnt = thr_tok[tid].data();
                 PackedPairMap& loc = thr_loc[tid];
@@ -3231,21 +3221,32 @@ static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
     return true;
 }
 
-static PyObject* py_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
-    if (nargs < 2) return py_err(PyExc_TypeError, "prune(pieces, max_vocab_sizes, ...) required");
-    uint64_t max_len = 36;
+static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+    if (nargs < 1) return py_err(PyExc_TypeError, "unigram_prune(pieces, max_vocab_sizes=None, ...) required");
+    PyObject* sizes_obj = nullptr;
+    uint64_t max_len = UINT64_MAX;
     long workers = 1;
-    if (!parse_args({args, nargs, kwnames}, {{"max_piece_length", &max_len, 'u'},
-                                            {"workers", &workers, 'i'}}, 2)) return nullptr;
+    if (!parse_args({args, nargs, kwnames}, {{"max_vocab_sizes", &sizes_obj, 'O'},
+                                            {"max_piece_length", &max_len, 'u'},
+                                            {"workers", &workers, 'i'}}, 1)) return nullptr;
+    const bool drop_only = !sizes_obj || sizes_obj == Py_None;
+    const size_t eff_max_len = (max_len == UINT64_MAX) ? (drop_only ? SIZE_MAX : size_t(36)) : size_t(max_len);
     PieceCounts pieces;
     std::vector<int64_t> sizes;
-    if (!parse_piece_counts(args[0], pieces) || !parse_int64_list(args[1], sizes)) return nullptr;
+    if (!parse_piece_counts(args[0], pieces)) return nullptr;
+    if (drop_only) sizes.push_back(std::numeric_limits<int64_t>::max());
+    else if (!parse_int64_list(sizes_obj, sizes)) return nullptr;
     auto finals = [&]() {
         Progress prog("Prune", false);
         AllowThreads gil;
-        return unigram_prune(std::move(pieces), sizes, size_t(max_len),
-                         static_cast<int>(std::max(1L, workers)), false, &prog);
+        return unigram_prune(std::move(pieces), sizes, eff_max_len,
+                             static_cast<int>(std::max(1L, workers)), false, &prog);
     }();
+    if (drop_only) {
+        return vec_to_list(finals[0], [](const auto& kv) {
+            return Py_BuildValue("(y#K)", kv.first.data(), static_cast<Py_ssize_t>(kv.first.size()), kv.second);
+        });
+    }
     return pack_piece_lists(finals);
 }
 
@@ -3268,7 +3269,7 @@ static PyObject* py_utf8_valid_prefix_len(PyObject*, PyObject* bytes_obj) {
 
 static PyMethodDef module_methods[] = {
     {"train", BP_CFUNC_CAST(py_train), METH_FASTCALL | METH_KEYWORDS, nullptr},
-    {"prune", BP_CFUNC_CAST(py_prune), METH_FASTCALL | METH_KEYWORDS, nullptr},
+    {"unigram_prune", BP_CFUNC_CAST(py_unigram_prune), METH_FASTCALL | METH_KEYWORDS, nullptr},
     {"utf8_valid_prefix_len", BP_CFUNC_CAST(py_utf8_valid_prefix_len), METH_O, nullptr},
     {nullptr, nullptr, 0, nullptr}
 };
@@ -3276,16 +3277,6 @@ static PyMethodDef module_methods[] = {
 static PyModuleDef core_module = {
     PyModuleDef_HEAD_INIT, "bytepiece._core", "High-performance C++ engine for BytePiece", -1, module_methods
 };
-
-static int add_type(PyObject* m, const char* name, PyTypeObject* type) {
-    if (PyType_Ready(type) < 0) return -1;
-    Py_INCREF(type);
-    if (PyModule_AddObject(m, name, reinterpret_cast<PyObject*>(type)) < 0) {
-        Py_DECREF(type);
-        return -1;
-    }
-    return 0;
-}
 
 }  // namespace bp
 
@@ -3296,7 +3287,11 @@ PyMODINIT_FUNC PyInit__core(void) {
     bp::g_nfc_name = PyUnicode_FromString("NFC");
     if (!bp::g_nfc_func || !bp::g_nfc_name) return nullptr;
     bp::PyRef m(PyModule_Create(&bp::core_module));
-    if (!m) return nullptr;
-    if (bp::add_type(m.p, "CoreTokenizer", &bp::PyTokenizerType) < 0) return nullptr;
+    if (!m || PyType_Ready(&bp::PyTokenizerType) < 0) return nullptr;
+    Py_INCREF(&bp::PyTokenizerType);
+    if (PyModule_AddObject(m.p, "CoreTokenizer", reinterpret_cast<PyObject*>(&bp::PyTokenizerType)) < 0) {
+        Py_DECREF(&bp::PyTokenizerType);
+        return nullptr;
+    }
     return m.release();
 }

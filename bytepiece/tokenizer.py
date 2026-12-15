@@ -11,7 +11,6 @@ Blogs:
 from __future__ import annotations
 
 import os
-import sys
 import json
 import math
 import time
@@ -173,16 +172,12 @@ def _pack_output(seq, overflowing, opts, iter=False, mask=None):
     return tuple(out.values())
 
 
-def _to_bytes(piece):
-    return piece.encode() if isinstance(piece, str) else piece
-
-
 def _merge_counts(items):
     counts = {}
     for p, c in items:
         if isinstance(c, bool):
             raise ValueError('piece counts must be numeric, not bool')
-        p = _to_bytes(p)
+        p = p.encode() if isinstance(p, str) else p
         counts[p] = counts.get(p, 0) + c
     return counts
 
@@ -240,10 +235,6 @@ def _read_json(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
-def _write_json(path, obj, indent=2):
-    Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=indent), encoding='utf-8')
-
-
 def _load_model_file(path, mmap=None):
     with open(path, 'rb') as f:
         if f.read(8) != BINARY_MAGIC:
@@ -272,7 +263,7 @@ class Tokenizer(_core.CoreTokenizer):
                  pieces=None,
                  seed: int | None = None,
                  mmap: bool | None = None,
-                 prune: bool = False,
+                 drop_dead: bool = False,
                  **config):
         self._init_config(**config)
         if isinstance(pieces, (str, os.PathLike)):
@@ -281,31 +272,15 @@ class Tokenizer(_core.CoreTokenizer):
             pieces = buf if buf is not None else _read_json(path)
         elif hasattr(pieces, 'read') and not isinstance(pieces, _mmap.mmap):
             pieces = json.load(pieces)
-        if prune:
-            pieces = self._prune_counts(pieces)
         if isinstance(pieces, (bytes, bytearray, _mmap.mmap)):
+            if drop_dead:
+                raise ValueError('drop_dead=True requires a piece-count dict')
             self._load_buffer(bytes(pieces) if isinstance(pieces, bytearray) else pieces)
         else:
-            if pieces is None:
+            if pieces is None and not drop_dead:
                 pieces = {bytes([i]): 1 for i in range(NUM_BYTES)}
-            super().__init__(self._build_items(pieces))
+            super().__init__(self._build_items(pieces, drop_dead=drop_dead))
         self.set_seed(seed)
-
-    @staticmethod
-    def _prune_counts(pieces):
-        if not isinstance(pieces, dict):
-            raise ValueError('prune=True requires a piece-count dict')
-        first = next(iter(pieces.values()), None)
-        if isinstance(first, (list, tuple)):
-            items = ((b64decode(k) if isinstance(k, str) else k, v[-1]) for k, v in pieces.items())
-        else:
-            items = pieces.items()
-        counts = _merge_counts(items)
-        if any(not (isinstance(c, (int, np.integer)) and c > 0) for c in counts.values()):
-            raise ValueError('prune=True requires positive integer counts')
-        pruned = _core.prune(counts, [len(counts) + FIRST_PIECE_ID + NUM_BYTES],
-                             max_piece_length=sys.maxsize)
-        return dict(pruned[0])
 
     def _init_config(self, **kwargs):
         if unknown := kwargs.keys() - self._DEFAULTS.keys():
@@ -321,24 +296,35 @@ class Tokenizer(_core.CoreTokenizer):
         self.__dict__.update(cfg)
 
     @staticmethod
-    def _build_items(pieces):
+    def _build_items(pieces, drop_dead=False):
         if not isinstance(pieces, dict):
-            raise ValueError('pieces must be a {piece: count} dict')
+            msg = ('drop_dead=True requires a piece-count dict'
+                   if drop_dead else 'pieces must be a {piece: count} dict')
+            raise ValueError(msg)
         vals = next(iter(pieces.values()), None)
         if isinstance(vals, (list, tuple)):
             decoded = [(b64decode(k) if isinstance(k, str) else k, int(v[0]), v[-1])
                        for k, v in pieces.items()]
+            counts = None
         else:
             counts = _merge_counts(pieces.items())
             pairs = sorted(counts.items(), key=lambda t: (len(t[0]), t[0]))
             decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pairs)]
         if any(isinstance(c, bool) or not 0 < c < float('inf') for _, _, c in decoded):
             raise ValueError('piece counts must be positive and finite')
+        has_counts = all(
+            isinstance(c, (int, np.integer)) and not isinstance(c, bool) for _, _, c in decoded)
+        if drop_dead:
+            if not has_counts:
+                raise ValueError('drop_dead=True requires positive integer counts')
+            if counts is None:
+                counts = _merge_counts((p, c) for p, _, c in decoded)
+            pruned = sorted(_core.unigram_prune(counts), key=lambda t: (len(t[0]), t[0]))
+            decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pruned)]
+            has_counts = True
         if not decoded:
             return []
         log_total = math.log(sum(c for _, _, c in decoded))
-        has_counts = all(
-            isinstance(c, (int, np.integer)) and not isinstance(c, bool) for _, _, c in decoded)
         return [(p, i, math.log(c) - log_total, int(c) if has_counts else 0) for p, i, c in decoded]
 
     @classmethod
@@ -390,10 +376,9 @@ class Tokenizer(_core.CoreTokenizer):
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
         self.save(d / 'bytepiece.bpk')
-        _write_json(d / 'tokenizer_config.json', {
-            'model_type': 'bytepiece',
-            **self._config_dict(for_json=True)
-        })
+        cfg = {'model_type': 'bytepiece', **self._config_dict(for_json=True)}
+        (d / 'tokenizer_config.json').write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
+                                                 encoding='utf-8')
         if save_hf:
             self.convert_to_hf(str(d / 'tokenizer.json'))
 
@@ -427,8 +412,6 @@ class Tokenizer(_core.CoreTokenizer):
                    special: bool = False) -> int:
         """Register added tokens from str/AddedToken, a list, or a {content: id} dict."""
         entries = _added_entries(tokens, lstrip, rstrip, atomic, special)
-        entries = [(c, t, bool(ls), bool(rs), bool(at), bool(sp))
-                   for c, t, ls, rs, at, sp in entries]
         old = self.get_added_tokens()
         specs, added = _assign_ids(entries, old, self.vocab_size)
         if added and [tuple(e) for e in specs] != old:

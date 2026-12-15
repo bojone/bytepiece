@@ -68,7 +68,7 @@ def test_high_order_training():
             for i in range(3, tok.vocab_size) if not tok.is_special_token_id(i)
         }
         assert Tokenizer(
-            raw_pieces, prune=True
+            raw_pieces, drop_dead=True
         ).vocab_size == len(raw_pieces) + 3, 'redundant piece left after anygram_prune'
         assert tok.encode('a<|end|>b')[-2] == tok.piece_to_id('<|end|>') or tok.encode(
             '<|end|>') == [tok.piece_to_id('<|end|>')]

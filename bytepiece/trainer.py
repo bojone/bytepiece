@@ -54,11 +54,7 @@ class Trainer:
             raise ValueError('max_vocab_size list must not be empty')
         self.max_vocab_size = list(max_vocab_size) if self._multi else [max_vocab_size]
 
-    def train(self,
-              texts,
-              workers: int = 1,
-              batch_size: int = 1000,
-              verbose: bool = True) -> Tokenizer | list[Tokenizer]:
+    def train(self, texts, workers: int = 1, verbose: bool = True) -> Tokenizer | list[Tokenizer]:
         """Train on a re-iterable corpus and return the trained Tokenizer(s)."""
         if iter(texts) is texts:
             raise TypeError('texts must be a re-iterable collection (not a one-shot generator), '
@@ -74,7 +70,6 @@ class Trainer:
                               isolate_digits=self.isolate_digits,
                               ensure_unicode=self.ensure_unicode,
                               workers=workers,
-                              batch_size=batch_size,
                               verbose=verbose,
                               anygram_config=anygram_config)
         self.tokenizers = []

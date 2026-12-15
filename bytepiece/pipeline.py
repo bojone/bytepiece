@@ -36,7 +36,8 @@ def _added_entries(tokens, lstrip=False, rstrip=False, atomic=True, special=True
     for t, tid in items:
         if not isinstance(t, AddedToken):
             t = AddedToken(str(t), lstrip=lstrip, rstrip=rstrip, atomic=atomic, special=special)
-        entries.append((t.content, tid, t.lstrip, t.rstrip, t.atomic, t.special))
+        entries.append(
+            (t.content, tid, bool(t.lstrip), bool(t.rstrip), bool(t.atomic), bool(t.special)))
     if any(not c for c, *_ in entries):
         raise ValueError('added token content must not be empty')
     if any(t is not None and t < 0 for _, t, *_ in entries):
