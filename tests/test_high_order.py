@@ -126,7 +126,39 @@ def test_high_order_training():
                                                                                workers=2,
                                                                                verbose=False)
     assert 256 + 3 <= t_zh.vocab_size <= 320
-    print('PASS 7. streaming parity & multi-segment (k>=3) UTF-8 pruning')
+    # Verify invalid anygram_config and streaming exception propagation.
+    for bad_cfg in ((1, 1, 1, 1), (1, 1, 1, -1), (0, 1, 1, 0)):
+        try:
+            _core.train(['hello world'] * 5, [300], anygram_config=bad_cfg)
+            raise AssertionError(f'should reject anygram_config={bad_cfg!r}')
+        except ValueError:
+            pass
+
+    class _FailOnPass:
+
+        def __init__(self, fail_pass):
+            self.calls, self.fail_pass = 0, fail_pass
+
+        def __iter__(self):
+            self.calls += 1
+            for i in range(60):
+                if self.calls == self.fail_pass and i == 10:
+                    raise RuntimeError('stream boom')
+                yield f'hello world token {i % 7} foo bar baz'
+
+    caught = False
+    for fp in (1, 2, 3, 4):
+        try:
+            _core.train(_FailOnPass(fp), [270],
+                        workers=2,
+                        cache_mb=0,
+                        verbose=False,
+                        anygram_config=ag_cfg)
+        except RuntimeError as e:
+            assert 'stream boom' in str(e)
+            caught = True
+    assert caught
+    print('PASS 7. streaming parity, error propagation & multi-segment (k>=3) UTF-8 pruning')
 
 
 if __name__ == '__main__':

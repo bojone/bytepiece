@@ -86,18 +86,16 @@ class Trainer:
             self.tokenizers.append(tok)
         return self.tokenizers if self._multi else self.tokenizers[0]
 
-    def _build_anygram_config(self, prune_rounds: int = 1):
+    def _build_anygram_config(self):
         import ctypes
+        msg = 'High-order training (order != 1) requires any-gram>=0.1.2: pip install -U "any-gram>=0.1.2"'
         try:
             from any_gram._binding import get_lib
         except ImportError as e:
-            raise ImportError('High-order training (order != 1) requires any-gram>=0.1.2: '
-                              'pip install -U "any-gram>=0.1.2"') from e
-
+            raise ImportError(msg) from e
         lib = get_lib()
         if not hasattr(lib, 'ag_fit_trainer') or not hasattr(lib, 'ag_score_delete_words'):
-            raise RuntimeError('High-order training requires any-gram>=0.1.2: '
-                               'pip install -U "any-gram>=0.1.2"')
+            raise RuntimeError(msg)
         ptr = lambda fn: ctypes.cast(fn, ctypes.c_void_p).value
         return (ptr(lib.ag_fit_trainer), ptr(lib.ag_score_delete_words), ptr(lib.ag_free),
-                self._order_code, prune_rounds)
+                self._order_code)

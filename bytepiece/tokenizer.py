@@ -180,6 +180,8 @@ def _to_bytes(piece):
 def _merge_counts(items):
     counts = {}
     for p, c in items:
+        if isinstance(c, bool):
+            raise ValueError('piece counts must be numeric, not bool')
         p = _to_bytes(p)
         counts[p] = counts.get(p, 0) + c
     return counts
@@ -330,12 +332,13 @@ class Tokenizer(_core.CoreTokenizer):
             counts = _merge_counts(pieces.items())
             pairs = sorted(counts.items(), key=lambda t: (len(t[0]), t[0]))
             decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pairs)]
-        if any(not 0 < c < float('inf') for _, _, c in decoded):
+        if any(isinstance(c, bool) or not 0 < c < float('inf') for _, _, c in decoded):
             raise ValueError('piece counts must be positive and finite')
         if not decoded:
             return []
         log_total = math.log(sum(c for _, _, c in decoded))
-        has_counts = all(isinstance(c, (int, np.integer)) for _, _, c in decoded)
+        has_counts = all(
+            isinstance(c, (int, np.integer)) and not isinstance(c, bool) for _, _, c in decoded)
         return [(p, i, math.log(c) - log_total, int(c) if has_counts else 0) for p, i, c in decoded]
 
     @classmethod

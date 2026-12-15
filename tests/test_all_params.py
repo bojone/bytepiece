@@ -91,6 +91,8 @@ def test_prune_option(tmp):
     raises(ValueError, lambda: Tokenizer(t.to_bytes(), prune=True), 'prune=True with binary')
     raises(ValueError, lambda: Tokenizer({'a': 0}, prune=True), 'prune=True with zero count')
     raises(ValueError, lambda: Tokenizer({'a': 1.5}, prune=True), 'prune=True with float count')
+    raises(ValueError, lambda: Tokenizer({'a': True}), 'bool count rejected')
+    raises(ValueError, lambda: Tokenizer({'a': True}, prune=True), 'prune=True with bool count')
 
 
 def test_added_token_and_processors():
@@ -373,6 +375,9 @@ def test_lookup_decode_chat_export(tmp):
     assert t.decode(raw, errors='replace') == '�'
     raises(UnicodeDecodeError, lambda: t.decode(raw, errors='strict'), 'decode errors=strict')
     assert t.decode_batch([t.encode('a'), t.encode('b')]) == ['a', 'b']
+    bos_ids = t.encode('a', add_bos=True, add_eos=True)
+    assert t.decode(bos_ids, False) == '<bos>a<eos>'
+    assert t.decode_batch([bos_ids], False) == ['<bos>a<eos>']
     ok('decode(errors=ignore/replace/strict), decode_batch')
 
     t.chat_template = '{{ messages|tojson }}|{{ add_generation_prompt }}|{{ custom_var }}'

@@ -489,19 +489,19 @@ When downstream evaluation targets higher-order conditional cross-entropy ($`\te
 
 | Scale (Target Vocab, Threads) | `order` | Train Time↓ | Peak RSS↓ | Actual Vocab | Mixed B/Tok | BPB-1↓ | BPB-3↓ | BPB-6↓ | Mixed BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **300 MB** (32k, 32T) | `1` (default) | **7.01 s** | **0.91 GB** | 32,000 | **4.407** | **2.9084** | 1.9699 | 1.8975 | 1.8880 | 1.5619 |
-| | `6` | 13.53 s | 3.13 GB | 31,972 | 3.841 | 3.0546 | **1.9451** | 1.8376 | 1.8256 | 1.5072 |
-| | **`'inf'`** | 14.62 s | 3.13 GB | 31,936 | 3.702 | 3.0920 | 1.9488 | **1.8317** | **1.8173 (-3.74%)** | **1.4921** |
-| **900 MB** (64k, 32T) | `1` (default) | **22.43 s** | **2.07 GB** | 64,000 | **4.979** | **2.7364** | 1.7990 | 1.7203 | 1.7073 | 1.2910 |
-| | `6` | 46.55 s | 8.98 GB | 63,804 | 4.296 | 2.8718 | **1.7839** | 1.6605 | 1.6450 | 1.2391 |
-| | **`'inf'`** | 45.65 s | 8.99 GB | 63,778 | 4.121 | 2.9056 | 1.7974 | **1.6575** | **1.6381 (-4.05%)** | **1.2253** |
+| **300 MB** (32k, 32T) | `1` (default) | **5.98 s** | **0.91 GB** | 32,000 | **4.407** | **2.9084** | 1.9699 | 1.8975 | 1.8880 | 1.5619 |
+| | `6` | 11.48 s | 2.55 GB | 31,639 | 3.561 | 3.1488 | **1.9592** | 1.8311 | 1.8168 | 1.4955 |
+| | **`'inf'`** | 11.13 s | 2.55 GB | 31,468 | 3.365 | 3.2124 | 1.9711 | **1.8263** | **1.8073 (-4.27%)** | **1.4810** |
+| **900 MB** (64k, 32T) | `1` (default) | **19.45 s** | **2.07 GB** | 64,000 | **4.979** | **2.7364** | 1.7990 | 1.7203 | 1.7073 | 1.2910 |
+| | `6` | 38.57 s | 7.09 GB | 63,100 | 4.070 | 2.9223 | **1.7958** | **1.6544** | 1.6373 | 1.2310 |
+| | **`'inf'`** | 38.43 s | 7.13 GB | 63,058 | 3.819 | 2.9834 | 1.8189 | 1.6557 | **1.6311 (-4.46%)** | **1.2173** |
 | **10 GB** (50k, 64T) | `1` (default) | **148.7 s** | **4.28 GB** | 50,000 | **4.927** | **2.7215** | **1.4146** | 1.1729 | 1.1459 | 0.5586 |
 | | `6`* | 470.5 s | - | 49,997 | 4.617 | 2.8109 | 1.4156 | **1.1525** | 1.1257 | 0.5525 |
-| | **`'inf'`** (`any-gram 0.1.2`) | 372.2 s | 65.62 GB | 49,990 | 4.381 | 2.8602 | 1.4726 | 1.1607 | **1.1213 (-2.15%)** | **0.5417** |
+| | **`'inf'`** | 372.2 s | 65.62 GB | 49,990 | 4.381 | 2.8602 | 1.4726 | 1.1607 | **1.1213 (-2.15%)** | **0.5417** |
 
-*\*Note: 10 GB `order=6` was timed prior to `any-gram 0.1.2`'s continuous-width memory upgrade (its BPB is bit-identical under `0.1.2`). With `any-gram 0.1.2`, 10 GB `order='inf'` peaks at **65.62 GB**, and total high-order training time across 300 MB / 900 MB / 10 GB is roughly **2.0×–2.5×** that of `order=1` at the same thread count (32-thread 300 MB / 900 MB `order='inf'` further speeds up to `10.67 s / 34.06 s`).*
+*\*Note: All 300 MB / 900 MB numbers are fresh isolated-subprocess runs on the current codebase with `any-gram 0.1.2`; 10 GB `order=6` was timed prior to `any-gram 0.1.2`'s continuous-width memory upgrade. With `any-gram 0.1.2`, total high-order training time stays **under 2×** `order=1` on 300 MB / 900 MB (**1.86× / 1.98×**) and **2.50×** on 10 GB `order='inf'` at 64 threads (**65.62 GB** peak RSS).*
 
-- **Direct objective alignment**: `order=1` stays best on `B/Tok` and `BPB-1`; `order=6` achieves the lowest `BPB-6` at 10 GB (**`1.1525`**); `order='inf'` achieves the lowest `BPB-∞` at every scale (**-3.74% / -4.05% / -2.15%** vs. `order=1`, and **-5.09%** on 900 MB Code), improving ZH, EN, and Code simultaneously.
+- **Direct objective alignment**: `order=1` stays best on `B/Tok` and `BPB-1`; `order=6` achieves the lowest `BPB-6` at 900 MB (**`1.6544`**) and 10 GB (**`1.1525`**); `order='inf'` achieves the lowest `BPB-∞` at every scale (**-4.27% / -4.46% / -2.15%** vs. `order=1`, and **-5.71%** on 900 MB Code), improving ZH, EN, and Code simultaneously.
 - **Transparent trade-off**: High-order pruning intentionally drops over-glued long pieces that harm cross-context sharing, so `B/Tok` and `BPB-1` trade off slightly as expected; the resulting model remains a standard BytePiece Unigram vocabulary with unchanged inference speed and perfect sampling.
 
 ---

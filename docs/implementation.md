@@ -79,7 +79,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ### 3. 文本预处理与特殊 Token（`TokenizerCore::encode_text`，`_core.cpp`）
 
-- **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示。`Utf8Text` 始终持有缓冲区所属对象的强引用，保证生成器产出的临时 ASCII / bytes 在批量解码结束前不会释放，析构时再归还引用，无需复制文本。
+- **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 通过 `PyObject_Vectorcall`（Python 3.9+ 零元组分配）调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示。`Utf8Text` 始终持有缓冲区所属对象的强引用，保证生成器产出的临时 ASCII / bytes 在批量解码结束前不会释放，析构时再归还引用，无需复制文本。
 - **整段解码与 1 GB 安全上限（`segment_range`）**：换行符视为普通字节，对特殊符号之间的整段纯文本一次性调用 `decode_chunk`（确定性与完美采样均为全长精确解）；仅当单段超过 1 GB（`kMaxSegmentBytes`）时，才沿最优路径回退 `max_len` 分块推进，防止 `int32_t` 索引溢出并锁死极端输入下的回溯内存。
 - **正交双属性 Added Token（`set_added_tokens` / `find_special`）**：不同于 SentencePiece 的单一枚举或 HF 的双 API，BytePiece 将额外符号解构为两个正交开关——`atomic`（是否在原文中原子匹配）与 `special`（解码时是否跳过）：
   - `atomic=True, special=True`：Chat/FIM 控制符（原子匹配，解码跳过）；
@@ -130,7 +130,7 @@ std::reverse(out.begin() + old_size, out.end());
 当词表首次满足最大门槛 `V >= grow_target` 后，再执行一轮不计相邻对的 `Final Sync` 刷新精确 Viterbi 频次（1 阶模式下随即释放语料缓存；高阶模式保留缓存至 `anygram_prune` 编码完成后释放），并按 `order` 分派至对称的两个剪枝引擎：
 
 - **1 阶精确删除熵损引擎（`unigram_prune`）**：同时服务于 `Trainer(order=1)` 与外部词频去冗（`Tokenizer(pieces, prune=True)`）。复用单个 `DoubleArrayTrie` 实例跨轮原地停用终结节点、更新 ID 与 `fwd_score`，交替执行 `drop_dead`（迭代自重分词消除零频死词）与 `deletion_costs`（每个多字节词禁用整词边 $`(0 \to |w|)`$ 跑微型 Viterbi，用 `log1p` 数值稳定算出精确删除熵损 $`\Delta\mathrm{NLL}_{\text{del}}`$）按折半步长精选至目标尺寸 $`K`$，全程与线程数无关、结果严格确定。
-- **高阶 LOO 微扰引擎（`anygram_prune`，`order >= 2` / `'inf'`）**：通过 `trainer.py` 的 `_build_anygram_config()` 经 `ctypes` 获取 `any-gram>=0.1.2` 共享库的 `ag_fit_trainer`、`ag_score_delete_words`、`ag_free` 三个 C 函数指针传入 C++（零编译耦合、零 Python 循环开销，`order=1` 不导入 `any-gram`）。剪枝时执行三步：① `encode_stream` 用当前候选词表对全语料做文档级精确 Viterbi 编码产出连续 `(tokens, lens)`（RAM / `pread` / 流式三轨统一支持；流式路径按批使用 `FlatBatch` 紧凑缓冲，末尾用 `parallel_for` 并行合并与释放，避免百万文档级小堆分配）；② 复用同一 `DoubleArrayTrie` 原地刷新精确词频得分，并行调用 `alt_viterbi_split` 为所有多字节候选词求 1 阶最优替代切分（支持任意 $`k \ge 2`$ 变长拆分）并打包为 CSR 数组；③ 释放 GIL 调用 `ag_fit_trainer`（直写 `FlatNode` 的无压缩训练视图）与 `ag_score_delete_words(..., loo=1.0)` 一次算出全部候选词的左右微扰增益，将删除损失量化至 $`10^{-6}`$ bit 后按 `(loss, len, bytes)` 确定性决胜移除最弱的 $`|V| - K`$ 项，最后调用 `drop_dead` 不动点去冗并释放 `CorpusCache`。
+- **高阶 LOO 微扰引擎（`anygram_prune`，`order >= 2` / `'inf'`）**：通过 `trainer.py` 的 `_build_anygram_config()` 经 `ctypes` 获取 `any-gram>=0.1.2` 共享库的 `ag_fit_trainer`、`ag_score_delete_words`、`ag_free` 三个 C 函数指针传入 C++（零编译耦合、零 Python 循环开销，`order=1` 不导入 `any-gram`）。退出生长阶段前通过 `release_grow_state` 提前释放生长态缓冲压低峰值内存，随后剪枝执行三步：① `encode_stream` 用当前候选词表对全语料做文档级精确 Viterbi 编码产出连续 `(tokens, lens)`（RAM / `pread` / 流式三轨统一按批写入 `FlatBatch`，末尾用 `parallel_for` 并行合并与释放，彻底消除百万文档级小堆分配；流式路径按单调 `batch_idx` 归并保证文档顺序与线程数无关，无输出时直接走 LPT 降序无分支计数快路径）；② 复用同一 `DoubleArrayTrie` 原地刷新精确词频得分，并行调用 `alt_viterbi_split` 为所有多字节候选词求 1 阶最优替代切分（支持任意 $`k \ge 2`$ 变长拆分）并打包为 CSR 数组；③ 释放 GIL 调用 `ag_fit_trainer`（直写 `FlatNode` 的无压缩训练视图）与 `ag_score_delete_words(..., loo=1.0)` 一次算出全部候选词的左右微扰增益，将删除损失量化至 $`10^{-6}`$ bit 后按 `(loss, len, bytes)` 确定性决胜移除最弱的 $`|V| - K`$ 项，最后刷新精确词频并经 `unigram_prune` 完成不动点去冗与缓存释放。
 
 ---
 

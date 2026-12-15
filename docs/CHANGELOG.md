@@ -10,12 +10,13 @@
 
 ### 算法与训练引擎
 - **新增高阶语言模型剪枝（`Trainer(order=...)`，可选依赖 `any-gram>=0.1.2`）**：`Trainer` 新增 `order` 参数（默认 `1`，接受正整数 $`\ge 1`$ 或 `'inf'`）。默认 `order=1` 与 `0.9.4` 严格逐位一致且零外部依赖；当 `order >= 2` 或 `'inf'` 时，复用 1 阶快速的 $`1.5\times`$ 最小熵生长阶段，仅在跨过 $`|V| \ge \lceil 1.5 K \rceil`$ 的剪枝节点处通过零开销 C 函数指针桥接调用 `any-gram>=0.1.2` 的文档级 LOO 删词一阶微扰引擎（`anygram_prune`），直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，随后以 `drop_dead` 不动点去冗收尾（原理见 [algorithm.md](algorithm.md) 3.4 节，实现见 [implementation.md](implementation.md) 二.4 节）：
-  - **跨规模显著降低高阶 BPB**：全量无抽样实测中，`order='inf'` 在 300 MB（32k）/ 900 MB（64k）/ 10 GB（50k）上将留出集混合 $`\text{BPB-}\infty`$ 较 `order=1` 分别降低 **3.74% / 4.05% / 2.15%**（代码分域在 900 MB 上降低 **5.09%**），`order=6` 在 10 GB 上取得最低 $`\text{BPB-6}`$（**`1.1525`**）；训练总耗时约为 `order=1` 的 **2.0×～2.5×**（配 `any-gram 0.1.2` 连续内存后，10 GB `order='inf'` 64 线程仅需 **372.2 秒 / 65.62 GB**）。
+  - **跨规模显著降低高阶 BPB**：全量无抽样实测中，`order='inf'` 在 300 MB（32k）/ 900 MB（64k）/ 10 GB（50k）上将留出集混合 $`\text{BPB-}\infty`$ 较 `order=1` 分别降低 **4.27% / 4.46% / 2.15%**（代码分域在 900 MB 上降低 **5.71%**），`order=6` 在 900 MB / 10 GB 上取得最低 $`\text{BPB-6}`$（**`1.6544 / 1.1525`**）；搭配 `any-gram 0.1.2` 后，300 MB / 900 MB 高阶训练总耗时已压入 `order=1` 的 **2× 以内**（**1.86× / 1.98×**，峰值内存 **2.55 / 7.13 GB**），10 GB `order='inf'` 64 线程仅需 **372.2 秒 / 65.62 GB**。
   - **严格确定性与多档一致**：高阶剪枝支持单/多档沿途导出（各档与单训逐位一致）、全量文档排序不变性，并在 $`10^{-6}`$ bit 量化后按 `(loss, len, bytes)` 确定性决胜；最终产物仍是标准 BytePiece Unigram 模型，推理速度、文件格式与完美采样完全不变。
 
-### 术语与工程打磨
-- **统一命名与流式编码修复**：统一术语为 **Grow-and-Prune** 与 **`drop_dead`**，内部双剪枝引擎对称命名为 `unigram_prune` / `anygram_prune`（日志统一为 `[Prune (K=...)]`）；修复 `encode_stream` 在单文档超过 16 MiB 多窗口时的窗口顺序问题，并将流式模式升级为按批 `FlatBatch` 紧凑缓冲 + `parallel_for` 并行合并与释放。
-- **测试与文档**：新增 `tests/test_high_order.py`（全测试套件扩至 12 套），中英文档同步补齐高阶原理、实现、指南与三档规模基准。
+### 正确性加固、性能与工程打磨
+- **全面边界修复**：修复 `CoreTokenizer.decode` / `decode_batch` 忽略位置参数的偏移缺陷；`unigram_decode` 跳过不可达死状态并加固超长词表非末窗回退；`encode_stream` 流式模式按单调 `batch_idx` 归并消除线程顺序竞态，并将迭代器异常与临时文件 `pread` 错误严格向上传播；`_core.train` 校验 `anygram_config` 合法性；`Tokenizer` 拒绝将 `bool` 作为合法整数词频。
+- **统一命名与极致工程精简**：统一术语为 **Grow-and-Prune** 与 **`drop_dead`**，内部双剪枝引擎对称命名为 `unigram_prune` / `anygram_prune`（日志统一为 `[Prune (K=...)]`）；`encode_stream` 三轨（RAM / `pread` / 流式）统一按批 `FlatBatch` 并行合并释放并提前通过 `release_grow_state` 释放生长态内存；`Utf8Text::init` 在 Python 3.9+ 改用 `PyObject_Vectorcall` 提升非 ASCII 推理吞吐约 3%～4.6%；抽取 `run_threads`、`for_each_spill_batch`、`build_vocab_trie` 与 `finish_export` 消除内部重复模板代码。
+- **测试与文档**：新增 `tests/test_high_order.py`（全测试套件扩至 12 套、参数矩阵增至 69 组、全部纳入 ASan+UBSan / LSan / TSan 压测），中英文档同步补齐高阶原理、实现、指南与三档规模基准。
 
 ---
 
