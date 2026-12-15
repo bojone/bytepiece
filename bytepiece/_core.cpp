@@ -8,6 +8,11 @@
 // - https://kexue.fm/archives/9768
 // - https://kexue.fm/archives/9811
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 

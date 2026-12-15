@@ -1,6 +1,5 @@
 """Build script for BytePiece and its C++17 extension.
-Requires only a standard C++17 compiler (GCC, Clang, or MSVC) at build time, with no
-Cython or pyahocorasick dependencies.
+Requires only a standard C++17 compiler (GCC, Clang, or MSVC) at build time.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -10,7 +9,7 @@ import sys
 from setuptools import setup, find_packages, Extension
 
 if sys.platform == 'win32':
-    extra_compile_args = ['/O2', '/std:c++17', '/EHsc']
+    extra_compile_args = ['/O2', '/std:c++17', '/EHsc', '/DNOMINMAX']
     extra_link_args = []
 else:
     extra_compile_args = ['-O3', '-std=c++17', '-pthread']
