@@ -19,7 +19,7 @@ For mathematical derivations see [algorithm_en.md](algorithm_en.md), for the sou
 
 ## 1. Installation & Quickstart
 
-Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building from source requires only a C++17 compiler—no Cython or `pyahocorasick`):
+Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building from source requires only a C++17 compiler):
 
 ```bash
 pip install -U bytepiece
@@ -53,7 +53,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
 ```
 
-> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more); no manual count-threshold tuning is required.
+> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more).
 
 ---
 
@@ -61,7 +61,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-BytePiece uses **deterministic bottom-up minimum-entropy merging with Grow-and-Prune**. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact 16 MiB RAM slabs so subsequent merge rounds run purely in C++ memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially via `pread` with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
+BytePiece uses bottom-up **Grow-and-Prune** minimum-entropy training. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact memory slabs so subsequent rounds run purely in memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
 
 ```python
 import json
@@ -83,13 +83,13 @@ class JsonlCorpus:
 | `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[50000, 100000]`) to export multiple sizes in the given order in one run—each bit-identical to standalone training at only milliseconds of extra pruning time |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
-| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during growth and strips transitional incomplete prefixes before final pruning so every multi-byte piece decodes as valid standalone Unicode |
+| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during the Grow phase and strips transitional incomplete prefixes before the Prune phase so every multi-byte piece decodes as valid standalone Unicode |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
-| `order` | `1` | Language-model order optimized during pruning: `1` (default) uses standalone 1-gram minimum entropy with zero extra dependencies; an integer $`\ge 2`$ or `'inf'` keeps the fast 1-gram growth phase and prunes via `any-gram>=0.1.2` document-level leave-one-out (LOO) perturbation to minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
+| `order` | `1` | Language-model order optimized during the Prune phase: `1` (default) uses standalone 1st-order minimum entropy with zero extra dependencies; an integer $`\ge 2`$ or `'inf'` keeps the fast 1st-order Grow phase and prunes via `any-gram>=0.1.2` document-level leave-one-out (LOO) perturbation to minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
-| `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-round merge and final pruning timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
+| `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
 
-> **Note**: Because pruning iteratively removes redundant pieces with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
+> **Note**: Because the Prune phase iteratively removes dead pieces (`drop_dead`) with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 
 ### 3. Reserving Special Token IDs During Training
 
@@ -113,7 +113,7 @@ This has two benefits:
 
 ### 4. High-Order Training (Minimizing $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$)
 
-The default `order=1` minimizes unigram cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`:
+The default `order=1` minimizes 1st-order cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`:
 
 ```python
 from bytepiece import Trainer
@@ -128,7 +128,7 @@ tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, ve
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
 ```
 
-High-order mode reuses the fast $`1.5\times`$ 1-gram growth phase and swaps only the pruning criterion to document-level LOO $`n`$-gram NLL deletion perturbation (~2–2.5× 1st-order training time; peak RAM is governed by `any-gram`'s suffix automaton at ~6.5 GB per GB of corpus). The resulting model is still a standard BytePiece Unigram tokenizer with identical inference speed, file format, and perfect sampling.
+High-order mode reuses the fast $`1.5\times`$ 1st-order Grow phase and swaps only the Prune phase to document-level LOO $`n`$-gram NLL deletion perturbation (~1.9–2.5× 1st-order training time; peak memory is governed by `any-gram`'s full-corpus index at ~6.5 GB per GB of corpus). The resulting model is still a standard BytePiece Unigram tokenizer with identical inference speed, file format, and perfect sampling.
 
 ### 5. Importing an External Frequency Dictionary
 
@@ -172,7 +172,7 @@ assert tok.ids_to_pieces(ids) == pieces
 print(tok.piece_score(pieces[0]))    # log-probability log(p) of the piece
 ```
 
-Encoding accepts either `str` (normalized to NFC and encoded as UTF-8 automatically) or raw `bytes`. Building a `Tokenizer` directly from an in-memory vocabulary requires a `{piece: count}` dict (`str` or `bytes` keys, positive finite values; `list` inputs are rejected), and passing an empty dict `{}` yields a tokenizer with only the three built-in meta tokens `0/1/2`.
+Encoding accepts either `str` (normalized to NFC and encoded as UTF-8 automatically) or raw `bytes`. Building a `Tokenizer` directly from an in-memory vocabulary requires a `{piece: count}` dict (`str` or `bytes` keys, positive finite values), and passing an empty dict `{}` yields a tokenizer with only the three built-in meta tokens `0/1/2`.
 
 ### 2. Deterministic Viterbi vs. Stochastic Sampling (`alpha`)
 
@@ -253,7 +253,7 @@ assert tok.decode([c_id, w_id, e_id], skip_special_tokens=False) == '<|im_start|
 
 - **Accepted inputs**: A single `str` / `AddedToken`, a list (auto-assigns free IDs starting from current `vocab_size`), or a dict `{'<|sp|>': 1000}` (explicit IDs).
 - **Whitespace stripping**: `AddedToken('<|sp|>', lstrip=True, rstrip=True)` consumes adjacent ASCII whitespace on the specified side(s) when matched.
-- **Idempotency & overwriting**: Re-adding an existing name via a list is a no-op (existing attributes are preserved and the underlying Trie is not rebuilt); specifying an existing name in a dict overwrites its ID and attributes. Empty strings or negative IDs raise `ValueError`.
+- **Idempotency & overwriting**: Re-adding an existing name via a list is a no-op (preserving existing attributes); specifying an existing name in a dict overwrites its ID and attributes. Empty strings or negative IDs raise `ValueError`.
 - **ID safety checks**: An explicit ID that is already used by a normal piece, conflicts with a different built-in `0/1/2` token, or is shared by multiple distinct tokens raises `ValueError` without mutating tokenizer state.
 
 ### 3. Allowlists, Blocklists & Injection Defense During Encoding
@@ -441,7 +441,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. Both `.bpk` and JSON preserve the vocabulary's **exact raw integer counts** (queryable via `piece_count()`), so exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and `JSON ↔ BPK` round-trips keep pieces, IDs, counts, and log-scores **strictly bit-identical** (normalized on load via `math.log(c) - math.log(sum(c))`—the same `libm` `log` as C++, independent of NumPy version). JSON uses a **one-entry-per-line** layout and stores only the Unigram vocabulary (excluding added tokens and post-processors; use `.bpk` or `save_pretrained` for full checkpoints). Only when built from float weights or legacy `.bpk` files without counts does the third column fall back to normalized probabilities $`p_w`$, which load through the same formula.
+> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. Both `.bpk` and JSON preserve the vocabulary's **exact raw integer counts** (queryable via `piece_count()`), so exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and deterministic log-score normalization on load keeps pieces, IDs, counts, and log-scores **strictly bit-identical** across `JSON ↔ BPK` round-trips. JSON uses a **one-entry-per-line** layout and stores only the Unigram vocabulary (excluding added tokens and post-processors; use `.bpk` or `save_pretrained` for full checkpoints). When built from float weights or legacy `.bpk` files without counts, the third column falls back to normalized probabilities $`p_w`$, which load seamlessly.
 
 ### 2. Exporting to HuggingFace & SentencePiece
 
@@ -464,8 +464,8 @@ with tempfile.TemporaryDirectory() as d:
 ```
 
 Semantic mapping on export:
-- **HuggingFace**: `special=True` becomes `HFAddedToken(special=True)`; `special=False` becomes a regular added token. The main vocabulary maps losslessly via GPT-2 byte-to-Unicode mapping with regex-free `ByteLevel` (since v0.8.2, newlines are ordinary bytes and no `\n+` pre-tokenization is needed).
-- **SentencePiece**: `atomic=True` maps to `USER_DEFINED`; `atomic=False` maps to `CONTROL`. Exported models enable `byte_fallback` and `split_by_whitespace=False`, so pieces spanning spaces still match atomically (spaces appear as `▁` in the SP vocabulary). Export automatically fills in any missing `<0xXX>` byte pieces up to all 256; non-UTF-8 pieces or pieces whose names collide with `▁` / `<0xXX>` are written as `<unused_i>` placeholders to preserve ID alignment (valid UTF-8 text still round-trips losslessly; note that SP's own engine replaces invalid UTF-8 input bytes with ``). Added tokens colliding with reserved names (`<unk>`, `<s>`, `</s>`, `<0xXX>`) raise `ValueError`.
+- **HuggingFace**: `special=True` becomes `HFAddedToken(special=True)`; `special=False` becomes a regular added token. The main vocabulary maps losslessly via GPT-2 byte-to-Unicode mapping with regex-free `ByteLevel` (newlines are treated as ordinary bytes without extra regex pre-tokenization).
+- **SentencePiece**: `atomic=True` maps to `USER_DEFINED`; `atomic=False` maps to `CONTROL`. Exported models enable `byte_fallback` and `split_by_whitespace=False`, so pieces spanning spaces still match atomically (spaces appear as `▁` in the SP vocabulary). Export automatically fills in any missing `<0xXX>` byte pieces up to all 256; non-UTF-8 pieces or pieces whose names collide with `▁` / `<0xXX>` are written as `<unused_i>` placeholders to preserve ID alignment (valid UTF-8 text still round-trips losslessly; note that SP's own engine replaces invalid UTF-8 input bytes with the replacement character `U+FFFD`). Added tokens colliding with reserved names (`<unk>`, `<s>`, `</s>`, `<0xXX>`) raise `ValueError`.
 
 ---
 
@@ -476,7 +476,7 @@ Semantic mapping on export:
 | `Trainer(...)` / `train()` | Train a vocabulary and return a `Tokenizer` directly (`list[Tokenizer]` for multiple sizes) |
 | `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | Load from a count dict (optional dead-piece removal), JSON, binary buffer, or directory |
 | `save()` / `to_bytes()` / `save_pretrained()` | Save `.bpk` binary, inspectable JSON vocabularies, or full config directories |
-| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding |
+| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` / `set_seed()` | Single, pair, multithreaded batch, and zero-copy NumPy encoding, plus stochastic sampling seed control |
 | `tokenize()` / `tokenize_batch()` | Return piece sequences (`bytes` for normal pieces, `str` for Added Tokens) |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | Batch or streaming incremental decoding |
 | `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` / `piece_count()` | Piece/ID lookup, log-probability, and raw-count inspection (`0` if unavailable) |

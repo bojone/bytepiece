@@ -9,7 +9,7 @@
 ## [1.0.0] - 开发中
 
 ### 算法与训练引擎
-- **新增高阶语言模型剪枝（`Trainer(order=...)`，可选依赖 `any-gram>=0.1.2`）**：`Trainer` 新增 `order` 参数（默认 `1`，接受正整数 $`\ge 1`$ 或 `'inf'`）。默认 `order=1` 与 `0.9.4` 严格逐位一致且零外部依赖；当 `order >= 2` 或 `'inf'` 时，复用 1 阶快速的 $`1.5\times`$ 最小熵生长阶段，仅在跨过 $`|V| \ge \lceil 1.5 K \rceil`$ 的剪枝节点处通过零开销 C 函数指针桥接调用 `any-gram>=0.1.2` 的文档级 LOO 删词一阶微扰引擎（`anygram_prune`），直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，随后以 `drop_dead` 不动点去冗收尾（原理见 [algorithm.md](algorithm.md) 3.4 节，实现见 [implementation.md](implementation.md) 二.4 节）：
+- **新增高阶语言模型剪枝（`Trainer(order=...)`，可选依赖 `any-gram>=0.1.2`）**：`Trainer` 新增 `order` 参数（默认 `1`，接受正整数 $`\ge 1`$ 或 `'inf'`）。默认 `order=1` 与 `0.9.4` 严格逐位一致且零外部依赖；当 `order >= 2` 或 `'inf'` 时，复用 1 阶快速的 $`1.5\times`$ 最小熵生长阶段，仅在跨过 $`|V| \ge \lceil 1.5 K \rceil`$ 的剪枝节点处通过零开销 C 函数指针桥接调用 `any-gram>=0.1.2` 的文档级 LOO 删词一阶微扰引擎（`anygram_prune`），直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，随后以 `drop_dead` 不动点去死词收尾（原理见 [algorithm.md](algorithm.md) 3.4 节，实现见 [implementation.md](implementation.md) 二.4 节）：
   - **跨规模显著降低高阶 BPB**：全量无抽样实测中，`order='inf'` 在 300 MB（32k）/ 900 MB（64k）/ 10 GB（50k）上将留出集混合 $`\text{BPB-}\infty`$ 较 `order=1` 分别降低 **4.27% / 4.46% / 2.15%**（代码分域在 900 MB 上降低 **5.71%**），`order=6` 在 900 MB / 10 GB 上取得最低 $`\text{BPB-6}`$（**`1.6544 / 1.1525`**）；搭配 `any-gram 0.1.2` 后，300 MB / 900 MB 高阶训练总耗时已压入 `order=1` 的 **2× 以内**（**1.86× / 1.98×**，峰值内存 **2.55 / 7.13 GB**），10 GB `order='inf'` 64 线程仅需 **372.2 秒 / 65.62 GB**。
   - **严格确定性与多档一致**：高阶剪枝支持单/多档沿途导出（各档与单训逐位一致）、全量文档排序不变性，并在 $`10^{-6}`$ bit 量化后按 `(loss, len, bytes)` 确定性决胜；最终产物仍是标准 BytePiece Unigram 模型，推理速度、文件格式与完美采样完全不变。
 

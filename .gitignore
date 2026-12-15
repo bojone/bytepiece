@@ -6,3 +6,5 @@ dist/
 *.egg-info/
 docs/data/
 docs/results/
+*.swp
+*.swo

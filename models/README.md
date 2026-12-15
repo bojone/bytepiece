@@ -6,7 +6,7 @@
 
 ## 基础版
 
-在38G中英混合语料（中英比为3:5）上训练的两个模型：
+在 38 GB 中英混合语料（中英比为 3:5）上训练的两个模型：
 
 |  | vocab size | 压缩率 (bytes/token) |
 | :----: | :----: | :----: |
@@ -15,7 +15,7 @@
 
 ## 增强版
 
-在185G混合语料（中、英、代码语料比为3:5:0.5）上训练的模型：
+在 185 GB 混合语料（中、英、代码语料比为 3:5:0.5）上训练的模型：
 
 |  | vocab size | 压缩率 (bytes/token) |
 | :----: | :----: | :----: |
@@ -40,11 +40,11 @@
 | [bytepiece.id.eu.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.240k.zip) | 239,884 | 5.55 |
 | [bytepiece.id.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.320k.zip) | 319,811 | 5.61 |
 
-其中id指的是isolate digits，即将阿拉伯数字单独分开；eu指的是ensure unicode，保证每一个多字节token都可以decode为unicode。可以看到，在固定的语料配比上，当vocab_size大到一定程度后，增大vocab_size也无法带来明显的压缩率提高。
+其中 `id` 指的是 *isolate digits*，即将阿拉伯数字单独分开；`eu` 指的是 *ensure unicode*，保证每一个多字节 token 都可以解码为合法 Unicode。可以看到，在固定的语料配比上，当 `vocab_size` 大到一定程度后，继续增大也无法带来明显的压缩率提高。
 
 ## 中文版
 
-在近200G清洗过后的wudao语料（中文）上训练的模型：
+在近 200 GB 清洗过后的 WuDao 语料（中文）上训练的模型：
 
 |  | vocab size | 中文压缩率 (bytes/token) |
 | :----: | :----: | :----: |
@@ -56,15 +56,16 @@
 
 ## 结巴版
 
-从[jieba](https://github.com/fxsjy/jieba)的词表转换而来，主要保留了jieba的原词表和词频，并融合了[bytepiece.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.320k.zip)的标点、单字和英文，文本分词效果基本上会跟jieba一致，但英文和数字可能会略有不同（jieba本身不是面向tokenizer设计，所以没有加上标点、英文等token，需要额外补充，而有限补充的情况下，无法保证分词结果一致）。
+从 [jieba](https://github.com/fxsjy/jieba) 的词表转换而来，主要保留了 jieba 的原词表和词频，并融合了 [bytepiece.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.320k.zip) 的标点、单字和英文，文本分词效果基本上会跟 jieba 一致，但英文和数字可能会略有不同（jieba 本身不是面向 tokenizer 设计，所以没有加上标点、英文等 token，需要额外补充，而有限补充的情况下无法保证分词结果完全一致）。
 
 |  | vocab size | 压缩率 (bytes/token) | 中文压缩率 (bytes/token) |
 | :----: | :----: | :----: | :----: |
 | [bytepiece.jieba.410k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.jieba.410k.zip) | 409,629 | 2.87 | 4.43 |
 
-转换该模型的目的，是得到一个中文分词结果跟我们常规认知的中文分词一致的tokenizer，而不是追求压缩率，可以理解为这是一个简单的有监督bytepiece模型，也可以理解为一个带有id转换功能的jieba分词。在单线程中文分词（`HMM=False`）实测中，新版BytePiece结巴模型在32～16384字符的不同输入长度下吞吐达40～52 MB/s，约为同机原始jieba（1.6～1.7 MB/s）的25～30倍、[jieba_fast](https://github.com/deepcs233/jieba_fast)（2.9～3.3 MB/s）的14～16倍，且长文本下吞吐保持稳定，此外还支持多线程批量分词（`tokenize_batch`）。
+转换该模型的目的，是得到一个中文分词结果跟我们常规认知的中文分词一致的 tokenizer，而不是追求压缩率，可以理解为这是一个简单的有监督 BytePiece 模型，也可以理解为一个带有 ID 转换功能的 jieba 分词。在单线程中文分词（`HMM=False`）实测中，BytePiece 结巴模型在 32～16,384 字符的不同输入长度下吞吐达 **40～52 MB/s**，约为同机原始 jieba（1.6～1.7 MB/s）的 **25～30 倍**、[jieba_fast](https://github.com/deepcs233/jieba_fast)（2.9～3.3 MB/s）的 **14～16 倍**，且长文本下吞吐保持稳定，此外还支持多线程批量分词（`tokenize_batch`）。
 
 转换代码：
+
 ```python
 import json
 import os

@@ -19,7 +19,7 @@
 
 ## 一、安装与快速上手
 
-通过 pip 安装（Python 3.8+，运行时仅依赖 `numpy`；从源码安装仅需 C++17 编译器，无 Cython 或 `pyahocorasick` 依赖）：
+通过 pip 安装（Python 3.8+，运行时仅依赖 `numpy`；从源码安装仅需 C++17 编译器）：
 
 ```bash
 pip install -U bytepiece
@@ -53,7 +53,7 @@ print(tokenizer.ids_to_pieces(ids))
 [b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
 ```
 
-> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本），无需手动调节任何频次截断阈值。
+> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本）。
 
 ---
 
@@ -61,7 +61,7 @@ print(tokenizer.ids_to_pieces(ids))
 
 ### 1. 语料格式：必须可重复迭代
 
-BytePiece 采用**确定性自底向上最小熵合并 + Grow-and-Prune 精剪**，需要支持多轮读取语料：对于 4 GB 以内的语料，第 0 轮完成读取与 NFC 归一化后会自动缓存在紧凑的 16 MiB 内存块中，后续轮次全程在纯 C++ 内存上飞速运行；超过 4 GB 的超大语料会自动转入匿名临时文件经 `pread` 顺序流式读取，保持内存平稳可控。为了保证接口一致且兼容超限流式回退，**`texts` 不能是一次性 Generator**，请传入 `list` 或实现了 `__iter__` 的流式读取类：
+BytePiece 采用自下而上的 **Grow-and-Prune** 最小熵训练算法，需要支持多轮读取语料：对于 4 GB 以内的语料，第 0 轮完成读取与 NFC 归一化后会自动缓存在紧凑的内存块中，后续轮次全程在内存中高速运行；超过 4 GB 的超大语料会自动溢盘至匿名临时文件顺序流式读取，保持内存平稳可控。为了保证接口一致且兼容超限流式回退，**`texts` 不能是一次性 Generator**，请传入 `list` 或实现了 `__iter__` 的流式读取类：
 
 ```python
 import json
@@ -83,13 +83,13 @@ class JsonlCorpus:
 | `max_vocab_size` | `10000` | 目标词表上限；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致，仅增加毫秒级剪枝耗时 |
 | `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
-| `ensure_unicode` | `True` | `True` 时在合并阶段启用 6 态 UTF-8 合法前缀门控，并在末尾清理未闭合过渡前缀，保证所有多字节词片均可独立解码为合法 Unicode |
+| `ensure_unicode` | `True` | `True` 时在 Grow 阶段启用 6 态 UTF-8 合法前缀门控，并在进入 Prune 阶段前清理未闭合过渡前缀，保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `order` | `1` | 剪枝阶段优化的语言模型阶数：`1` 为默认 1 阶最小熵（零外部依赖）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式，在快速 1 阶生长后经 `any-gram>=0.1.2` 的文档级留一法（LOO）微扰优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
+| `order` | `1` | Prune 阶段优化的语言模型阶数：`1` 为默认 1 阶最小熵（零外部依赖）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式，在快速 1 阶 Grow 阶段后经 `any-gram>=0.1.2` 的文档级留一法（LOO）微扰优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
-| `verbose` | `True` | `True` 时向 `stderr` 输出 C++ 内置阶段进度日志（每轮合并与末尾精剪结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
+| `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
-> **注意**：由于剪枝阶段会迭代消除“重切分后频次为 0”的冗余词，最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
+> **注意**：由于 Prune 阶段会迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
 
 ### 3. 训练期预留特殊符号 ID
 
@@ -113,7 +113,7 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 ### 4. 高阶训练（优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$）
 
-默认 `order=1` 优化一元交叉熵（$`\text{BPB-1}`$），无需任何额外依赖。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`：
+默认 `order=1` 优化 1 阶交叉熵（$`\text{BPB-1}`$），无需任何额外依赖。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`：
 
 ```python
 from bytepiece import Trainer
@@ -128,7 +128,7 @@ tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, ve
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
 ```
 
-高阶模式复用了 1 阶的快速 $`1.5\times`$ 生长阶段，仅将剪枝准则替换为文档级 LOO $`n`$-gram NLL 删词微扰（训练耗时约 1 阶的 2～2.5 倍，峰值内存由 `any-gram` 的线性阶后缀自动机决定，约 6.5 GB / GB 语料）。最终产物仍是标准的 BytePiece Unigram 分词器，推理速度、模型格式与完美采样均完全不变。
+高阶模式复用了 1 阶的快速 $`1.5\times`$ Grow 阶段，仅将 Prune 阶段替换为文档级 LOO $`n`$-gram NLL 删词微扰（训练耗时约 1 阶的 1.9～2.5 倍，峰值内存由 `any-gram` 的全语料索引决定，约 6.5 GB / GB 语料）。最终产物仍是标准的 BytePiece Unigram 分词器，推理速度、模型格式与完美采样均完全不变。
 
 ### 5. 从外部词频表导入
 
@@ -172,7 +172,7 @@ assert tok.ids_to_pieces(ids) == pieces
 print(tok.piece_score(pieces[0]))    # 该词片的对数概率 log(p)
 ```
 
-编码输入可以是 `str`（自动做 NFC 归一化后转 UTF-8）或原始 `bytes`。直接从内存词表构建 `Tokenizer` 时须传入 `{词片: 频次}` 字典（键支持 `str` 或 `bytes`，值为正有限数，不接受 `list`），传入空字典 `{}` 则得到仅含 `0/1/2` 三个内置元符号的分词器。
+编码输入可以是 `str`（自动做 NFC 归一化后转 UTF-8）或原始 `bytes`。直接从内存词表构建 `Tokenizer` 时须传入 `{词片: 频次}` 字典（键支持 `str` 或 `bytes`，值为正有限数），传入空字典 `{}` 则得到仅含 `0/1/2` 三个内置元符号的分词器。
 
 ### 2. 确定性 Viterbi 与随机采样（`alpha`）
 
@@ -253,7 +253,7 @@ assert tok.decode([c_id, w_id, e_id], skip_special_tokens=False) == '<|im_start|
 
 - **输入形式**：单个 `str` / `AddedToken`、列表（自动从当前 `vocab_size` 递增分配空闲 ID），或字典 `{'<|sp|>': 1000}`（显式指定 ID）。
 - **空白剥离**：`AddedToken('<|sp|>', lstrip=True, rstrip=True)` 会在匹配时吞掉左右两侧的 ASCII 空白。
-- **幂等与覆盖**：列表形式重复添加同名字符串会直接跳过（不修改已有属性，也不会触发底层 Trie 重建）；字典形式显式指定同名字符串会覆盖其 ID 与属性。空字符串或负数 ID 会直接抛出 `ValueError`。
+- **幂等与覆盖**：列表形式重复添加同名字符串会直接跳过（不修改已有属性）；字典形式显式指定同名字符串会覆盖其 ID 与属性。空字符串或负数 ID 会直接抛出 `ValueError`。
 - **ID 安全校验**：显式指定的 ID 若已被普通词片占用、与非同名内置 `0/1/2` 冲突、或被多个不同符号共享，会直接抛出 `ValueError`，且不会破坏原有分词器状态。
 
 ### 3. 编码时的白名单、黑名单与防注入
@@ -441,7 +441,7 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。`.bpk` 与 JSON 均完整保留词表的**原始整数频数**（可通过 `piece_count()` 查询），因此无论从 `Trainer`、`.bpk`、`pickle` 还是 JSON 出发，导出的 JSON 文件完全相同，`JSON ↔ BPK` 往返后的词片、ID、频数与对数得分均**严格逐位一致**（加载统一按与 C++ 同源的 `math.log(c) - math.log(sum(c))` 归一化，不受 NumPy 版本影响）。JSON 采用**每行一个词条**的紧凑排版，仅保存 Unigram 词表（不含后加的 Added Token 与后处理器，完整保存请用 `.bpk` 或 `save_pretrained`）；仅当从浮点权重或不含频数的旧版 `.bpk` 构建时，JSON 第三列回退为归一化概率 $`p_w`$，加载时同样按上式自动兼容。
+> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。`.bpk` 与 JSON 均完整保留词表的**原始整数频数**（可通过 `piece_count()` 查询），因此无论从 `Trainer`、`.bpk`、`pickle` 还是 JSON 出发，导出的 JSON 文件完全相同，加载时按原始频数确定性归一化为对数得分，`JSON ↔ BPK` 往返后的词片、ID、频数与对数得分均**严格逐位一致**。JSON 采用**每行一个词条**的紧凑排版，仅保存 Unigram 词表（不含后加的 Added Token 与后处理器，完整保存请用 `.bpk` 或 `save_pretrained`）；当从浮点权重或不含频数的旧版 `.bpk` 构建时，JSON 第三列回退为归一化概率 $`p_w`$，加载时自动兼容。
 
 ### 2. 导出 HuggingFace 与 SentencePiece
 
@@ -464,8 +464,8 @@ with tempfile.TemporaryDirectory() as d:
 ```
 
 导出的语义映射：
-- **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合无正则 `ByteLevel` 预处理器实现无损对齐（v0.8.2 起换行符作为普通字节处理，无需 `\n+` 预切分）。
-- **SentencePiece**：`atomic=True` 映射为 `USER_DEFINED`，`atomic=False` 映射为 `CONTROL`；启用 `byte_fallback` 与 `split_by_whitespace=False`，跨空格词片也能完整原子匹配（SP 词表内空格显示为 `▁`）。导出时会自动补齐全部 256 个 `<0xXX>` 字节词片；若原词表存在非 UTF-8 词片或与 `▁` / `<0xXX>` 重名的词片，对应槽位会写为 `<unused_i>` 占位符以保持 ID 对齐（合法 UTF-8 文本仍可无损编解码；注意 SP 引擎自身会将非法 UTF-8 输入字节替换为 ``）。若注册的 AddedToken 与 `<unk>` / `<s>` / `</s>` / `<0xXX>` 等保留名冲突，会抛出 `ValueError`。
+- **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合无正则 `ByteLevel` 预处理器实现无损对齐（换行符作为普通字节处理，无需额外正则预切分）。
+- **SentencePiece**：`atomic=True` 映射为 `USER_DEFINED`，`atomic=False` 映射为 `CONTROL`；启用 `byte_fallback` 与 `split_by_whitespace=False`，跨空格词片也能完整原子匹配（SP 词表内空格显示为 `▁`）。导出时会自动补齐全部 256 个 `<0xXX>` 字节词片；若原词表存在非 UTF-8 词片或与 `▁` / `<0xXX>` 重名的词片，对应槽位会写为 `<unused_i>` 占位符以保持 ID 对齐（合法 UTF-8 文本仍可无损编解码；注意 SP 引擎自身会将非法 UTF-8 输入字节替换为替换字符 `U+FFFD`）。若注册的 AddedToken 与 `<unk>` / `<s>` / `</s>` / `<0xXX>` 等保留名冲突，会抛出 `ValueError`。
 
 ---
 
@@ -476,7 +476,7 @@ with tempfile.TemporaryDirectory() as d:
 | `Trainer(...)` / `train()` | 训练词表并直接返回 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`） |
 | `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去死词）、JSON、二进制缓冲区或目录加载分词器 |
 | `save()` / `to_bytes()` / `save_pretrained()` | 保存 `.bpk` 二进制、可读 JSON 词表或完整配置目录 |
-| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 单条、双句、多线程批量及零拷贝 NumPy 编码 |
+| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` / `set_seed()` | 单条、双句、多线程批量及零拷贝 NumPy 编码，以及随机采样种子设置 |
 | `tokenize()` / `tokenize_batch()` | 返回词片序列（普通词片为 `bytes`，Added Token 为 `str`） |
 | `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 批量或流式增量解码 |
 | `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` / `piece_count()` | 词片与 ID 互查、查看对数概率与原始频数（无频数时为 `0`） |

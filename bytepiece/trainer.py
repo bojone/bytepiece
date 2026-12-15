@@ -1,8 +1,7 @@
-"""Unsupervised bottom-up minimum-entropy trainer for BytePiece.
+"""Unsupervised bottom-up Grow-and-Prune minimum-entropy trainer for BytePiece.
 Starts from the 256 raw bytes and grows the vocabulary via multi-round streaming
-Viterbi decoding and exact 1-gram NLL-reduction pair merging, followed by
-Grow-and-Prune (1-gram entropy loss, or n-gram LOO NLL when order != 1)
-to produce BytePiece Tokenizer objects.
+Viterbi decoding and 1st-order NLL-reduction pair merging (Grow), followed by
+1st-order deletion-loss or high-order LOO deletion pruning (Prune) to produce Tokenizer objects.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -23,10 +22,10 @@ from .pipeline import AddedToken, _added_entries, _assign_ids
 class Trainer:
     """Unsupervised minimum-entropy trainer producing BytePiece Tokenizer objects.
 
-    ``order=1`` (default) optimizes deterministic unigram NLL via bottom-up merging and
-    entropy-loss Grow-and-Prune. ``order=n`` (integer >= 2 or ``'inf'``) keeps the fast
-    unigram candidate-growth phase and prunes the vocabulary by first-order perturbation
-    of document-level leave-one-out n-gram NLL (requires ``any-gram``).
+    ``order=1`` (default) runs bottom-up Grow-and-Prune with 1st-order deletion-loss
+    pruning. ``order=n`` (integer >= 2 or ``'inf'``) keeps the fast 1st-order Grow phase and
+    prunes the vocabulary by first-order perturbation of document-level leave-one-out
+    n-gram NLL (requires ``any-gram``).
     """
 
     def __init__(self,

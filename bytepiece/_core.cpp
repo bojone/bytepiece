@@ -1,6 +1,6 @@
 // BytePiece C++17 core engine and CPython extension.
 // Implements XOR-addressed Double-Array Trie forward Viterbi and reservoir-based perfect
-// sampling, streaming bottom-up minimum-entropy training with Grow-and-Prune, and zero-copy mmap.
+// sampling, streaming bottom-up Grow-and-Prune minimum-entropy training, and zero-copy mmap.
 //
 // Blogs:
 // - https://kexue.fm/archives/9752

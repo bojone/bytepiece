@@ -19,13 +19,13 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
 | `test_docs.py` | 全仓 Markdown 文档静态检查（行内 `$`...`$`、块级 `$$` 前后空行与多行禁缩进、LaTeX 括号/环境/上下标配对、中英文档公式一致性，含正反例自检） |
-| `run_guide_examples.py` | 自动提取并执行 `docs/guide.md` 与 `docs/guide_en.md` 中全部 34 个 Python 示例块 |
+| `run_guide_examples.py` | 自动提取并执行 `docs/guide.md`（17 个）与 `docs/guide_en.md`（17 个）中全部 34 个 Python 示例块 |
 | `test_high_order.py` | **高阶训练（`Trainer(order=...)`）7 组专项测试**（`order` 参数校验、`order=1` 逐位一致、有限阶/`'inf'` 训练、跨线程确定性、多档导出、文档排序不变性、流式与多字节 UTF-8 $`k \ge 3`$ 拆分） |
 | `test_all_params.py` | **69 组全参数矩阵**（所有公开类/方法的每一个参数、`drop_dead` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
 | `test_full_api.py` | **33 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、批量/Offset/截断/Padding/张量、生态导出） |
 | `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、6 态 UTF-8 合法前缀合并门控与原始字节无损往返 |
 | `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |
-| `test_audit_round2.py` | 生成器临时输入的批量生命周期（ASCII / Unicode / bytes、Flat、采样、多线程）、批量错误状态跨调用重置、特殊符号移除清理、空/混合词片与 list 输入拒绝、**自底向上最小熵合并（含 6 态 UTF-8 门控、整段精确解码与单/多档逐位一致性）及精确删除熵损剪枝与纯 Python 数学参考实现逐位对照**、RAM / `pread` 溢盘 / 流式三路逐位一致 |
+| `test_audit_round2.py` | 生成器临时输入的批量生命周期（ASCII / Unicode / bytes、Flat、采样、多线程）、批量错误状态跨调用重置、特殊符号移除清理、空/混合词片与 list 输入拒绝、**Grow-and-Prune 最小熵训练（含 6 态 UTF-8 门控、整段精确解码、单/多档逐位一致及 1 阶删除熵损剪枝）与纯 Python 数学参考实现逐位对照**、RAM / `pread` 溢盘 / 流式三路逐位一致 |
 | `test_special_fix.py` | 特殊符号白/黑名单与 `split_special_tokens` 匹配控制 |
 | `test_sampling.py` | **完美采样统计检验**（穷举全切分对比 TVD / KL 散度）、跨线程种子确定性、极端 `alpha`（`1e308`/`NaN`/`inf`）防御、残缺/非 UTF-8/重名词表的 SP 导出回归 |
 | `stress_fuzz.py` | **13,000 轮模糊压测**（随机字节/采样/HF 对齐、特殊符号注入、截断填充、损坏二进制头、`isolate_digits × ensure_unicode` 训练确定性） |
@@ -46,4 +46,4 @@ bash tests/sanitizers/run_sanitizers.sh
 ## 4. 性能基准与外部大文件工作区
 
 - 开源可复现训练/分词对比：见 [`docs/benchmarks.md`](../docs/benchmarks.md)（`python docs/run_benchmark.py`）。
-- 本地开发时的大体积语料缓存、预训练对比模型、历史压测结果、隔离依赖环境与微基准诊断脚本统一放在**仓库外层**的 `/data/tokenizer/tmp/`（即仓库同级的 `../tmp/`），完全不进入 `bytepiece/` 发布目录，详见 `../tmp/README.md`。
+- 如需在仓库外部目录缓存大体积测试语料或预训练模型，可通过环境变量 `BYTEPIECE_WORK` 指定工作区路径（默认自动探测仓库同级 `../tmp/`；不存在时自动跳过外部语料检查，不影响测试套件运行）。
