@@ -24,6 +24,7 @@ SUITES = [
     'test_sampling.py',
     'stress_fuzz.py',
     'test_regression.py',
+    'test_high_order.py',
 ]
 
 

@@ -9,8 +9,8 @@ This directory contains only the lightweight test scripts shipped with the sourc
 Install the current package and optional test dependencies, then run from the **repository root**:
 
 ```bash
-pip install . sentencepiece protobuf tokenizers transformers jinja2
-python tests/run_all.py                  # run all 11 test suites
+pip install . any-gram sentencepiece protobuf tokenizers transformers jinja2
+python tests/run_all.py                  # run all 12 test suites
 python tests/run_all.py test_full_api.py # run a specific suite
 ```
 
@@ -19,7 +19,8 @@ python tests/run_all.py test_full_api.py # run a specific suite
 | Script | Coverage |
 | :--- | :--- |
 | `test_docs.py` | Repository-wide Markdown lint (inline `$`...`$` spans, blank lines around `$$` blocks, no indented/quoted multiline `$$`, balanced LaTeX braces/environments/scripts, CN/EN display-math parity, plus positive/negative self-tests) |
-| `run_guide_examples.py` | Automatically extracts and executes all 32 Python example blocks across `docs/guide.md` (16) and `docs/guide_en.md` (16) |
+| `run_guide_examples.py` | Automatically extracts and executes all 34 Python example blocks across `docs/guide.md` (17) and `docs/guide_en.md` (17) |
+| `test_high_order.py` | **7 high-order training suites (`Trainer(order=...)`)** (`order` validation, bit-exact `order=1` parity, finite/`'inf'` training, cross-thread determinism, multi-tier export, document-order invariance, streaming parity & multi-segment $`k \ge 3`$ UTF-8 splits) |
 | `test_all_params.py` | **67-group full parameter matrix** (every parameter, `prune` switches, RAM/`pread`/streaming parity, boundary values, and invalid-input checks on all public classes/methods) |
 | `test_full_api.py` | **33 API test groups** (Trainer returning Tokenizer directly, Tokenizer loading/saving/serialization, batching/offsets/truncation/padding/tensors, ecosystem export) |
 | `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, template-cache isolation/sandbox/pickle/concurrency, 6-state UTF-8 valid-prefix merge gating & lossless raw-byte roundtrip |

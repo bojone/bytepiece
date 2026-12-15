@@ -28,7 +28,7 @@ EDGE_DOCS = [
     'a' * 5000
 ]
 # Open 5,000-doc slice (9,535,948 UTF-8 bytes) -> 5,000 vocab; keys: (isolate_digits, ensure_unicode).
-# Locks bottom-up minimum-entropy merging, Grow-and-Trim pruning & float64 scores.
+# Locks bottom-up minimum-entropy merging, Grow-and-Prune & float64 scores.
 OPEN_TRAIN_ANCHORS = {
     (False, True): ('3d038b0cf64023471ed7326f2e9708e9047ec0f00c127932057e0803026aa222',
                     '7040f804f813cea4cc8c66de318e982f709621411cc171c752c6e3045fe9dcb5'),
@@ -91,7 +91,8 @@ if __name__ == '__main__':
         for (iso, eu), (exp_pieces, exp_bpk) in OPEN_TRAIN_ANCHORS.items():
             kw = dict(isolate_digits=iso, ensure_unicode=eu)
             t0 = time.perf_counter()
-            raw = _core.train(train_docs, [5000], workers=32, isolate_digits=iso, ensure_unicode=eu)[0]
+            raw = _core.train(train_docs, [5000], workers=32, isolate_digits=iso,
+                              ensure_unicode=eu)[0]
             bpk = Tokenizer(dict(raw)).to_bytes()
             assert digest_pieces(dict(raw)) == exp_pieces, f'pieces mismatch ({iso}, {eu})'
             assert hashlib.sha256(bpk).hexdigest() == exp_bpk, f'bpk mismatch ({iso}, {eu})'

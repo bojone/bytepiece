@@ -199,7 +199,7 @@ def test_trainer_params(tmp):
                             capture_output=True,
                             text=True,
                             check=True)
-    for tag in ('[Round 0 (256 bytes)] done:', '[Merge R1', '[Fine Prune (K=350)] done:'):
+    for tag in ('[Round 0 (256 bytes)] done:', '[Merge R1', '[Prune (K=350)] done:'):
         assert tag in p_verb.stderr, (tag, p_verb.stderr)
     ok('Built-in C++ progress logging (verbose & quiet mode)')
 

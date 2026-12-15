@@ -25,7 +25,7 @@ Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building f
 pip install -U bytepiece
 ```
 
-Optional dependencies: `jinja2` for Jinja2 chat templates (you can also pass a Python callable template), `tokenizers` for exporting HuggingFace `tokenizer.json`, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for exporting SentencePiece models (`pip install sentencepiece protobuf`; the official SP wheel does not declare `protobuf` automatically).
+Optional dependencies: `any-gram>=0.1.2` for high-order training (`order >= 2` or `'inf'`), `jinja2` for Jinja2 chat templates (you can also pass a Python callable template), `tokenizers` for exporting HuggingFace `tokenizer.json`, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for exporting SentencePiece models (`pip install sentencepiece protobuf`; the official SP wheel does not declare `protobuf` automatically).
 
 Minimal end-to-end training and tokenization:
 
@@ -61,7 +61,7 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-BytePiece uses **deterministic bottom-up minimum-entropy merging with Grow-and-Trim pruning**. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact 16 MiB RAM slabs so subsequent merge rounds run purely in C++ memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially via `pread` with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
+BytePiece uses **deterministic bottom-up minimum-entropy merging with Grow-and-Prune**. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact 16 MiB RAM slabs so subsequent merge rounds run purely in C++ memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially via `pread` with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
 
 ```python
 import json
@@ -83,8 +83,9 @@ class JsonlCorpus:
 | `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[50000, 100000]`) to export multiple sizes in the given order in one run—each bit-identical to standalone training at only milliseconds of extra pruning time |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
-| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during growth and strips transitional incomplete prefixes before final trimming so every multi-byte piece decodes as valid standalone Unicode |
+| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during growth and strips transitional incomplete prefixes before final pruning so every multi-byte piece decodes as valid standalone Unicode |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
+| `order` | `1` | Language-model order optimized during pruning: `1` (default) uses standalone 1-gram minimum entropy with zero extra dependencies; an integer $`\ge 2`$ or `'inf'` keeps the fast 1-gram growth phase and prunes via `any-gram>=0.1.2` document-level leave-one-out (LOO) perturbation to minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `batch_size` | `1000` | Chunked batch size fed into the worker queue; affects pipeline granularity only, never the result |
 | `verbose` | `True` | When `True`, prints built-in C++ stage progress logs to `stderr` (per-round merge and final pruning timings, plus one progress line every 30s for long-running stages); `False` is completely silent |
@@ -111,7 +112,26 @@ This has two benefits:
 - **Exact vocabulary size**: Reserved tokens count toward `max_vocab_size`, so the final vocabulary won't balloon to `100003+` after registration;
 - **Stable IDs across sizes**: When exporting `[100000, 50000]` in one run, control tokens always keep IDs `3, 4, 5...`.
 
-### 4. Importing an External Frequency Dictionary
+### 4. High-Order Training (Minimizing $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$)
+
+The default `order=1` minimizes unigram cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`:
+
+```python
+from bytepiece import Trainer
+
+corpus = [
+    '今天天气还行，我们出去散步吧。',
+    '今天的天气真好，适合出去散步！',
+    '这是一家不错的餐厅，推荐给大家。',
+    '这个主意不错，大家都觉得很可行。',
+]
+tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
+assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
+```
+
+High-order mode reuses the fast $`1.5\times`$ 1-gram growth phase and swaps only the pruning criterion to document-level LOO $`n`$-gram NLL deletion perturbation (~2–2.5× 1st-order training time; peak RAM is governed by `any-gram`'s suffix automaton at ~6.5 GB per GB of corpus). The resulting model is still a standard BytePiece Unigram tokenizer with identical inference speed, file format, and perfect sampling.
+
+### 5. Importing an External Frequency Dictionary
 
 If you already have a `{word: count}` dictionary with positive integer counts, pass `prune=True` to `Tokenizer` to eliminate wasted Unigram pieces and add all 256 single-byte fallbacks automatically—returning a ready-to-use `Tokenizer` without retraining:
 

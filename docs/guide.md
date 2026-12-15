@@ -25,7 +25,7 @@
 pip install -U bytepiece
 ```
 
-可选依赖：Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace `tokenizer.json` 需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`（`pip install sentencepiece protobuf`，SP 官方包未自动声明 `protobuf` 依赖）。
+可选依赖：高阶训练（`order >= 2` 或 `'inf'`）需 `any-gram>=0.1.2`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace `tokenizer.json` 需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`（`pip install sentencepiece protobuf`，SP 官方包未自动声明 `protobuf` 依赖）。
 
 最小训练与分词闭环：
 
@@ -61,7 +61,7 @@ print(tokenizer.ids_to_pieces(ids))
 
 ### 1. 语料格式：必须可重复迭代
 
-BytePiece 采用**确定性自底向上最小熵合并 + Grow-and-Trim 精剪**，需要支持多轮读取语料：对于 4 GB 以内的语料，第 0 轮完成读取与 NFC 归一化后会自动缓存在紧凑的 16 MiB 内存块中，后续轮次全程在纯 C++ 内存上飞速运行；超过 4 GB 的超大语料会自动转入匿名临时文件经 `pread` 顺序流式读取，保持内存平稳可控。为了保证接口一致且兼容超限流式回退，**`texts` 不能是一次性 Generator**，请传入 `list` 或实现了 `__iter__` 的流式读取类：
+BytePiece 采用**确定性自底向上最小熵合并 + Grow-and-Prune 精剪**，需要支持多轮读取语料：对于 4 GB 以内的语料，第 0 轮完成读取与 NFC 归一化后会自动缓存在紧凑的 16 MiB 内存块中，后续轮次全程在纯 C++ 内存上飞速运行；超过 4 GB 的超大语料会自动转入匿名临时文件经 `pread` 顺序流式读取，保持内存平稳可控。为了保证接口一致且兼容超限流式回退，**`texts` 不能是一次性 Generator**，请传入 `list` 或实现了 `__iter__` 的流式读取类：
 
 ```python
 import json
@@ -85,6 +85,7 @@ class JsonlCorpus:
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
 | `ensure_unicode` | `True` | `True` 时在合并阶段启用 6 态 UTF-8 合法前缀门控，并在末尾清理未闭合过渡前缀，保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
+| `order` | `1` | 剪枝阶段优化的语言模型阶数：`1` 为默认 1 阶最小熵（零外部依赖）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式，在快速 1 阶生长后经 `any-gram>=0.1.2` 的文档级留一法（LOO）微扰优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `batch_size` | `1000` | 送入工作队列的分块批大小，仅影响流水线粒度，不影响结果 |
 | `verbose` | `True` | `True` 时向 `stderr` 输出 C++ 内置阶段进度日志（每轮合并与末尾精剪结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
@@ -111,7 +112,26 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 - **总词表精确**：预留符号计入 `max_vocab_size`，不会在训练后把词表撑大到 `100003+`；
 - **ID 跨尺寸稳定**：一次导出 `[100000, 50000]` 两个词表时，控制符 ID 始终是 `3, 4, 5...`。
 
-### 4. 从外部词频表导入
+### 4. 高阶训练（优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$）
+
+默认 `order=1` 优化一元交叉熵（$`\text{BPB-1}`$），无需任何额外依赖。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`：
+
+```python
+from bytepiece import Trainer
+
+corpus = [
+    '今天天气还行，我们出去散步吧。',
+    '今天的天气真好，适合出去散步！',
+    '这是一家不错的餐厅，推荐给大家。',
+    '这个主意不错，大家都觉得很可行。',
+]
+tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
+assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
+```
+
+高阶模式复用了 1 阶的快速 $`1.5\times`$ 生长阶段，仅将剪枝准则替换为文档级 LOO $`n`$-gram NLL 删词微扰（训练耗时约 1 阶的 2～2.5 倍，峰值内存由 `any-gram` 的线性阶后缀自动机决定，约 6.5 GB / GB 语料）。最终产物仍是标准的 BytePiece Unigram 分词器，推理速度、模型格式与完美采样均完全不变。
+
+### 5. 从外部词频表导入
 
 已有统计好的 `{词: 频次}` 字典（频次须为正整数）时，无需重新训练，向 `Tokenizer` 传入 `prune=True` 即可自动完成 Unigram 冗余词消除并补齐全部 256 个单字节（保证任意文本可无损编码），直接得到可用的 `Tokenizer`：
 

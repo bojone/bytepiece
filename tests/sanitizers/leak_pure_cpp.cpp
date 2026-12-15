@@ -29,7 +29,8 @@ int main() {
             uint64_t k = (uint64_t(ids[i]) << 20) | uint64_t(ids[i + 1]);
             local.add(k, 1, true);
         }
-        pairs.flush_local(local);
+        ShardedPackedPairs::FlushScratch scratch;
+        pairs.flush_local(local, scratch, 0);
 
         PieceCounts pool;
         for (int i = 0; i < 256; ++i) pool.emplace_back(std::string(1, char(i)), 10);
@@ -37,7 +38,7 @@ int main() {
         pool.emplace_back("今天天气", 800);
         pool.emplace_back("今天", 400);
         pool.emplace_back("天气", 400);
-        cpp_prune(std::move(pool), {261}, 36, 4);
+        unigram_prune(std::move(pool), {261}, 36, 4);
     }
     printf("Pure C++ loop done.\n");
     return 0;

@@ -6,6 +6,19 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
+## [1.0.0] - Unreleased
+
+### Algorithm & Training Engine
+- **High-order language-model pruning (`Trainer(order=...)`, optional `any-gram>=0.1.2`)**: Adds the `order` parameter to `Trainer` (default `1`; accepts integers $`\ge 1`$ or `'inf'`). Default `order=1` stays bit-identical to `0.9.4` with zero extra dependencies; for `order >= 2` or `'inf'`, BytePiece reuses the fast $`1.5\times`$ 1st-order minimum-entropy growth phase and swaps only the pruner at each $`|V| \ge \lceil 1.5 K \rceil`$ milestone to `anygram_prune`—calling `any-gram>=0.1.2`'s document-level LOO deletion-perturbation engine via zero-overhead C function pointers to directly minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$, followed by `drop_dead` fixed-point cleanup (see [algorithm_en.md](algorithm_en.md) Section 3.4 and [implementation_en.md](implementation_en.md) Section 2.4):
+  - **Consistent high-order BPB gains across scales**: On full unsampled 300 MB (32k) / 900 MB (64k) / 10 GB (50k) corpora, `order='inf'` lowers held-out mixed $`\text{BPB-}\infty`$ by **3.74% / 4.05% / 2.15%** over `order=1` (**-5.09%** on 900 MB Code), while `order=6` achieves the lowest 10 GB $`\text{BPB-6}`$ (**`1.1525`**); total training time is ~**2.0×–2.5×** `order=1` (10 GB `order='inf'` runs in **372.2 s / 65.62 GB** at 64 threads with `any-gram 0.1.2`).
+  - **Strict determinism & multi-tier parity**: Preserves bit-exact multi-tier == single-tier parity, document-order invariance, and deterministic `(loss, len, bytes)` tie-breaking after $`10^{-6}`$-bit quantization; outputs a standard BytePiece Unigram model with unchanged inference speed, file format, and perfect sampling.
+
+### Terminology & Engineering Polish
+- **Symmetric naming & streaming fix**: Standardizes terminology to **Grow-and-Prune** and **`drop_dead`**, renaming the two internal pruners symmetrically to `unigram_prune` and `anygram_prune` (with unified `[Prune (K=...)]` progress logs); fixes multi-window ordering for >16 MiB documents in `encode_stream` and upgrades streaming mode to batched `FlatBatch` compact buffers with `parallel_for` copy and release.
+- **Tests & docs**: Adds `tests/test_high_order.py` (12 suites total) and updates all bilingual docs with high-order math, implementation details, guide examples, and multi-scale benchmarks.
+
+---
+
 ## [0.9.4] - 2026-12-14
 
 ### Algorithm & Training Engine (Major Upgrade)

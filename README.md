@@ -1,14 +1,14 @@
 [中文|[English](https://github.com/bojone/bytepiece/blob/main/README_en.md)]
 
 # BytePiece
-BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过**确定性自底向上最小熵合并 + Grow-and-Trim 精剪**无监督训练获得高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
+BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过**确定性自底向上最小熵合并 + Grow-and-Prune 精剪**无监督训练获得高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`0.9.4`，相对上一版 `0.9.3`）**：**正式移除历史 BNLM 引擎**，切换为全新的**确定性自底向上最小熵合并引擎（Minimum-Entropy Viterbi-BPE + Grow-and-Trim）**——从 256 个单字节起步，经十几轮满核整段精确单遍 Viterbi 批量合并与 6 态 UTF-8 合法前缀门控沿 $`1.5\times`$ 几何步长生长，在首个满足 $`|V| \ge 1.5K`$ 的节点顺路精剪导出目标词表（**多档导出与单档独立训练严格逐位一致**）。全规模（96 MB / 300 MB / 900 MB / 10 GB）在**训练速度、峰值内存、压缩率与混合 `BPB` 四项指标上全面超越 `0.9.3`**（96 MB 50k 训练仅 **`3.12s / 624 MB`**，900 MB 100k 仅 **`24.27s`**（64 线程 **`18.65s`**）；300 MB 与 900 MB 压缩率双双反超调优版 `SP-BPE-Raw`；10 GB 一次导出 `200k / 150k / 100k / 50k` 四档仅需 **`213.9s / 6.19 GB`**，较 `0.9.2` 省 **81.6%** 内存）。`Trainer` 接口同步精简，移除 `order`、`min_count`、`direction`、`boundary_calibration` 四个 BNLM 专属参数，彻底消除方向偏好与超参负担（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`0.9.4`，相对上一版 `0.9.3`）**：**正式移除历史 BNLM 引擎**，切换为全新的**确定性自底向上最小熵合并引擎（Minimum-Entropy Viterbi-BPE + Grow-and-Prune）**——从 256 个单字节起步，经十几轮满核整段精确单遍 Viterbi 批量合并与 6 态 UTF-8 合法前缀门控沿 $`1.5\times`$ 几何步长生长，在首个满足 $`|V| \ge 1.5K`$ 的节点顺路精剪导出目标词表（**多档导出与单档独立训练严格逐位一致**）。全规模（96 MB / 300 MB / 900 MB / 10 GB）在**训练速度、峰值内存、压缩率与混合 `BPB` 四项指标上全面超越 `0.9.3`**（96 MB 50k 训练仅 **`3.12s / 624 MB`**，900 MB 100k 仅 **`24.27s`**（64 线程 **`18.65s`**）；300 MB 与 900 MB 压缩率双双反超调优版 `SP-BPE-Raw`；10 GB 一次导出 `200k / 150k / 100k / 50k` 四档仅需 **`213.9s / 6.19 GB`**，较 `0.9.2` 省 **81.6%** 内存）。`Trainer` 接口同步精简，移除 `order`、`min_count`、`direction`、`boundary_calibration` 四个 BNLM 专属参数，彻底消除方向偏好与超参负担（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
 - [使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md)）：训练参数、分词与批处理、特殊 Token、下游 LLM 管线、模型保存与生态导出的完整示例及 API 速查。
-- [算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md)）：最小熵相邻对合并推导、Grow-and-Trim 剪枝、与经典 BPE 的本质差异、整段 Viterbi 分词与完美采样证明。
+- [算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md)）：最小熵相邻对合并推导、Grow-and-Prune 剪枝、与经典 BPE 的本质差异、整段 Viterbi 分词与完美采样证明。
 - [代码实现解析](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md)）：对照 `trainer.py`、`tokenizer.py` 与 `_core.cpp` 的数据结构与性能优化解析。
 - [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md)）：最新版与主流库在训练、确定性/随机分词与压缩率上的开源实测，以及一键复现脚本（[`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)）。
 - [更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)）：自 `0.8.0` 起的版本变更记录。
@@ -17,14 +17,14 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 
 ## 核心特性
 
-- **高压缩率、低交叉熵且零人工预切分**：纯 UTF-8 字节流起步，无正则、空白或换行预切分；通过多轮全局 Viterbi + 精确一元合并熵减 $`\Delta\mathrm{NLL}`$ 批量生长与 Grow-and-Trim 精确删除熵损修剪，天然无方向偏好、无超参负担，即可同时兼得超越贪心 BPE 的高压缩率与全表最低的交叉熵（`BPB`），自然发现跨行结构（如代码缩进 `\n    `）。
+- **高压缩率、低交叉熵且零人工预切分**：纯 UTF-8 字节流起步，无正则、空白或换行预切分；通过多轮全局 Viterbi + 精确一元合并熵减 $`\Delta\mathrm{NLL}`$ 批量生长与 Grow-and-Prune 精确删除熵损修剪，天然无方向偏好、无超参负担，即可同时兼得超越贪心 BPE 的高压缩率与全表最低的交叉熵（`BPB`），自然发现跨行结构（如代码缩进 `\n    `）；还可选设 `order=n` / `'inf'`（配合 `any-gram>=0.1.2`）进一步面向高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ 剪枝。
 - **极速训练与超低内存**：内置 C++17 引擎（整段精确单遍 Viterbi 解码 + 8 字节紧凑分片哈希表 `PackedPairMap` + 16 MiB 分块内存 / 超限匿名 `pread` 顺序溢盘），运行时仅依赖 `numpy`，训练结果与线程数、存储模式严格无关。
 - **整段精确解码与完美采样**：环形分数缓冲 + O(1) 节点直取回溯（超长文本自动切换 1 字节长度回溯），提供单线程与 32 线程零拷贝 NumPy 批处理；完美采样严格服从全长玻尔兹曼分布，且同种子下跨线程数逐 token 可复现。
 - **完备的 LLM 生产管线**：紧凑二进制 `.bpk`（`mmap` 毫秒级加载）与每行一词条的可读 `.json` 词表（均保留原始频数，双向逐位无损互转）、原生 `pickle`、正交 `atomic × special` 特殊符号控制、双句/FIM/Chat 模板（含 `{% generation %}` SFT 回答掩码）、Offset/截断/填充、流式 UTF-8 解码，以及 HuggingFace / Transformers / SentencePiece 导出。
 
 ## 算法原理
 
-BytePiece `0.9.4` 回归并彻底工程化了[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则：从 256 个单字节起步，每轮以当前词表对全语料做确定性全局 Viterbi 切分，对所有相邻 token 对计算精确的一元负对数似然下降量 $`\Delta\mathrm{NLL}(u, v)`$，沿无截断的 $`1.5\times`$ 几何步长批量并入最优新词（`ensure_unicode=True` 时经 6 态 UTF-8 合法前缀门控封杀跨字符残片），并在首个满足 $`|V| \ge 1.5K`$ 的生长节点通过精确删除熵损（Grow-and-Trim）清理过渡残片并导出目标词表。相比经典 BPE 的五万次单步串行链表改写，本算法仅需十几轮满核只读流式扫描且不维护倒排位置索引，在无预切分场景下速度领先约一个数量级、内存仅为十分之一左右。随机分词基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)。数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
+BytePiece `0.9.4` 回归并彻底工程化了[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则：从 256 个单字节起步，每轮以当前词表对全语料做确定性全局 Viterbi 切分，对所有相邻 token 对计算精确的一元负对数似然下降量 $`\Delta\mathrm{NLL}(u, v)`$，沿无截断的 $`1.5\times`$ 几何步长批量并入最优新词（`ensure_unicode=True` 时经 6 态 UTF-8 合法前缀门控封杀跨字符残片），并在首个满足 $`|V| \ge 1.5K`$ 的生长节点通过精确删除熵损（Grow-and-Prune）清理过渡残片并导出目标词表。相比经典 BPE 的五万次单步串行链表改写，本算法仅需十几轮满核只读流式扫描且不维护倒排位置索引，在无预切分场景下速度领先约一个数量级、内存仅为十分之一左右。随机分词基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)。数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
 
 ## 安装
 
@@ -33,7 +33,7 @@ BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy`；从源码构�
 pip install -U bytepiece
 pip install .              # 或在源码目录下从源码构建安装
 ```
-可选依赖：Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`。
+可选依赖：高阶训练（`order >= 2` / `'inf'`）需 `any-gram>=0.1.2`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`。
 
 ## 快速上手
 
@@ -68,6 +68,7 @@ tokenizer.save('bytepiece.bpk')          # 紧凑二进制（推荐）；用 'by
 
 - `max_vocab_size`：目标词表上限（去冗后可能略少；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`max_piece_length`：单个词片最大字节长度（默认 `36`，传 `None` 或 `math.inf` 不限制）。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
+- 高阶训练：`order=1`（默认，零额外依赖）优化一元 `BPB-1`；安装 `any-gram>=0.1.2` 后可设 `order=6` 或 `'inf'`，在剪枝阶段以文档级 LOO 微扰直接优化高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
 - 可选约束：`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
 - 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，返回的分词器已完成注册。
 - 外部词频表：`Tokenizer({'你好': 100, '世界': 80}, prune=True)` 可直接将已有词频字典去冗并补齐 256 单字节，无需重新训练。
