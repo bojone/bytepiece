@@ -119,15 +119,15 @@ Measured on open datasets (Xeon 8575C, 32 MB each of Chinese Wikipedia, English 
 
 Conventional tokenizers optimize only uniform compression or 1st-order `BPB-1` (assuming token independence), often over-gluing low-frequency phrases and hurting downstream LLM context sharing. To probe downstream autoregressive modeling, we tokenize the training corpus, fit an any-order statistical language model via [`any-gram`](https://github.com/bojone/any-gram), and measure held-out conditional cross-entropy per raw UTF-8 byte as **$`\text{BPB-}n`$** (**$`\text{BPB-}\infty`$** when $`n = \infty`$ uses all in-document context; see [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) Section 3.4). BytePiece provides `Trainer(order=n | 'inf')`, reusing the fast 1st-order Grow phase and pruning via `any-gram` document-level LOO deletion perturbation to minimize higher-order conditional cross-entropy directly (unsampled held-out evaluation):
 
-| Scale (Target Vocab, Threads) | `order` | Train Time↓ | Peak Memory↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
+| Scale (Constraint, Threads) | `order` | Actual Vocab | Train Time↓ | Peak Memory↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | **7.47 s** | **1.08 GB** | 1.8978 | 1.8882 | 1.5623 |
-| | `6` (25.6k) | 24.00 s | 3.41 GB | 1.8269 | 1.8108 | 1.4842 |
-| | **`'inf'` (20.4k)** | 24.67 s | 3.65 GB | **1.8212** | **1.7930 (-5.04%)** | **1.4647 (-6.25%)** |
-| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | **23.55 s** | **2.30 GB** | 1.7203 | 1.7074 | 1.2909 |
-| | `6` (38.8k) | 76.91 s | 9.14 GB | **1.6423** | 1.6217 | 1.2154 |
-| | **`'inf'` (29.2k)** | 76.55 s | 9.99 GB | 1.6505 | **1.6082 (-5.81%)** | **1.1950 (-7.43%)** |
-| **900 MB** (`min_compression=4.0`, 32T) | **`'inf'` (auto 45.0k)** | 67.47 s | 8.15 GB | **1.6464** | **1.6235** | **1.2112** |
+| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | 31,998 | **7.47 s** | **1.08 GB** | 1.8978 | 1.8882 |
+| | `6` | 25,561 | 24.00 s | 3.41 GB | 1.8269 | 1.8108 |
+| | **`'inf'`** | 20,425 | 24.67 s | 3.65 GB | **1.8212** | **1.7930 (-5.04%)** |
+| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | 63,999 | **23.55 s** | **2.30 GB** | 1.7203 | 1.7074 |
+| | `6` | 38,776 | 76.91 s | 9.14 GB | **1.6423** | 1.6217 |
+| | **`'inf'`** | 29,188 | 76.55 s | 9.99 GB | 1.6505 | **1.6082 (-5.81%)** |
+| **900 MB** (`min_compression=4.0`, 32T) | **`'inf'`** | 45,000 | 67.47 s | 8.15 GB | **1.6464** | **1.6235** |
 
 > Unified 2-round high-order pruning clears all harmful over-glued pieces automatically, cutting mixed $`\text{BPB-}\infty`$ by **5.04% / 5.81%** over `order=1` on 300 MB / 900 MB across ZH, EN, and Code simultaneously; adding `min_compression=4.0` maintains high compression (`3.875 B/Tok`) while remaining near the top high-order BPB. The output remains a standard BytePiece Unigram model with identical encode speed, `.bpk` format, and perfect sampling. For full multi-scale tables (including 10 GB, cross-library comparisons, single-domain sweeps, speed attribution, and historical evolution), see [Benchmarks & Reproducible Evaluation](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md).
 
