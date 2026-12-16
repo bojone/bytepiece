@@ -102,12 +102,12 @@ When downstream evaluation targets higher-order conditional cross-entropy ($`\te
 
 To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text{BPB-1}`$) and higher-order conditional cross-entropy ($`\text{BPB-6}`$, $`\text{BPB-}\infty`$)**, we train 64k vocabularies across mainstream libraries on the exact same 900 MB open mix and evaluate $`\text{BPB-1}`$, $`\text{BPB-6}`$, and $`\text{BPB-}\infty`$ under the unified `any-gram` evaluator over the full 900 MB held-out set (300 MB per domain):
 
-| Library / Algorithm ($`|V| \le 64\text{k}`$) | Mixed B/Tok↑ | Mixed BPB-1↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ | ZH BPB-$`\infty`$↓ | EN BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
+| Library / Algorithm ($`\lvert V \rvert \le 64\text{k}`$) | Mixed B/Tok↑ | Mixed BPB-1↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ | ZH BPB-$`\infty`$↓ | EN BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **BytePiece `1.0.0` (`order=1`, default)** | **4.985** | **2.7346** | 1.7203 | 1.7074 | 2.1072 | 1.7241 | 1.2909 |
-| **BytePiece `1.0.0` (`order=6`, $`|V|=38.8\text{k}`$)** | 3.712 | 3.0746 | **1.6423** | 1.6217 | 2.0280 | 1.6217 | 1.2154 |
-| **BytePiece `1.0.0` (`order='inf'`, $`|V|=29.2\text{k}`$)** | 3.170 | 3.2998 | 1.6505 | **1.6082** | **2.0183** | **1.6114** | **1.1950** |
-| **BytePiece `1.0.0` (`order='inf'`, `min_compression=4.0`, $`|V|=45.0\text{k}`$)** | 3.875 | 2.9966 | 1.6464 | 1.6235 | 2.0305 | 1.6287 | 1.2112 |
+| **BytePiece `1.0.0` (`order=6`, $`\lvert V \rvert = 38.8\text{k}`$)** | 3.712 | 3.0746 | **1.6423** | 1.6217 | 2.0280 | 1.6217 | 1.2154 |
+| **BytePiece `1.0.0` (`order='inf'`, $`\lvert V \rvert = 29.2\text{k}`$)** | 3.170 | 3.2998 | 1.6505 | **1.6082** | **2.0183** | **1.6114** | **1.1950** |
+| **BytePiece `1.0.0` (`order='inf'`, `min_compression=4.0`, $`\lvert V \rvert = 45.0\text{k}`$)** | 3.875 | 2.9966 | 1.6464 | 1.6235 | 2.0305 | 1.6287 | 1.2112 |
 | SP-Unigram `0.2.3` (default, 32-line chunks) | 3.291 | 3.1172 | 1.7140 | 1.6522 | 2.0722 | 1.6462 | 1.2381 |
 | SP-Unigram `0.2.3` (tuned, 2 KB chunks) | 4.514 | 2.8900 | 1.6982 | 1.6817 | 2.1026 | 1.6771 | 1.2654 |
 | SP-BPE `0.2.3` (default) | 3.419 | 3.2025 | 1.7165 | 1.6575 | 2.0821 | 1.6476 | 1.2428 |

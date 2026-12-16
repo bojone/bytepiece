@@ -104,12 +104,21 @@ def lint_markdown(text, name='<memory>'):
             if i + 1 < len(lines) and lines[i + 1].strip():
                 errors.append(f'{name}:{i + 1}: missing blank line after $$ block')
         else:
+            is_table = s.startswith('|') and s.endswith('|')
             pos = 0
             for m in SPAN_RE.finditer(line):
                 if '$' in line[pos:m.start()]:
                     errors.append(f'{loc}: bare "$" outside $`...`$ math or `...` code')
-                if m.group(0).startswith('$'):
-                    check_tex(m.group(0)[2:-2], loc, errors)
+                span = m.group(0)
+                if span.startswith('$'):
+                    tex = span[2:-2]
+                    check_tex(tex, loc, errors)
+                    if is_table and '|' in tex:
+                        errors.append(
+                            f'{loc}: "|" inside table math breaks GFM tables (use \\lvert/\\rvert or \\vert)'
+                        )
+                elif is_table and re.search(r'(?<!\\)\|', span[1:-1]):
+                    errors.append(f'{loc}: unescaped "|" inside table code (escape as \\|)')
                 pos = m.end()
             if '$' in line[pos:]:
                 errors.append(f'{loc}: bare "$" outside $`...`$ math or `...` code')
@@ -157,6 +166,8 @@ def self_test():
         '$$\\begin{cases} x, & a > 0 \\\\ 0, & a = 0 \\end{cases}$$',
         '$$\nx = \\begin{cases}\n1, & a > 0 \\\\[6pt]\n0, & a = 0\n\\end{cases}\n$$',
         '$$f\\!\\left(x\\right)$$',
+        '| col | $`|V| \\le K`$ |',
+        '| col | `a | b` |',
         '```python\nprint(1)',
     ]
     for snippet in bad_cases:

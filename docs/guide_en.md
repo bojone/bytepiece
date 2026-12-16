@@ -80,8 +80,8 @@ class JsonlCorpus:
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `max_vocab_size` | `10000`* | Vocabulary upper bound $`K`$ ($`|V| \le K`$); pass a list (e.g. `[50000, 100000]`) to export multiple sizes in one run—each bit-identical to standalone training. When only `min_compression` is passed, defaults to unbounded (up to the engine's $`2^{20} - 1`$ structural cap) |
-| `min_compression` | `None` | Target minimum training compression ratio $`C`$ in UTF-8 bytes/token (must be $`\ge 1.0`$; accepts a list for multi-tier export). Minimizes $`\text{BPB-}n`$ subject to $`\text{B/Tok} \ge C`$ while automatically determining optimal vocabulary size; combine with `max_vocab_size` for dual constraints (preserving $`|V| \le K`$ and maximizing compression if infeasible) |
+| `max_vocab_size` | `10000`* | Vocabulary upper bound $`K`$ ($`\lvert V \rvert \le K`$); pass a list (e.g. `[50000, 100000]`) to export multiple sizes in one run—each bit-identical to standalone training. When only `min_compression` is passed, defaults to unbounded (up to the engine's $`2^{20} - 1`$ structural cap) |
+| `min_compression` | `None` | Target minimum training compression ratio $`C`$ in UTF-8 bytes/token (must be $`\ge 1.0`$; accepts a list for multi-tier export). Minimizes $`\text{BPB-}n`$ subject to $`\text{B/Tok} \ge C`$ while automatically determining optimal vocabulary size; combine with `max_vocab_size` for dual constraints (preserving $`\lvert V \rvert \le K`$ and maximizing compression if infeasible) |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk (LOO statistics then use non-digit chunks as boundaries) |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
@@ -138,8 +138,8 @@ Choosing the right mode for your use case:
 
 | Goal | Recommended Call | Behavior |
 | :--- | :--- | :--- |
-| Fastest training, highest compression, zero extra deps | `Trainer(max_vocab_size=64000)` | Default `order=1`; minimizes $`\text{BPB-1}`$ within $`|V| \le K`$ while clearing single-document overfit pieces |
-| Best alignment with downstream LLMs (lowest high-order BPB) | `Trainer(max_vocab_size=64000, order='inf')` | Automatically removes over-glued pieces that hurt context sharing, converging to the optimal subset within $`|V| \le K`$ |
+| Fastest training, highest compression, zero extra deps | `Trainer(max_vocab_size=64000)` | Default `order=1`; minimizes $`\text{BPB-1}`$ within $`\lvert V \rvert \le K`$ while clearing single-document overfit pieces |
+| Best alignment with downstream LLMs (lowest high-order BPB) | `Trainer(max_vocab_size=64000, order='inf')` | Automatically removes over-glued pieces that hurt context sharing, converging to the optimal subset within $`\lvert V \rvert \le K`$ |
 | Fixed training compression (matching LLM token compute budget) | `Trainer(min_compression=4.0, order='inf')` | Minimizes high-order BPB subject to $`\text{B/Tok} \ge C`$ while auto-determining vocab size; add `max_vocab_size` for dual constraints |
 
 Every mode outputs the exact same standard BytePiece Unigram tokenizer with unchanged inference speed, file format, and perfect sampling (see [algorithm_en.md](algorithm_en.md) Section 3 for mathematical details).
