@@ -1,4 +1,4 @@
-[中文|[English](implementation_en.md)]
+[首页](../README.md) · [使用指南](guide.md) · [算法原理](algorithm.md) · **代码实现** · [性能基准](benchmarks.md) · [更新日志](CHANGELOG.md) &nbsp;|&nbsp; **中文** / [English](implementation_en.md)
 
 # BytePiece 代码实现解析
 
@@ -77,6 +77,8 @@ std::reverse(out.begin() + old_size, out.end());
 
 当 `alpha >= 0` 时进入 `unigram_decode<true>`，维护对数配分函数 `logsumexp` 并按 $`\exp(x - \mathrm{lse})`$ 做水塘采样。随机数生成器使用 `SplitMix64`（`_core.cpp`）：未设种子时以高精度时钟初始化并逐次推进；调用 `set_seed(k)` 后序列可复现。批量编码时按文档下标派生独立子种子（`derive_seed`），保证结果与线程调度无关。
 
+![确定性整段 Viterbi 解码与线性精确完美采样](assets/viterbi_sampling.svg)
+
 ### 3. 文本预处理与特殊 Token（`TokenizerCore::encode_text`，`_core.cpp`）
 
 - **NFC 快路径（RAII 结构 `Utf8Text`）**：纯 ASCII 字符串跳过 NFC，直接读取 CPython 内部缓冲区；非 ASCII 通过 `PyObject_Vectorcall`（Python 3.9+ 零元组分配）调用缓存的 `unicodedata.normalize` C 函数，并复用 `PyUnicode` 缓存的 UTF-8 表示。`Utf8Text` 始终持有缓冲区所属对象的强引用，保证生成器产出的临时 ASCII / bytes 在批量解码结束前不会释放，析构时再归还引用，无需复制文本。
@@ -101,6 +103,8 @@ std::reverse(out.begin() + old_size, out.end());
 训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去死词用的 `_core.unigram_prune`（由 `Tokenizer(..., drop_dead=True)` 调用）对称；Python 侧只负责极简参数校验，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。`verbose=True`（默认）时由 C++ RAII 结构 `Progress` 向 `stderr` 输出轻量阶段日志（`Round 0`、`Merge R1..R15`、`Final Sync`、`Prune (K=..., C>=...)`），长阶段按 30 秒节流输出，`verbose=False` 完全静默、零计时开销。
 
 所有阶段调度与内存生命周期均由 C++ 局部作用域（RAII）精确管理。整体流程分为四个阶段：
+
+![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
 
 ### 1. Grow 阶段（第 0 轮）：单遍读盘、双轨缓存与稠密字节对计数
 

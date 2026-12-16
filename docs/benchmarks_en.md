@@ -1,4 +1,4 @@
-[[中文](benchmarks.md)|English]
+[Home](../README_en.md) · [User Guide](guide_en.md) · [Algorithm](algorithm_en.md) · [Implementation](implementation_en.md) · **Benchmarks** · [Changelog](CHANGELOG_en.md) &nbsp;|&nbsp; [中文](benchmarks.md) / **English**
 
 # Benchmarks & Reproducible Evaluation
 
@@ -118,6 +118,8 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 | HF `tokenizers` Unigram `0.23.3` (GPT-2 regex) | 3.084 | 3.3809 | 1.6991 | 1.6435 | 2.0637 | 1.6452 | 1.2216 |
 | *Ref: tiktoken `o200k_base` `0.14.0` (200k pretrained)* | 3.773 | 3.2654 | 1.6803 | 1.6565 | 2.0687 | 1.6435 | 1.2574 |
 
+![Compression vs. High-Order BPB-∞ Pareto Frontier (900 MB Cross-Library)](assets/pareto_bpb_compression.svg)
+
 - **Sharp rank inversion between 1st-order and high-order BPB**: Un-pretokenized high-compression models that lead `B/Tok` and $`\text{BPB-1}`$ (`BytePiece (order=1)` and tuned `SP-BPE-Raw`) rank near the bottom on $`\text{BPB-6}`$ and $`\text{BPB-}\infty`$, whereas heavily pre-tokenized models that lag on $`\text{BPB-1}`$ (`HF BPE`, default `SP-Unigram`, default `SP-BPE`, `HF Unigram`) move ahead on $`\text{BPB-}\infty`$ because regex, whitespace, and script boundaries prevent low-frequency cross-word gluing. All three within-library pairs show the exact same inversion: relaxing split flags lowers $`\text{BPB-1}`$ for `SP-Unigram` / `SP-BPE` / `SP-BPE-Raw` (`3.1172 / 3.2025 / 3.0716 → 2.8900 / 2.9792 / 2.8712`) while worsening $`\text{BPB-}\infty`$ (`1.6522 / 1.6575 / 1.6828 → 1.6817 / 1.6901 / 1.7204`).
 - **Best high-order BPB across every domain without regex pre-tokenization**: Without any hand-crafted regex or whitespace splitting, `BytePiece (order='inf')` automatically clears all harmful over-glued pieces under $`|V| \le 64\text{k}`$ (converging to `29.2k` pieces) and leads by a wide margin overall (**`1.6082`**, **-5.81%** vs. `order=1`) as well as on ZH (**`2.0183`**), EN (**`1.6114`**), and Code (**`1.1950`**, **-7.43%**). `BytePiece (order=6)` converges to `38.8k` pieces with the lowest $`\text{BPB-6}`$ overall (**`1.6423`**). When higher compression is also desired, adding `min_compression=4.0` achieves **`3.875 B/Tok`** (above `tiktoken o200k`'s `3.773`) while still reaching **`1.6235`** $`\text{BPB-}\infty`$ and **`1.6464`** $`\text{BPB-6}`$.
 - **Transferable across corpora**: Applying 32k vocabularies trained only on 300 MB to a disjoint 900 MB corpus, `order='inf'` lowers $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ / Code $`\text{BPB-}\infty`$ by **2.33%** (`1.6912 → 1.6518`) / **3.41%** (`1.6756 → 1.6185`) / **4.64%** (`1.2641 → 1.2055`) over `order=1`; the reverse transfer (64k trained on 900 MB → 300 MB corpus) yields symmetric gains of **4.60% / 4.94% / 6.13%**, confirming that high-order pruning learns transferable word boundaries rather than memorizing local $`n`$-grams.
@@ -136,10 +138,14 @@ Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitor
 | | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
 | | `min_compression=4.4, order='inf'` | 94.4 s | 69,378 | **4.453** | 4.217 | 2.8771 | **1.7859** | 1.6530 | 1.6348 |
 
+![1st-Order vs. High-Order Rank Inversion and Any-Order Diagonal Alignment](assets/bpb_rank_inversion.svg)
+
 - **Strict diagonal objective alignment**: Under unbounded $`K`$ at 300 MB $`C=4.0`$, `order=1 / 3 / 6 / 'inf'` each achieve the lowest BPB at their own target order (**`BPB-1 = 2.3635`**, **`BPB-3 = 1.9322`**, **`BPB-6 = 1.8278`**, **`BPB-inf = 1.8119`**)—lower orders naturally expand to larger vocabularies while higher orders converge tightly right above $`C = 4.0`$ at `31k–32k` pieces.
 - **Smaller vocabularies beat larger baselines**: On 900 MB, `min_compression=4.0, order='inf'` needs just **`35,467`** pieces to beat 200k `tiktoken o200k` on held-out compression (`3.878` vs. `3.773`) while sweeping all third-party 64k libraries on $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ (**`1.6472 / 1.6257`**). Pass `max_vocab_size=K` whenever an explicit vocabulary cap is desired.
 
 ### 2.2 Multi-Scale Same-Corpus Comparison (96 MB / 300 MB / 900 MB / 10 GB)
+
+![BytePiece 1.0.0 Training Efficiency and Encoding Throughput](assets/performance_overview.svg)
 
 Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix, 32 threads unless marked 64T; legacy `SP 0.1.99` and `BytePiece 0.6.3`–`0.9.3` comparisons are archived in Section 6):
 
@@ -364,6 +370,8 @@ Throughput differences across domains are governed by **Trie probes per byte** a
 This section preserves the complete historical evolution from `0.2.0` to `1.0.0`, retired BNLM ablations, and legacy third-party comparisons.
 
 ### 6.1 Algorithm Evolution (`0.8.0` → `1.0.0`)
+
+![Corpus Scaling and Generational Evolution (v0.6.3 to v1.0.0)](assets/scaling_evolution.svg)
 
 On top of the C++17 engine baseline (`0.8.0`), `0.8.1` through `1.0.0` span nine algorithmic iterations:
 1. **`0.8.1` fixes `ensure_unicode` rare-character dead paths**: Replaces missing N-gram scores with a finite $`-1000`$ penalty to eliminate dead DP states.

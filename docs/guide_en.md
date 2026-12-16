@@ -1,4 +1,4 @@
-[[中文](guide.md)|English]
+[Home](../README_en.md) · **User Guide** · [Algorithm](algorithm_en.md) · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Changelog](CHANGELOG_en.md) &nbsp;|&nbsp; [中文](guide.md) / **English**
 
 # BytePiece User Guide
 
@@ -92,7 +92,8 @@ class JsonlCorpus:
 
 *\*`max_vocab_size` defaults to `10000` only when both `max_vocab_size` and `min_compression` are omitted; when only `min_compression` is passed, `max_vocab_size` defaults to unbounded.*
 
-> **Note**: Because document-level LOO pruning automatically clears overfit/harmful pieces whose removal lowers NLL and iteratively removes dead pieces (`drop_dead`) with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
+> [!NOTE]
+> Because document-level LOO pruning automatically clears overfit/harmful pieces whose removal lowers NLL and iteratively removes dead pieces (`drop_dead`) with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 
 ### 3. Reserving Special Token IDs During Training
 

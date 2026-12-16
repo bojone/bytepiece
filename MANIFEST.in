@@ -1,4 +1,4 @@
 include README.md README_en.md
 include bytepiece/*.cpp
-recursive-include docs *.md *.py
+recursive-include docs *.md *.py *.svg
 recursive-include tests *.py *.cpp *.md *.sh

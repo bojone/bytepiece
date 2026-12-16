@@ -1,4 +1,4 @@
-[[中文](CHANGELOG.md)|English]
+[Home](../README_en.md) · [User Guide](guide_en.md) · [Algorithm](algorithm_en.md) · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · **Changelog** &nbsp;|&nbsp; [中文](CHANGELOG.md) / **English**
 
 # Changelog
 

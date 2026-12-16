@@ -1,4 +1,4 @@
-[中文|[English](CHANGELOG_en.md)]
+[首页](../README.md) · [使用指南](guide.md) · [算法原理](algorithm.md) · [代码实现](implementation.md) · [性能基准](benchmarks.md) · **更新日志** &nbsp;|&nbsp; **中文** / [English](CHANGELOG_en.md)
 
 # 更新日志（Changelog）
 

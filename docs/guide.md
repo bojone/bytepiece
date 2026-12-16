@@ -1,4 +1,4 @@
-[中文|[English](guide_en.md)]
+[首页](../README.md) · **使用指南** · [算法原理](algorithm.md) · [代码实现](implementation.md) · [性能基准](benchmarks.md) · [更新日志](CHANGELOG.md) &nbsp;|&nbsp; **中文** / [English](guide_en.md)
 
 # BytePiece 使用指南
 
@@ -92,7 +92,8 @@ class JsonlCorpus:
 
 *\*仅当 `max_vocab_size` 与 `min_compression` 均未提供时，`max_vocab_size` 默认为 `10000`；仅提供 `min_compression` 时，`max_vocab_size` 默认不设上限。*
 
-> **注意**：由于 Prune 阶段的文档级 LOO 剪枝会自动清除删后降熵的过拟合/有害词，并迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
+> [!NOTE]
+> 由于 Prune 阶段的文档级 LOO 剪枝会自动清除删后降熵的过拟合/有害词，并迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
 
 ### 3. 训练期预留特殊符号 ID
 

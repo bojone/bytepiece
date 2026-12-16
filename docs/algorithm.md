@@ -1,4 +1,4 @@
-[中文|[English](algorithm_en.md)]
+[首页](../README.md) · [使用指南](guide.md) · **算法原理** · [代码实现](implementation.md) · [性能基准](benchmarks.md) · [更新日志](CHANGELOG.md) &nbsp;|&nbsp; **中文** / [English](algorithm_en.md)
 
 # BytePiece 算法数学原理
 
@@ -60,6 +60,8 @@ $$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Bi
 ## 3. 训练算法：Grow-and-Prune
 
 BytePiece 采用基于[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)的两阶段 **Grow-and-Prune**（先批量生长、再精细剪枝）无监督训练算法：**Grow 阶段**从 256 个单字节起步，按 $`1.5\times`$ 几何步长经多轮全语料 Viterbi 切分与合并熵损批量吸收新词；**Prune 阶段**在词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合长词，导出最终词表。整个流程不依赖任何人工正则预切分，也没有频次截断阈值需要手工调参。
+
+![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
 
 为便于对照，下文统一记：词表为 $`V`$，词片 $`w, u, v \in V`$ 在全语料中的出现次数为 $`C_w`$，在第 $`d`$ 篇文档中的出现次数为 $`C_{d,w}`$，全语料切分后的总 token 数为 $`T = \sum_{x \in V} C_x`$，原始 UTF-8 总字节数为 $`B`$，并记 $`\phi(x) = x \ln x`$（约定 $`\phi(0) = 0`$）。
 
@@ -157,6 +159,8 @@ $$\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 
 - **从 1 阶到无穷阶的统一谱系**：$`n = 1`$ 时退化为忽略上下文的传统 1 阶交叉熵 $`\text{BPB-1}`$；$`n \ge 2`$ 利用最长 $`n - 1`$ 个前文 token 的条件依赖；$`n = \infty`$（$`\text{BPB-}\infty`$）则利用文档内全部可用前文，作为轻量、可复现的下游 LLM 探针；
 - **揭示 1 阶与高阶的优化分歧**：1 阶模型为了减少独立预测步数，倾向把较长短语直接粘成一个低频整词；而在有限训练语料下，这些过度粘连的长词会割裂子词间的上下文共享，反而推高留出集的条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
 
+![一阶与高阶排名倒置及全阶对角对齐](assets/bpb_rank_inversion.svg)
+
 #### 高阶剪枝流程
 
 当用户指定 `order=n`（正整数 $`n \ge 2`$ 或 `'inf'`）时，BytePiece 保持 **1 阶 $`1.5\times`$ Grow 阶段完全不变**，仅在 Prune 阶段将 1 阶文档级 LOO 删词代价自然推广为高阶 $`n`$-gram 文档级 LOO 删词一阶微扰：
@@ -211,11 +215,14 @@ $$\widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S)
 3. **无状态顺序流式 vs 全语料链表与倒排索引**：无空白切分时，标准 BPE（如 `SP-BPE-Raw`）必须在内存中维护全语料双向链表与倒排位置索引以支持原地改写，带来数十 GB 内存开销与密集随机内存跳转；BytePiece 全程顺序流式只读扫描，无倒排索引、无原地改写，因此在无预切分字节流上比第三方 BPE 快约一个数量级、峰值内存仅为其十分之一左右。
 4. **零人工正则预切分**：经典 BPE 因只按频次 `1` 贪心合并，离了人工正则预切分（如 GPT-2 regex）会严重跨界粘连导致交叉熵崩塌；BytePiece 依靠 $`\Delta\mathrm{NLL}_{\text{merge}} \approx f(\mathrm{PMI} - 1)`$ 的内生互信息门控，零正则即可在压缩率与交叉熵上双双领先。
 
+> [!NOTE]
 > **历史演进注记**：早期版本（`0.6.3`～`0.9.3`）曾采用 6-gram 字节级语言模型（BNLM）单遍预切分候选词，并陆续演化出边界校准（`0.9.0`）、统一二分剪枝（`0.9.1`）、自适应平方根截断阈值（`0.9.2`）与双向融合（`0.9.3`）。自 `0.9.4` 起，随着单遍流式 Viterbi 引擎落地，Grow-and-Prune 在全规模上同时反超了历史 BNLM 路线的速度、内存、压缩率与 BPB，正式成为唯一训练引擎。
 
 ---
 
 ## 4. 随机分词：从 Viterbi Sampling 到完美采样
+
+![确定性整段 Viterbi 解码与线性精确完美采样](assets/viterbi_sampling.svg)
 
 在训练大模型时引入随机切分（Subword Regularization）可以增强模型的鲁棒性。我们希望从所有切分方案中按如下分布采样：
 

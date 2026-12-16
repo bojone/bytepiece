@@ -1,4 +1,4 @@
-[[中文](algorithm.md)|English]
+[Home](../README_en.md) · [User Guide](guide_en.md) · **Algorithm** · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Changelog](CHANGELOG_en.md) &nbsp;|&nbsp; [中文](algorithm.md) / **English**
 
 # BytePiece: Algorithm & Mathematical Principles
 
@@ -60,6 +60,8 @@ Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows ba
 ## 3. Training Algorithm: Grow-and-Prune
 
 BytePiece trains vocabularies using a two-stage **Grow-and-Prune** (batch expansion followed by fine-grained pruning) unsupervised algorithm built on [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476): the **Grow phase** starts from the 256 raw bytes and expands in $`1.5\times`$ geometric batches via full-corpus Viterbi segmentation and pairwise merge loss; the **Prune phase** trims transitional fragments and overfit long pieces via document-level leave-one-out (LOO) deletion loss once a target milestone is crossed. The entire pipeline requires no hand-crafted regex pre-tokenization and no frequency cutoff tuning.
+
+![BytePiece 1.0.0 Unified Any-Order Grow-and-Prune Architecture](assets/architecture_en.svg)
 
 Throughout this section, let $`V`$ be the vocabulary, $`C_w`$ the total corpus count of piece $`w, u, v \in V`$, $`C_{d,w}`$ its count in document $`d`$, $`T = \sum_{x \in V} C_x`$ the total emitted token count, $`B`$ the raw UTF-8 byte count of the corpus, and $`\phi(x) = x \ln x`$ (with $`\phi(0) = 0`$).
 
@@ -157,6 +159,8 @@ Three properties make $`\text{BPB-}n`$ a principled probe:
 - **Unified spectrum from 1st to infinite order**: $`n = 1`$ recovers context-free $`\text{BPB-1}`$; $`n \ge 2`$ conditions on up to $`n - 1`$ preceding tokens; $`n = \infty`$ ($`\text{BPB-}\infty`$) uses all in-document context as a fast, reproducible proxy for autoregressive LLMs.
 - **Exposes the 1st-order vs. high-order trade-off**: A 1st-order model favors gluing phrases into long rare pieces to reduce independent steps; on finite corpora, such overly specific pieces fragment shared subword context and actually worsen held-out conditional $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$.
 
+![1st-Order vs. High-Order Rank Inversion and Any-Order Diagonal Alignment](assets/bpb_rank_inversion.svg)
+
 #### High-Order Pruning Procedure
 
 When `order=n` (an integer $`n \ge 2`$ or `'inf'`) is specified, BytePiece keeps the **exact same fast 1st-order $`1.5\times`$ Grow phase**, and naturally generalizes the 1st-order document-level LOO deletion loss to first-order perturbation of document-level LOO $`n`$-gram NLL:
@@ -211,11 +215,14 @@ Although BytePiece shares BPE's bottom-up pairwise Grow-phase shell from the 256
 3. **Stateless sequential streaming vs. in-memory doubly linked lists and inverted indices**: Without whitespace pre-tokenization, standard BPE (e.g., `SP-BPE-Raw`) must maintain corpus-wide doubly linked lists and inverted position indices for in-place updates, consuming tens of GB of RAM with cache-hostile random jumps. BytePiece performs purely sequential read-only scans without any inverted index or in-place rewriting, achieving ~10× higher speed at ~1/10th the memory on un-pretokenized byte streams.
 4. **Zero hand-crafted regex pre-tokenization**: Because greedy BPE maximizes raw pair counts (`1` per token), removing hand-crafted regexes causes severe cross-boundary gluing and poor cross-entropy. BytePiece's intrinsic $`\Delta\mathrm{NLL}_{\text{merge}} \approx f(\mathrm{PMI} - 1)`$ gate outperforms BPE on both compression and cross-entropy without any regex.
 
+> [!NOTE]
 > **Historical note**: Earlier versions (`0.6.3`–`0.9.3`) used a 6-gram Byte-based N-gram Language Model (BNLM) for single-pass candidate pre-segmentation, progressively adding boundary calibration (`0.9.0`), unified halving pruning (`0.9.1`), an adaptive square-root count threshold (`0.9.2`), and bidirectional fusion (`0.9.3`). Starting in `0.9.4`, with a high-throughput single-pass streaming Viterbi engine in place, Grow-and-Prune outperformed the legacy BNLM pipeline simultaneously on speed, memory, compression, and BPB across all scales and became the sole training engine.
 
 ---
 
 ## 4. Stochastic Tokenization: From Viterbi Sampling to Perfect Sampling
+
+![Full-Segment Deterministic Viterbi and Linear-Time Perfect Sampling](assets/viterbi_sampling_en.svg)
 
 Introducing randomized segmentations (Subword Regularization) during LLM training improves robustness. We wish to sample a segmentation $`\boldsymbol{w}`$ from the Boltzmann distribution over all valid segmentations:
 

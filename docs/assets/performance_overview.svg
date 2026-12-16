@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="436" viewBox="0 0 980 436" role="img">
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "DejaVu Sans Mono", Menlo, monospace; }
+    </style>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <linearGradient id="betterGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.00"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.10"/>
+    </linearGradient>
+    <marker id="arrOrange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0D9488"/>
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="979" height="435" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="24.0" y="32.0" font-size="16.5" fill="#0F172A" font-weight="700" text-anchor="start">Training Efficiency &amp; Encoding Throughput vs. Mainstream Libraries</text>
+  <text x="24.0" y="52.0" font-size="11.2" fill="#64748B" font-weight="400" text-anchor="start">Training measured on 900 MB ZH/EN/Code (100k vocab, 32 threads); encoding measured on 96 MB / 50k open benchmark (Xeon 8575C).</text>
+  <rect x="24" y="70" width="306" height="342" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="38.0" y="94.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">(a) Training Time ↓</text>
+  <text x="38.0" y="110.0" font-size="10" fill="#64748B" font-weight="400" text-anchor="start">900 MB, 100k vocab, 32T (seconds)</text>
+  <text x="130.0" y="148.8" font-size="9.9" fill="#0F172A" font-weight="700" text-anchor="end">BytePiece 1.0.0</text>
+  <rect x="138" y="135.9" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="135.9" width="5.4" height="18.0" rx="3.5" fill="#2563EB"/>
+  <text x="149.4" y="148.8" font-size="9.5" fill="#2563EB" font-weight="700" text-anchor="start">28.4 s (1×)</text>
+  <text x="130.0" y="182.6" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE (def)</text>
+  <rect x="138" y="169.6" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="169.6" width="14.9" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="158.9" y="182.6" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">79.1 s</text>
+  <text x="130.0" y="216.3" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE (tuned)</text>
+  <rect x="138" y="203.4" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="203.4" width="22.0" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="166.0" y="216.3" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">116.7 s</text>
+  <text x="130.0" y="250.1" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-Unigram (def)</text>
+  <rect x="138" y="237.1" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="237.1" width="38.1" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="182.1" y="250.1" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">201.5 s</text>
+  <text x="130.0" y="283.8" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">HF BPE</text>
+  <rect x="138" y="270.9" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="270.9" width="38.4" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="182.4" y="283.8" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">203.4 s</text>
+  <text x="130.0" y="317.6" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE-Raw (t.)</text>
+  <rect x="138" y="304.6" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="304.6" width="47.3" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="191.3" y="317.6" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">250.2 s (8.8×)</text>
+  <text x="130.0" y="351.3" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">HF Unigram</text>
+  <rect x="138" y="338.4" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="338.4" width="49.1" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="193.1" y="351.3" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">259.8 s</text>
+  <text x="130.0" y="385.1" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-Unigram (t.)</text>
+  <rect x="138" y="372.1" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="138" y="372.1" width="99.7" height="18.0" rx="3.5" fill="#CBD5E1"/>
+  <text x="243.7" y="385.1" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">528.0 s (18.6×)</text>
+  <rect x="340" y="70" width="306" height="342" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="354.0" y="94.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">(b) Training Peak Memory ↓</text>
+  <text x="354.0" y="110.0" font-size="10" fill="#64748B" font-weight="400" text-anchor="start">900 MB, 100k vocab, 32T (GB)</text>
+  <text x="446.0" y="148.8" font-size="9.9" fill="#0F172A" font-weight="700" text-anchor="end">BytePiece 1.0.0</text>
+  <rect x="454" y="135.9" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="135.9" width="6.9" height="18.0" rx="3.5" fill="#059669"/>
+  <text x="466.9" y="148.8" font-size="9.5" fill="#059669" font-weight="700" text-anchor="start">2.5 GB (1×)</text>
+  <text x="446.0" y="182.6" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">HF Unigram</text>
+  <rect x="454" y="169.6" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="169.6" width="22.2" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="482.2" y="182.6" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">8.1 GB</text>
+  <text x="446.0" y="216.3" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-Unigram (def)</text>
+  <rect x="454" y="203.4" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="203.4" width="27.0" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="487.0" y="216.3" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">9.8 GB</text>
+  <text x="446.0" y="250.1" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-Unigram (t.)</text>
+  <rect x="454" y="237.1" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="237.1" width="30.4" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="490.4" y="250.1" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">11.0 GB</text>
+  <text x="446.0" y="283.8" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE (tuned)</text>
+  <rect x="454" y="270.9" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="270.9" width="40.0" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="500.0" y="283.8" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">14.5 GB</text>
+  <text x="446.0" y="317.6" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">HF BPE</text>
+  <rect x="454" y="304.6" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="304.6" width="50.1" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="510.1" y="317.6" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">18.2 GB</text>
+  <text x="446.0" y="351.3" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE-Raw (d.)</text>
+  <rect x="454" y="338.4" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="338.4" width="77.3" height="18.0" rx="3.5" fill="#94A3B8"/>
+  <text x="537.3" y="351.3" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">28.1 GB</text>
+  <text x="446.0" y="385.1" font-size="9.9" fill="#334155" font-weight="500" text-anchor="end">SP-BPE-Raw (t.)</text>
+  <rect x="454" y="372.1" width="102.0" height="18.0" rx="3.5" fill="#E2E8F0" fill-opacity="0.45"/>
+  <rect x="454" y="372.1" width="97.6" height="18.0" rx="3.5" fill="#CBD5E1"/>
+  <text x="557.6" y="385.1" font-size="9.5" fill="#475569" font-weight="500" text-anchor="start">35.4 GB (14.1×)</text>
+  <rect x="656" y="70" width="300" height="342" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="670.0" y="94.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">(c) Encode Throughput (1T) ↑</text>
+  <text x="670.0" y="110.0" font-size="10" fill="#64748B" font-weight="400" text-anchor="start">96 MB / 50k model (MB/s): ZH &amp; Code</text>
+  <rect x="670" y="120" width="10" height="8" rx="2" fill="#2563EB"/>
+  <text x="684.0" y="127.5" font-size="9.6" fill="#334155" font-weight="600" text-anchor="start">ZH 1T</text>
+  <rect x="730" y="120" width="10" height="8" rx="2" fill="#0EA5E9"/>
+  <text x="744.0" y="127.5" font-size="9.6" fill="#334155" font-weight="600" text-anchor="start">Code 1T</text>
+  <text x="753.0" y="150.5" font-size="10" fill="#0F172A" font-weight="700" text-anchor="end">BytePiece 1.0.0</text>
+  <rect x="760" y="138.0" width="131.7" height="9.5" rx="2.5" fill="#2563EB"/>
+  <text x="896.7" y="146.5" font-size="9.2" fill="#2563EB" font-weight="700" text-anchor="start">56.2</text>
+  <rect x="760" y="150.0" width="76.2" height="9.5" rx="2.5" fill="#0EA5E9"/>
+  <text x="841.2" y="158.5" font-size="9.2" fill="#0284C7" font-weight="700" text-anchor="start">32.5</text>
+  <text x="753.0" y="184.5" font-size="10" fill="#334155" font-weight="500" text-anchor="end">SP-Unigram 0.2.3</text>
+  <rect x="760" y="172.0" width="63.0" height="9.5" rx="2.5" fill="#64748B"/>
+  <text x="828.0" y="180.5" font-size="9.2" fill="#475569" font-weight="500" text-anchor="start">26.9</text>
+  <rect x="760" y="184.0" width="32.6" height="9.5" rx="2.5" fill="#CBD5E1"/>
+  <text x="797.6" y="192.5" font-size="9.2" fill="#64748B" font-weight="500" text-anchor="start">13.9</text>
+  <text x="753.0" y="218.5" font-size="10" fill="#334155" font-weight="500" text-anchor="end">tiktoken o200k</text>
+  <rect x="760" y="206.0" width="30.0" height="9.5" rx="2.5" fill="#64748B"/>
+  <text x="795.0" y="214.5" font-size="9.2" fill="#475569" font-weight="500" text-anchor="start">12.8</text>
+  <rect x="760" y="218.0" width="44.8" height="9.5" rx="2.5" fill="#CBD5E1"/>
+  <text x="809.8" y="226.5" font-size="9.2" fill="#64748B" font-weight="500" text-anchor="start">19.1</text>
+  <text x="753.0" y="252.5" font-size="10" fill="#334155" font-weight="500" text-anchor="end">SP-BPE 0.2.3</text>
+  <rect x="760" y="240.0" width="35.9" height="9.5" rx="2.5" fill="#64748B"/>
+  <text x="800.9" y="248.5" font-size="9.2" fill="#475569" font-weight="500" text-anchor="start">15.3</text>
+  <rect x="760" y="252.0" width="8.0" height="9.5" rx="2.5" fill="#CBD5E1"/>
+  <text x="773.0" y="260.5" font-size="9.2" fill="#64748B" font-weight="500" text-anchor="start">3.4</text>
+  <text x="753.0" y="286.5" font-size="10" fill="#334155" font-weight="500" text-anchor="end">HF BPE 0.23.3</text>
+  <rect x="760" y="274.0" width="7.5" height="9.5" rx="2.5" fill="#64748B"/>
+  <text x="772.5" y="282.5" font-size="9.2" fill="#475569" font-weight="500" text-anchor="start">3.2</text>
+  <rect x="760" y="286.0" width="5.6" height="9.5" rx="2.5" fill="#CBD5E1"/>
+  <text x="770.6" y="294.5" font-size="9.2" fill="#64748B" font-weight="500" text-anchor="start">2.4</text>
+  <text x="753.0" y="320.5" font-size="10" fill="#334155" font-weight="500" text-anchor="end">HF Unigram</text>
+  <rect x="760" y="308.0" width="4.9" height="9.5" rx="2.5" fill="#64748B"/>
+  <text x="769.9" y="316.5" font-size="9.2" fill="#475569" font-weight="500" text-anchor="start">2.1</text>
+  <rect x="760" y="320.0" width="3.8" height="9.5" rx="2.5" fill="#CBD5E1"/>
+  <text x="768.8" y="328.5" font-size="9.2" fill="#64748B" font-weight="500" text-anchor="start">1.6</text>
+  <rect x="668" y="356" width="276" height="46" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="806.0" y="374.0" font-size="10" fill="#1E40AF" font-weight="700" text-anchor="middle">BytePiece 32T Zero-Copy Flat:</text>
+  <text x="806.0" y="391.0" font-size="10.2" fill="#1D4ED8" font-weight="700" text-anchor="middle" class="mono">ZH 606 · EN 326 · Code 649 MB/s</text>
+</svg>

@@ -1,4 +1,4 @@
-[[中文](implementation.md)|English]
+[Home](../README_en.md) · [User Guide](guide_en.md) · [Algorithm](algorithm_en.md) · **Implementation** · [Benchmarks](benchmarks_en.md) · [Changelog](CHANGELOG_en.md) &nbsp;|&nbsp; [中文](implementation.md) / **English**
 
 # BytePiece: Implementation Walkthrough
 
@@ -77,6 +77,8 @@ This avoids intermediate byte-slice copies and dictionary lookups, keeping the e
 
 When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsumexp` and performs reservoir sampling with probability $`\exp(x - \mathrm{lse})`$. Randomness comes from `SplitMix64` (`_core.cpp`): seeded from a high-resolution clock when unset, or reproducible after `set_seed(k)`. Batch encoding derives an independent sub-seed per document index (`derive_seed`), making sampling results independent of thread scheduling.
 
+![Full-Segment Deterministic Viterbi and Linear-Time Perfect Sampling](assets/viterbi_sampling_en.svg)
+
 ### 3. Text Preprocessing & Special Tokens (`TokenizerCore::encode_text`, `_core.cpp`)
 
 - **NFC fast path (RAII `Utf8Text`)**: Pure-ASCII inputs bypass NFC and read CPython's internal buffer directly. Non-ASCII inputs invoke a cached `unicodedata.normalize` C function via `PyObject_Vectorcall` (zero tuple allocation on Python 3.9+) and reuse `PyUnicode`'s cached UTF-8 representation. `Utf8Text` always holds a strong reference to the buffer owner, keeping temporary ASCII / bytes from generators alive until batch decoding finishes; destruction releases the reference without copying text.
@@ -101,6 +103,8 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 The training entry point is `Trainer.train()` in `bytepiece/trainer.py`. On the C++ side, the entire training pipeline collapses into a **single stateless function `_core.train(texts, max_vocab_sizes, ...)`** (`py_train` in `_core.cpp`), symmetric with `_core.unigram_prune` (used by `Tokenizer(..., drop_dead=True)`). Python only validates arguments, merges returned `(piece, count)` lists with reserved special token IDs via `_assign_ids`, and constructs the returned `Tokenizer` (or `list[Tokenizer]` for multi-size export) directly—with zero intermediate JSON or base64 serialization. When `verbose=True` (default), the C++ RAII helper `Progress` prints compact stage timings (`Round 0`, `Merge R1..R15`, `Final Sync`, `Prune (K=..., C>=...)`) to `stderr` (throttled to every 30 s on long stages); `verbose=False` is completely silent with zero timing overhead.
 
 All stage lifetimes and temporary buffers are managed strictly by C++ RAII scopes. The pipeline has four stages:
+
+![BytePiece 1.0.0 Unified Any-Order Grow-and-Prune Architecture](assets/architecture_en.svg)
 
 ### 1. Grow Phase (Round 0): Single-Pass Ingestion, Dual-Tier Cache & Dense Byte-Pair Counting
 

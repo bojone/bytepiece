@@ -60,7 +60,7 @@ def check_tex(tex, loc, errors):
         errors.append(f'{loc}: repeated sub/superscript requires braces')
 
 
-ALLOWED_HTML = {'a', 'sub', 'sup', 'br', 'details', 'summary', 'img', 'kbd', 'code', 'strong', 'em'}
+ALLOWED_HTML = {'a', 'sub', 'sup', 'br', 'details', 'summary', 'img', 'kbd', 'code', 'strong', 'em', 'div', 'p'}
 
 
 def _gh_slug(title):
@@ -254,9 +254,11 @@ def check_repo(root=REPO):
     for rel, meta in sorted(meta_map.items()):
         md_dir = (root / rel).parent
         for loc, url in meta['links']:
-            if url.startswith('https://github.com/bojone/bytepiece/'):
-                m = re.match(r'https://github\.com/bojone/bytepiece/(?:blob|tree)/main/([^)#\s]+)',
-                             url)
+            if url.startswith(('https://github.com/bojone/bytepiece/',
+                               'https://raw.githubusercontent.com/bojone/bytepiece/')):
+                m = re.match(
+                    r'https://(?:github\.com/bojone/bytepiece/(?:blob|tree)|raw\.githubusercontent\.com/bojone/bytepiece)/main/([^)#\s]+)',
+                    url)
                 if m and not (root / m.group(1)).exists():
                     errors.append(f'{loc}: dead GitHub repo link {url!r}')
                 continue

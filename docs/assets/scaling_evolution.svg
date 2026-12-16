@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="444" viewBox="0 0 980 444" role="img">
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "DejaVu Sans Mono", Menlo, monospace; }
+    </style>
+  </defs>
+  <rect x="0.5" y="0.5" width="979" height="443" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="24.0" y="31.0" font-size="16" fill="#0F172A" font-weight="700" text-anchor="start">Corpus Scaling &amp; Generational Evolution (v0.6.3 → v1.0.0)</text>
+  <text x="24.0" y="51.0" font-size="11.1" fill="#64748B" font-weight="400" text-anchor="start">Left: near-linear time &amp; capped memory via automatic RAM→pread spill up to 10 GB. Right: nine algorithmic generations on 96 MB / 50k.</text>
+  <rect x="24" y="70" width="462" height="350" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="40.0" y="95.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">(a) Scaling to 10 GB (BytePiece order=1)</text>
+  <line x1="78" y1="340.0" x2="432" y2="340.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="70.0" y="343.5" font-size="9.8" fill="#2563EB" font-weight="600" text-anchor="end">0s</text>
+  <text x="440.0" y="343.5" font-size="9.8" fill="#059669" font-weight="600" text-anchor="start">0 GB</text>
+  <line x1="78" y1="286.0" x2="432" y2="286.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="70.0" y="289.5" font-size="9.8" fill="#2563EB" font-weight="600" text-anchor="end">60s</text>
+  <text x="440.0" y="289.5" font-size="9.8" fill="#059669" font-weight="600" text-anchor="start">2 GB</text>
+  <line x1="78" y1="232.0" x2="432" y2="232.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="70.0" y="235.5" font-size="9.8" fill="#2563EB" font-weight="600" text-anchor="end">120s</text>
+  <text x="440.0" y="235.5" font-size="9.8" fill="#059669" font-weight="600" text-anchor="start">4 GB</text>
+  <line x1="78" y1="178.0" x2="432" y2="178.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="70.0" y="181.5" font-size="9.8" fill="#2563EB" font-weight="600" text-anchor="end">180s</text>
+  <text x="440.0" y="181.5" font-size="9.8" fill="#059669" font-weight="600" text-anchor="start">6 GB</text>
+  <line x1="78" y1="124.0" x2="432" y2="124.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="70.0" y="127.5" font-size="9.8" fill="#2563EB" font-weight="600" text-anchor="end">240s</text>
+  <text x="440.0" y="127.5" font-size="9.8" fill="#059669" font-weight="600" text-anchor="start">8 GB</text>
+  <line x1="350.7" y1="124" x2="350.7" y2="340" stroke="#0D9488" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.7"/>
+  <text x="345.7" y="137.0" font-size="9.0" fill="#0F766E" font-weight="700" text-anchor="end">4 GB RAM→pread</text>
+  <line x1="94.8" y1="340" x2="94.8" y2="345" stroke="#94A3B8"/>
+  <text x="94.8" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">96 MB</text>
+  <text x="94.8" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(50k)</text>
+  <line x1="172.5" y1="340" x2="172.5" y2="345" stroke="#94A3B8"/>
+  <text x="172.5" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">300 MB</text>
+  <text x="172.5" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(50k)</text>
+  <line x1="247.4" y1="340" x2="247.4" y2="345" stroke="#94A3B8"/>
+  <text x="247.4" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">900 MB</text>
+  <text x="247.4" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(100k)</text>
+  <line x1="413.2" y1="340" x2="413.2" y2="345" stroke="#94A3B8"/>
+  <text x="413.2" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">10 GB</text>
+  <text x="413.2" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(4 tiers)</text>
+  <polyline points="94.8,336.6 172.5,332.4 247.4,314.4 413.2,147.5" fill="none" stroke="#2563EB" stroke-width="2.5"/>
+  <polyline points="94.8,319.8 172.5,308.1 247.4,272.5 413.2,172.9" fill="none" stroke="#059669" stroke-width="2.5" stroke-dasharray="6,3"/>
+  <circle cx="94.8" cy="336.6" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="94.8" cy="319.8" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="102.8" y="330.6" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">3.8s</text>
+  <text x="94.8" y="309.8" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">0.75GB</text>
+  <circle cx="172.5" cy="332.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="172.5" cy="308.1" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="180.5" y="341.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">8.5s</text>
+  <text x="168.5" y="298.1" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">1.18GB</text>
+  <circle cx="247.4" cy="314.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="247.4" cy="272.5" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="255.4" y="320.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">28.4s</text>
+  <text x="241.4" y="262.5" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">2.50GB</text>
+  <circle cx="413.2" cy="147.5" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="413.2" cy="172.9" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="407.2" y="137.5" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="end">213.9s</text>
+  <text x="417.2" y="188.9" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">6.19GB</text>
+  <line x1="40" y1="386" x2="58" y2="386" stroke="#2563EB" stroke-width="2.5"/>
+  <text x="64.0" y="389.5" font-size="9.8" fill="#1E40AF" font-weight="700" text-anchor="start">Train Time (s)</text>
+  <line x1="166" y1="386" x2="184" y2="386" stroke="#059669" stroke-width="2.5" stroke-dasharray="4,2"/>
+  <text x="190.0" y="389.5" font-size="9.8" fill="#047857" font-weight="700" text-anchor="start">Peak RSS (GB)</text>
+  <text x="40.0" y="408.0" font-size="9.6" fill="#475569" font-weight="600" text-anchor="start">Held-out B/Tok rises monotonically:  4.89 → 4.93 → 5.56 → 6.19 (200k)</text>
+  <rect x="502" y="70" width="454" height="350" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="518.0" y="95.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">(b) Quality Evolution Across Versions (96 MB, 50k)</text>
+  <line x1="556" y1="308.0" x2="902" y2="308.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="548.0" y="311.5" font-size="9.6" fill="#DC2626" font-weight="600" text-anchor="end">2.70</text>
+  <text x="910.0" y="311.5" font-size="9.6" fill="#2563EB" font-weight="600" text-anchor="start">4.35</text>
+  <line x1="556" y1="262.0" x2="902" y2="262.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="548.0" y="265.5" font-size="9.6" fill="#DC2626" font-weight="600" text-anchor="end">2.79</text>
+  <text x="910.0" y="265.5" font-size="9.6" fill="#2563EB" font-weight="600" text-anchor="start">4.50</text>
+  <line x1="556" y1="216.0" x2="902" y2="216.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="548.0" y="219.5" font-size="9.6" fill="#DC2626" font-weight="600" text-anchor="end">2.88</text>
+  <text x="910.0" y="219.5" font-size="9.6" fill="#2563EB" font-weight="600" text-anchor="start">4.65</text>
+  <line x1="556" y1="170.0" x2="902" y2="170.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="548.0" y="173.5" font-size="9.6" fill="#DC2626" font-weight="600" text-anchor="end">2.97</text>
+  <text x="910.0" y="173.5" font-size="9.6" fill="#2563EB" font-weight="600" text-anchor="start">4.80</text>
+  <line x1="556" y1="124.0" x2="902" y2="124.0" stroke="#E2E8F0" stroke-dasharray="3,4"/>
+  <text x="548.0" y="127.5" font-size="9.6" fill="#DC2626" font-weight="600" text-anchor="end">3.06</text>
+  <text x="910.0" y="127.5" font-size="9.6" fill="#2563EB" font-weight="600" text-anchor="start">4.95</text>
+  <line x1="556.0" y1="308" x2="556.0" y2="313" stroke="#94A3B8"/>
+  <text x="556.0" y="326.0" font-size="9.8" fill="#475569" font-weight="500" text-anchor="middle">0.8.0</text>
+  <line x1="625.2" y1="308" x2="625.2" y2="313" stroke="#94A3B8"/>
+  <text x="625.2" y="326.0" font-size="9.8" fill="#475569" font-weight="500" text-anchor="middle">0.8.2</text>
+  <line x1="694.4" y1="308" x2="694.4" y2="313" stroke="#94A3B8"/>
+  <text x="694.4" y="326.0" font-size="9.8" fill="#475569" font-weight="500" text-anchor="middle">0.9.0</text>
+  <line x1="763.6" y1="308" x2="763.6" y2="313" stroke="#94A3B8"/>
+  <text x="763.6" y="326.0" font-size="9.8" fill="#475569" font-weight="500" text-anchor="middle">0.9.3</text>
+  <line x1="832.8" y1="308" x2="832.8" y2="313" stroke="#94A3B8"/>
+  <text x="832.8" y="326.0" font-size="9.8" fill="#475569" font-weight="500" text-anchor="middle">0.9.4</text>
+  <line x1="902.0" y1="308" x2="902.0" y2="313" stroke="#94A3B8"/>
+  <text x="902.0" y="326.0" font-size="9.8" fill="#0F172A" font-weight="700" text-anchor="middle">1.0.0</text>
+  <polyline points="556.0,145.0 625.2,162.8 694.4,250.5 763.6,272.7 832.8,284.9 902.0,288.8" fill="none" stroke="#DC2626" stroke-width="2.4"/>
+  <polyline points="556.0,276.9 625.2,260.7 694.4,215.4 763.6,205.8 832.8,148.3 902.0,141.8" fill="none" stroke="#2563EB" stroke-width="2.4"/>
+  <circle cx="556.0" cy="145.0" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="556.0" cy="276.9" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="625.2" cy="162.8" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="625.2" cy="260.7" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="694.4" cy="250.5" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="694.4" cy="215.4" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="763.6" cy="272.7" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="763.6" cy="205.8" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="832.8" cy="284.9" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="832.8" cy="148.3" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="902.0" cy="288.8" r="3.8" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.4"/>
+  <circle cx="902.0" cy="141.8" r="3.8" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.4"/>
+  <text x="562.0" y="137.0" font-size="9.3" fill="#DC2626" font-weight="700" text-anchor="start">3.017</text>
+  <text x="896.0" y="303.8" font-size="9.5" fill="#DC2626" font-weight="700" text-anchor="end">2.720 (-9.8%)</text>
+  <text x="562.0" y="290.9" font-size="9.3" fill="#1D4ED8" font-weight="700" text-anchor="start">4.410</text>
+  <text x="896.0" y="131.8" font-size="9.5" fill="#1D4ED8" font-weight="700" text-anchor="end">4.887 (+10.8%)</text>
+  <line x1="524" y1="340.5" x2="542" y2="340.5" stroke="#DC2626" stroke-width="2.4"/>
+  <text x="548.0" y="344.0" font-size="9.6" fill="#DC2626" font-weight="700" text-anchor="start">Mixed BPB-1 ↓ (left)</text>
+  <line x1="716" y1="340.5" x2="734" y2="340.5" stroke="#2563EB" stroke-width="2.4"/>
+  <text x="740.0" y="344.0" font-size="9.6" fill="#1D4ED8" font-weight="700" text-anchor="start">Mixed B/Tok ↑ (right)</text>
+  <rect x="516.0" y="358" width="138.0" height="50" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="585.0" y="378.0" font-size="10.0" fill="#1D4ED8" font-weight="700" text-anchor="middle">19.7× Faster Train</text>
+  <text x="585.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">75.4 s → 3.83 s</text>
+  <rect x="660.0" y="358" width="138.0" height="50" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="729.0" y="378.0" font-size="10.0" fill="#047857" font-weight="700" text-anchor="middle">55× Lower Tree RSS</text>
+  <text x="729.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">42.4 GB → 0.77 GB</text>
+  <rect x="804.0" y="358" width="138.0" height="50" rx="6" fill="#F5F3FF" stroke="#DDD6FE"/>
+  <text x="873.0" y="378.0" font-size="10.0" fill="#6D28D9" font-weight="700" text-anchor="middle">14.4× Faster Encode</text>
+  <text x="873.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">3.9 → 56.2 MB/s</text>
+</svg>

@@ -1,19 +1,32 @@
-[中文|[English](https://github.com/bojone/bytepiece/blob/main/README_en.md)]
+<div align="center">
 
-# BytePiece
-BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过自下而上的 **Grow-and-Prune** 最小熵算法无监督训练出高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
+<img src="https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/banner.svg" alt="BytePiece — Pure Byte-Based Any-Order Minimum-Entropy Tokenizer" width="860"/>
 
-**最新动态（`1.0.0`）**：全面升级为**全阶文档级留一法（LOO）训练**并新增**固定最小压缩率自动定词表（`min_compression`）**：① 默认 `order=1` 仍零外部依赖，自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`；② 配合可选依赖 `any-gram>=0.1.2` 启用高阶模式（`order=6` / `'inf'`），在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）；③ 传入 `min_compression` 可全阶统一按留一目标拐点自动确定最优词表大小（900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表领先所有第三方 64k 库与 200k `tiktoken`）。同步带来 NumPy 零拷贝解码（4.2×）与 C++ 字符偏移加速（2.7×）（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+<p align="center">
+  <a href="https://pypi.org/project/bytepiece/"><img src="https://img.shields.io/badge/PyPI-v1.0.0-0D9488?style=flat-square&labelColor=334155" alt="PyPI v1.0.0"/></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.8%2B-D97706?style=flat-square&labelColor=334155" alt="Python 3.8+"/></a>
+  <a href="https://github.com/bojone/bytepiece/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-64748B?style=flat-square&labelColor=334155" alt="Apache-2.0"/></a>
+</p>
 
-## 文档
+<p align="center">
+  <strong>简体中文</strong> · <a href="https://github.com/bojone/bytepiece/blob/main/README_en.md">English</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/guide.md">使用指南</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md">算法原理</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/implementation.md">代码实现</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md">性能基准</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/tests/README.md">测试套件</a>
+</p>
 
-- [使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md)）：训练参数（含高阶 `order`）、分词与批处理、特殊 Token、下游 LLM 管线、模型保存与生态导出的完整示例及 API 速查。
-- [算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md)）：Grow-and-Prune 两阶段最小熵训练（含 1 阶与高阶剪枝）、与经典 BPE 的本质差异、整段 Viterbi 分词与完美采样证明。
-- [代码实现解析](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md)）：对照 `trainer.py`、`tokenizer.py` 与 `_core.cpp` 的数据结构与性能优化解析。
-- [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md)）：最新版与主流库在训练、确定性/随机分词与压缩率上的开源实测，以及一键复现脚本（[`docs/run_benchmark.py`](https://github.com/bojone/bytepiece/blob/main/docs/run_benchmark.py)）。
-- [更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)（[English](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)）：自 `0.8.0` 起的版本变更记录。
-- [测试套件](https://github.com/bojone/bytepiece/blob/main/tests/README.md)（[English](https://github.com/bojone/bytepiece/blob/main/tests/README_en.md)）：全参数矩阵、API 闭环、模糊压测、回归锚点与 Sanitizer 运行说明。
-- 博客文章：[BytePiece：更纯粹、更高压缩率的Tokenizer](https://kexue.fm/archives/9752)、[最小熵原理（二）：“当机立断”之词库构建](https://kexue.fm/archives/5476)、[随机分词浅探](https://kexue.fm/archives/9768)、[随机分词再探](https://kexue.fm/archives/9811)。
+</div>
+
+BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等人工预切分，通过自下而上的 **Grow-and-Prune** 最小熵算法无监督训练出高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
+
+> **v1.0.0 里程碑更新 — 全阶文档级留一法（LOO）训练与固定最小压缩率自动定词表**
+> - **1 阶默认模式（零外部依赖）**：引入精确文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$）自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`。
+> - **高阶语言模型剪枝（可选 `any-gram>=0.1.2`）**：启用 `order=6` / `'inf'` 在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）。
+> - **固定最小压缩率（`min_compression`）**：全阶统一按留一目标拐点自动确定最优词表大小——900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表领先所有第三方 64k 库与 200k `tiktoken`。同步带来 **4.2×** NumPy 零拷贝解码与 **2.7×** C++ 字符偏移加速（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 核心特性
 
@@ -27,7 +40,13 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 
 - **Grow 阶段**：落地[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则——从 256 个单字节起步，每轮用当前词表对全语料做全局最优 Viterbi 切分，按合并后熵损（天然包含“频次 × 互信息”双重门控）批量并入最优新词，并在 `ensure_unicode=True` 时保证多字节字符合法闭合、不产生跨字符残片。相比经典 BPE 的数万次串行单步合并，本算法仅需十几轮满核只读扫描且不维护倒排位置索引，在无预切分字节流上速度领先约一个数量级、内存仅为十分之一左右。
 - **Prune 阶段**：词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合词，在统一约束 $`|V| \le K,\; \text{B/Tok} \ge C`$ 下求解最优词表——默认 `order=1` 零外部依赖优化 $`\text{BPB-1}`$；指定 `order >= 2` 或 `'inf'` 时经 [`any-gram`](https://github.com/bojone/any-gram) 直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，最后自动清理不会被切出的死词。
-- **分词与随机采样**：确定性分词采用全局最优 Unigram Viterbi 路径；随机分词基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)实现线性复杂度的精确后验采样。完整数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
+- **分词与随机采样**：确定性分词采用全局最优 Unigram Viterbi 路径；随机分词采用线性复杂度的精确后验完美采样。完整数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)，代码剖析见[代码实现解析](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)。
+
+**延伸阅读（作者博客）**：
+- [《BytePiece：更纯粹、更高压缩率的Tokenizer》](https://kexue.fm/archives/9752)
+- [《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)
+- [《随机分词浅探：从Viterbi Decoding到Viterbi Sampling》](https://kexue.fm/archives/9768)
+- [《随机分词再探：从Viterbi Sampling到完美采样算法》](https://kexue.fm/archives/9811)
 
 ## 安装
 
@@ -76,10 +95,15 @@ tokenizer.save('bytepiece.bpk')          # 紧凑二进制（推荐）；用 'by
 - `max_vocab_size`：目标词表上限 $`K`$（$`|V| \le K`$；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`min_compression`：目标最小训练压缩率 $`C`$（UTF-8 bytes/token，单独传入时自动确定最优词表大小，亦可与 `max_vocab_size` 组合）；`max_piece_length`：单个词片最大字节长度（默认 `36`，传 `None` 或 `math.inf` 不限制）。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
 - 高阶训练：`order=1`（默认，零额外依赖）优化 1 阶 `BPB-1`；安装 `any-gram>=0.1.2` 后可设 `order=6` 或 `'inf'`，直接优化更贴合下游 LLM 的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
-  - **常见场景速选**：追求极速训练与最高压缩率 → `Trainer(max_vocab_size=K)`；追求最优下游高阶语言模型效果 → `Trainer(max_vocab_size=K, order='inf')`；希望固定压缩率（对齐 LLM token 算力预算）并自动确定最优词表大小 → `Trainer(min_compression=4.0, order='inf')`。
 - 可选约束：`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
 - 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，返回的分词器已完成注册。
 - 外部词频表：`Tokenizer({'你好': 100, '世界': 80}, drop_dead=True)` 可直接将已有词频字典去死词并补齐 256 单字节，无需重新训练。
+
+| 使用场景 | 推荐配置 | 特点 |
+| :--- | :--- | :--- |
+| 极速训练、最高压缩率、零额外依赖 | `Trainer(max_vocab_size=K)` | 默认 `order=1`，文档级 LOO 清理单文档过拟合词 |
+| 面向下游 LLM、追求最低高阶 BPB | `Trainer(max_vocab_size=K, order='inf')` | 自动清除有害粘连词，收敛至 $`\lvert V \rvert \le K`$ 内最优子集 |
+| 固定训练压缩率（对齐 token 算力预算） | `Trainer(min_compression=4.0, order='inf')` | 按留一拐点自动定词表，可再加 `max_vocab_size` 施加双约束 |
 
 ### 分词与批处理
 
@@ -99,6 +123,8 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 ### 1. 同语料横评（96 MB 开源中英代码混合，50k 词表，32 线程）
 
+![BytePiece 1.0.0 训练效率与编码吞吐对比](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/performance_overview.svg)
+
 开源语料同机实测（Xeon 8575C，中文维基 + 英文维基 + GitHub Python 各 32 MB；`BPB` 单位均为 `Bit/B`；运行 `python docs/run_benchmark.py` 一键复现）：
 
 | 库 / 算法 | 训练时间↓ | 峰值内存↓ | 中文 B/Tok↑ | 代码 B/Tok↑ | 混合 B/Tok↑ | 混合 BPB-1↓ | 中文单线程↑ |
@@ -113,6 +139,7 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 | HF `tokenizers` BPE `0.23.3` | 28.00 秒 | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72 秒 | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
+> [!TIP]
 > **1 阶规模扩展与推理**：扩大至 300 MB（50k）/ 900 MB（100k）时，BytePiece `1.0.0 (order=1)` 仅需 **8.50 / 28.41 秒**、峰值内存 **1.18 / 2.50 GB**，混合压缩率达 **4.932 / 5.561**（均反超调优 `SP-BPE-Raw` 的 `4.904 / 5.544`），混合 `BPB-1` 降至 **2.7049 / 2.5386**；10 GB 一次训练导出 `200k / 150k / 100k / 50k` 四档仅需 **213.9 秒 / 6.19 GB**（每档与单训 100% 逐位一致，200k 达 `6.191 B/Tok`、`2.4268 BPB-1`）。推理 32 线程零拷贝 `encode_batch_flat` 三域达 **606 / 326 / 649 MB/s**；完美采样单线程为 SP `0.2.3` 全路径采样的 **4.6～6.3 倍**，且跨线程数严格可复现。
 
 ### 2. 高阶语言模型剪枝（`order=1` vs `order=6` vs `order='inf'`）
@@ -129,6 +156,9 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 | | **`'inf'`** | 29,188 | 76.55 秒 | 9.99 GB | 1.6505 | **1.6082（-5.81%）** |
 | **900 MB**（`min_compression=4.0`，32T） | **`'inf'`** | 35,467 | 100.05 秒 | 9.18 GB | **1.6472** | **1.6257** |
 
+![压缩率与高阶 BPB-∞ 帕累托前沿（900 MB 跨库对比）](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pareto_bpb_compression.svg)
+
+> [!TIP]
 > 2 轮等分高阶剪枝自动清除所有有害粘连词，在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 较 `order=1` 降低 **5.04% / 5.81%**（中、英、代码三域同步显著改善）；配合 `min_compression=4.0` 可自动收敛至 `35.5k` 词，在保持 `3.878 B/Tok` 高压缩率的同时逼近全场最优高阶 BPB。最终产物仍是标准 BytePiece Unigram 词表，推理速度、`.bpk` 格式与完美采样均保持零开销不变。完整全规模数据（含 10 GB、跨库对比、单领域横评、速度归因与历史演进）见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
 
 ## 下载
@@ -137,9 +167,9 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 ## 引用
 
-```
+```bibtex
 @misc{bytepiece2023,
-  title={BytePiece: A more pure and effective tokenizer},
+  title={{BytePiece}: A Pure Byte-Based Minimum-Entropy Tokenizer},
   author={Jianlin Su},
   year={2023},
   howpublished={\url{https://github.com/bojone/bytepiece}},
