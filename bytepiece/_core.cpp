@@ -1602,44 +1602,138 @@ static PyTypeObject PyTokenizerType = []() {
 
 constexpr int kNumShards = 256;
 
-struct SmallIdMap {
-    struct Entry { uint64_t key = 0, count = 0; };
-    std::vector<Entry> table;
+// Compact 8-byte-per-slot hash map for keys < 2^40:
+// packs (key40 << 24) | cnt24 into one uint64_t (cnt24 == 0xFFFFFF sentinel spills to overflow).
+struct alignas(64) PackedPairMap {
+    static constexpr uint64_t kCntMask = 0xFFFFFFULL;
+    std::vector<uint64_t> table;
+    std::unordered_map<uint64_t, uint64_t> overflow;
     size_t mask = 0, count = 0, grow_limit = 0;
+    unsigned shift = 56;
 
     bool empty() const { return table.empty(); }
+    static inline size_t shard_of(uint64_t key40) { return mix64(key40) >> 56; }
+    inline size_t slot_of(uint64_t key40) const {
+        return size_t((key40 * 0x9e3779b97f4a7c15ULL) >> shift);
+    }
 
     void init(size_t cap) {
         size_t c = 256;
-        while (c < cap) c <<= 1;
-        table.assign(c, Entry{});
+        unsigned bits = 8;
+        while (c < cap) { c <<= 1; ++bits; }
+        table.assign(c, 0);
+        overflow.clear();
         mask = c - 1;
+        shift = 64 - bits;
         count = 0;
         grow_limit = (c * 7) / 10;
     }
 
-    void add(uint64_t key, uint64_t delta) {
-        if (count >= grow_limit) {
-            std::vector<Entry> old = std::move(table);
-            init(old.size() * 2);
-            for (const Entry& e : old) {
-                if (!e.key) continue;
-                size_t idx = mix64(e.key) & mask;
-                while (table[idx].key) idx = (idx + 1) & mask;
-                table[idx] = e;
-                ++count;
-            }
+    void clear() {
+        std::fill(table.begin(), table.end(), 0);
+        overflow.clear();
+        count = 0;
+    }
+
+    void rehash(size_t new_cap) {
+        std::vector<uint64_t> old = std::move(table);
+        table.assign(new_cap, 0);
+        mask = new_cap - 1;
+        --shift;
+        grow_limit = (new_cap * 7) / 10;
+        for (uint64_t e : old) {
+            if (!e) continue;
+            size_t idx = slot_of(e >> 24);
+            while (table[idx]) idx = (idx + 1) & mask;
+            table[idx] = e;
         }
-        size_t idx = mix64(key) & mask;
-        while (table[idx].key && table[idx].key != key) idx = (idx + 1) & mask;
-        if (table[idx].key) table[idx].count += delta;
-        else { table[idx] = {key, delta}; ++count; }
+    }
+
+    inline void add(uint64_t key40, uint64_t delta, bool allow_grow) {
+        if (allow_grow && count >= grow_limit) rehash(table.size() * 2);
+        size_t idx = slot_of(key40);
+        while (true) {
+            uint64_t e = table[idx];
+            if (!e) {
+                if (delta < kCntMask) {
+                    table[idx] = (key40 << 24) | delta;
+                } else {
+                    table[idx] = (key40 << 24) | kCntMask;
+                    overflow[key40] = delta;
+                }
+                ++count;
+                return;
+            }
+            if ((e >> 24) == key40) {
+                uint64_t c = e & kCntMask;
+                if (c < kCntMask && c + delta < kCntMask) {
+                    table[idx] = e + delta;
+                } else if (c < kCntMask) {
+                    table[idx] = (key40 << 24) | kCntMask;
+                    overflow[key40] = c + delta;
+                } else {
+                    overflow[key40] += delta;
+                }
+                return;
+            }
+            idx = (idx + 1) & mask;
+        }
     }
 
     template <typename F>
     void for_each(F&& fn) const {
-        for (const Entry& e : table)
-            if (e.key) fn(e.key, e.count);
+        for (uint64_t e : table) {
+            if (!e) continue;
+            uint64_t key40 = e >> 24;
+            uint64_t c = e & kCntMask;
+            if (c == kCntMask) c = overflow.at(key40);
+            fn(key40, c);
+        }
+    }
+};
+
+struct ShardedPackedPairs {
+    struct alignas(64) Shard {
+        PackedPairMap map;
+        std::mutex lock;
+    };
+    Shard shards[kNumShards];
+
+    struct FlushScratch {
+        std::vector<uint64_t> packed[kNumShards];
+        std::vector<std::pair<uint64_t, uint64_t>> big[kNumShards];
+    };
+
+    template <bool ShardByHigh20 = false>
+    void flush_local(PackedPairMap& local, FlushScratch& scratch, int tid) {
+        if (local.count == 0) return;
+        for (uint64_t e : local.table) {
+            if (!e) continue;
+            uint64_t key40 = e >> 24;
+            size_t s = ShardByHigh20 ? size_t((key40 >> 20) & (kNumShards - 1))
+                                     : PackedPairMap::shard_of(key40);
+            if ((e & PackedPairMap::kCntMask) < PackedPairMap::kCntMask)
+                scratch.packed[s].push_back(e);
+            else
+                scratch.big[s].emplace_back(key40, local.overflow.at(key40));
+        }
+        const int start_s = (tid * 17) & (kNumShards - 1);
+        for (int i = 0; i < kNumShards; ++i) {
+            const int s = (start_s + i) & (kNumShards - 1);
+            auto& pv = scratch.packed[s];
+            auto& bv = scratch.big[s];
+            if (pv.empty() && bv.empty()) continue;
+            {
+                std::lock_guard<std::mutex> lock(shards[s].lock);
+                auto& sh = shards[s].map;
+                if (sh.empty()) sh.init(1024);
+                for (uint64_t e : pv) sh.add(e >> 24, e & PackedPairMap::kCntMask, true);
+                for (const auto& kv : bv) sh.add(kv.first, kv.second, true);
+            }
+            pv.clear();
+            bv.clear();
+        }
+        local.clear();
     }
 };
 
@@ -1866,29 +1960,191 @@ static inline void alt_viterbi_split(const DoubleArrayTrie& trie, const std::str
     std::reverse(out.begin(), out.end());
 }
 
+static inline int64_t q1e6(double x) {
+    return std::llround(std::clamp(x * 1e6, -4e18, 4e18));
+}
+
+constexpr double kLooEps = 1e-4;
+
+// Nested-split conservative upper bound on token-count increase when deleting `sel` (indices into `cand_ids`):
+// temporarily disables the deleted pieces in the existing trie and runs parallel mini-Viterbi only on
+// the deleted piece strings (~2 ms, zero corpus scan).
+static double eval_nested_inc(DoubleArrayTrie& trie, const std::vector<int32_t>& word_node,
+                              const PieceCounts& vocab, const std::vector<uint32_t>& cand_ids,
+                              const std::vector<size_t>& sel, size_t n_sel, int n_workers) {
+    if (n_sel == 0) return 0.0;
+    std::vector<double> saved(n_sel);
+    for (size_t j = 0; j < n_sel; ++j) {
+        int32_t nd = word_node[cand_ids[sel[j]]];
+        saved[j] = trie.fwd_score[nd];
+        trie.fwd_score[nd] = NEG_INF;
+    }
+    std::vector<uint64_t> thr_sum(n_workers, 0);
+    parallel_for(n_sel, n_workers, [&](size_t j, int tid) {
+        thread_local Segmentation seg;
+        thread_local Ids ids;
+        ids.clear();
+        const auto& kv = vocab[cand_ids[sel[j]]];
+        unigram_decode<false, false>(trie, reinterpret_cast<const uint8_t*>(kv.first.data()),
+                                     int32_t(kv.first.size()), seg, ids);
+        if (ids.size() > 1) thr_sum[tid] += uint64_t(ids.size() - 1) * kv.second;
+    });
+    for (size_t j = 0; j < n_sel; ++j)
+        trie.fwd_score[word_node[cand_ids[sel[j]]]] = saved[j];
+    uint64_t tot = 0;
+    for (uint64_t x : thr_sum) tot += x;
+    return double(tot);
+}
+
+// Unified KKT dual solver for constrained deletion:
+//   min sum(dnll[i] * x_i)   s.t.   sum(x_i) >= need_del,  eval_nested_inc(S) <= budget_tok.
+// For any lambda >= 0, S*(lambda) takes all items with dnll[i] + lambda * dtok[i] < 0, padded to at
+// least `need_del` items by ascending (dnll[i] + lambda * dtok[i]). By KKT optimality, the token
+// increase is non-increasing in lambda, covering pure-K (budget=+inf), pure-C (need_del=0),
+// dual constraints, and infeasible conflicts (lambda -> +inf) in one branchless primitive.
+// When `trim_pos` is true (1st-order pure-compression step interpolation), sorts by dnll/dtok
+// ascending and bisects the largest prefix fitting `budget_tok`.
+static std::vector<size_t> solve_prune(DoubleArrayTrie& trie, const std::vector<int32_t>& word_node,
+                                       const PieceCounts& vocab, const std::vector<uint32_t>& cand_ids,
+                                       const std::vector<double>& dnll, const std::vector<double>& dtok,
+                                       size_t need_del, double budget_tok, bool trim_pos, int n_workers) {
+    const size_t n = dnll.size();
+    if (n == 0) return {};
+    auto tie_less = [&](size_t a, size_t b) {
+        const auto &pa = vocab[cand_ids[a]].first, &pb = vocab[cand_ids[b]].first;
+        return pa.size() != pb.size() ? pa.size() < pb.size() : pa < pb;
+    };
+    auto eval_inc = [&](const std::vector<size_t>& sel, size_t cnt) {
+        return eval_nested_inc(trie, word_node, vocab, cand_ids, sel, cnt, n_workers);
+    };
+    if (trim_pos) {
+        if (budget_tok <= 0.0) return {};
+        std::vector<size_t> cands;
+        cands.reserve(n);
+        for (size_t i = 0; i < n; ++i)
+            if (dtok[i] > 0.0 && std::isfinite(dnll[i])) cands.push_back(i);
+        if (cands.empty()) return {};
+        std::sort(cands.begin(), cands.end(), [&](size_t a, size_t b) {
+            int64_t ra = q1e6(dnll[a] / dtok[a]), rb = q1e6(dnll[b] / dtok[b]);
+            return ra != rb ? ra < rb : tie_less(a, b);
+        });
+        size_t lo = 0, hi = cands.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo + 1) / 2;
+            if (eval_inc(cands, mid) <= budget_tok) lo = mid;
+            else hi = mid - 1;
+        }
+        cands.resize(lo);
+        return cands;
+    }
+
+    const size_t kmin = std::min(need_del, n);
+    std::vector<size_t> ord(n);
+    std::iota(ord.begin(), ord.end(), 0);
+    auto select_at = [&](double lam, bool use_inf) -> std::vector<size_t> {
+        if (use_inf && kmin == 0) return {};
+        if (!use_inf) {
+            std::vector<size_t> neg;
+            for (size_t i = 0; i < n; ++i)
+                if (std::isfinite(dnll[i]) && q1e6(dnll[i] + lam * dtok[i]) < 0) neg.push_back(i);
+            if (neg.size() >= kmin) return neg;
+        }
+        auto key = [&](size_t i) { return q1e6(use_inf ? dtok[i] : (dnll[i] + lam * dtok[i])); };
+        std::nth_element(ord.begin(), ord.begin() + kmin, ord.end(), [&](size_t a, size_t b) {
+            int64_t ka = key(a), kb = key(b);
+            return ka != kb ? ka < kb : tie_less(a, b);
+        });
+        return std::vector<size_t>(ord.begin(), ord.begin() + kmin);
+    };
+
+    auto sel0 = select_at(0.0, false);
+    if (!std::isfinite(budget_tok) || eval_inc(sel0, sel0.size()) <= budget_tok) return sel0;
+    if (kmin == 0 && budget_tok <= 0.0) return {};
+    auto sel_inf = select_at(0.0, true);
+    if (kmin > 0 && eval_inc(sel_inf, sel_inf.size()) >= budget_tok) return sel_inf;
+
+    double lo = 0.0, hi = 1.0;
+    std::vector<size_t> best = std::move(sel_inf);
+    while (hi < 1e12) {
+        auto sh = select_at(hi, false);
+        if (eval_inc(sh, sh.size()) <= budget_tok) {
+            best = std::move(sh);
+            break;
+        }
+        lo = hi;
+        hi *= 2.0;
+    }
+    for (int it = 0; it < 16; ++it) {
+        double mid = 0.5 * (lo + hi);
+        auto sm = select_at(mid, false);
+        if (eval_inc(sm, sm.size()) <= budget_tok) {
+            hi = mid;
+            best = std::move(sm);
+        } else {
+            lo = mid;
+        }
+    }
+    return best;
+}
+
 static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vector<int64_t>& max_vocab_sizes,
                                           size_t max_piece_length, int n_threads,
-                                          bool refine_only = false, Progress* prog = nullptr) {
+                                          bool refine_only = false, Progress* prog = nullptr,
+                                          double min_compression = 0.0, uint64_t corpus_bytes = 0,
+                                          const std::vector<double>* phi_loo = nullptr) {
     n_threads = std::clamp(n_threads, 1, 64);
+    const bool use_loo = (phi_loo != nullptr && phi_loo->size() == pieces.size());
+    std::vector<double> cur_phi;
+    if (use_loo) {
+        cur_phi.resize(pieces.size(), 0.0);
+        for (size_t j = 0; j < pieces.size(); ++j) {
+            if (pieces[j].first.size() > 1 && pieces[j].second > 0) {
+                double f0 = double(pieces[j].second);
+                cur_phi[j] = std::min(0.0, (*phi_loo)[j] - f0 * std::log(f0));
+            }
+        }
+    }
     bool present[kNumBytes] = {false};
     for (const auto& kv : pieces) {
         if (kv.first.size() == 1) present[static_cast<uint8_t>(kv.first[0])] = true;
     }
     for (size_t b = 0; b < kNumBytes; ++b) {
-        if (!present[b]) pieces.emplace_back(std::string(1, static_cast<char>(b)), 1);
+        if (!present[b]) {
+            pieces.emplace_back(std::string(1, static_cast<char>(b)), 1);
+            if (use_loo) cur_phi.push_back(0.0);
+        }
     }
     DoubleArrayTrie trie;
     std::vector<int32_t> id_node;
     PieceCounts keep = std::move(pieces), drop;
-    auto filter_at = [&](uint64_t threshold) {
+    auto compact_keep = [&](auto&& keep_pred, bool collect_drop) {
         PieceCounts next_keep;
         next_keep.reserve(keep.size());
-        drop.clear();
-        for (auto& kv : keep) {
-            bool ok = kv.first.size() == 1 || (kv.first.size() <= max_piece_length && kv.second >= threshold);
-            (ok ? next_keep : drop).push_back(std::move(kv));
+        std::vector<double> next_phi;
+        if (use_loo) next_phi.reserve(keep.size());
+        if (collect_drop) drop.clear();
+        for (size_t j = 0; j < keep.size(); ++j) {
+            if (keep_pred(j)) {
+                next_keep.push_back(std::move(keep[j]));
+                if (use_loo) next_phi.push_back(cur_phi[j]);
+            } else if (collect_drop) {
+                drop.push_back(std::move(keep[j]));
+            }
         }
         keep = std::move(next_keep);
+        if (use_loo) cur_phi = std::move(next_phi);
+    };
+    auto tok_budget = [&]() -> double {
+        if (min_compression <= 0.0 || corpus_bytes == 0) return std::numeric_limits<double>::infinity();
+        double cur_tok = 0.0;
+        for (const auto& kv : keep) cur_tok += double(kv.second);
+        return std::max(0.0, double(corpus_bytes) / min_compression - cur_tok);
+    };
+    auto filter_at = [&](uint64_t threshold) {
+        compact_keep([&](size_t j) {
+            return keep[j].first.size() == 1 ||
+                   (keep[j].first.size() <= max_piece_length && keep[j].second >= threshold);
+        }, true);
     };
     auto refresh_trie = [&]() {
         double total = 0;
@@ -1947,7 +2203,7 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
                 counts[j] = sum;
             });
         } else {
-            std::vector<SmallIdMap> locals(n_threads);
+            std::vector<PackedPairMap> locals(n_threads);
             std::vector<uint8_t> self_hit(is_self ? keep.size() : 0, 0);
             parallel_for(items.size(), n_threads, [&](size_t i, int tid) {
                 thread_local Segmentation seg;
@@ -1961,7 +2217,7 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
                 }
                 auto& loc = locals[tid];
                 if (loc.empty()) loc.init(4096);
-                for (int32_t id : ids) loc.add(uint64_t(id) + 1, items[i].second);
+                for (int32_t id : ids) loc.add(uint64_t(id) + 1, items[i].second, true);
             });
             for (auto& loc : locals) {
                 if (!loc.empty()) loc.for_each([&](uint64_t key, uint64_t c) { counts[key - 1] += c; });
@@ -1988,21 +2244,23 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
         while (true) {
             const size_t prev_size = keep.size();
             auto counts = retokenize_counts(keep, true);
-            PieceCounts survivors;
-            survivors.reserve(keep.size());
-            for (size_t j = 0; j < keep.size(); ++j) {
-                if (counts[j] > 0) survivors.emplace_back(std::move(keep[j].first), counts[j]);
-            }
-            keep = std::move(survivors);
+            compact_keep([&](size_t j) {
+                if (counts[j] == 0) return false;
+                keep[j].second = counts[j];
+                return true;
+            }, false);
             if (keep.size() == prev_size) break;
             build_trie();
         }
     };
 
-    auto deletion_costs = [&]() {
+    auto deletion_costs = [&](std::vector<double>* out_dtok = nullptr) {
         const double total = refresh_trie();
-        const double log_total = std::log(total);
+        const double eps = use_loo ? kLooEps : 0.0;
+        const double tot_s = total + eps * double(keep.size());
+        const double log_total = std::log(tot_s);
         std::vector<double> costs(keep.size(), std::numeric_limits<double>::infinity());
+        if (out_dtok) out_dtok->assign(keep.size(), 0.0);
         parallel_for(keep.size(), n_threads, [&](size_t i, int) {
             if (keep[i].first.size() <= 1) return;
             thread_local std::vector<uint32_t> split;
@@ -2015,12 +2273,14 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
                 else mult.emplace_back(id, 1);
             }
             const double f = double(keep[i].second), extra = double(split.size()) - 1.0;
-            double cost = f * (std::log(f) - log_total) + (total + extra * f) * std::log1p(extra * f / total);
+            const double f_log_f = f * std::log(f) + (use_loo ? cur_phi[i] : 0.0);
+            double cost = f_log_f - f * log_total + (total + extra * f) * std::log1p(extra * f / tot_s);
             for (const auto& [id, m] : mult) {
-                const double cu = double(keep[id].second), mf = m * f;
-                cost -= cu * std::log1p(mf / cu) + mf * std::log((cu + mf) / total);
+                const double cu = double(keep[id].second) + eps, mf = m * f;
+                cost -= cu * std::log1p(mf / cu) + mf * std::log((cu + mf) / tot_s);
             }
             costs[i] = cost;
+            if (out_dtok) (*out_dtok)[i] = extra * f;
         });
         return costs;
     };
@@ -2058,34 +2318,66 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
     drop.clear();
     drop_dead();
 
+    auto apply_drops = [&](const std::vector<uint8_t>& is_drop) {
+        compact_keep([&](size_t j) { return !is_drop[j]; }, true);
+        drop_dead();
+    };
+
+    auto refine_unified = [&](size_t need_del, double bud, bool trim_pos) -> bool {
+        std::vector<double> dtok_all;
+        auto costs = deletion_costs(&dtok_all);
+        std::vector<uint32_t> multi;
+        std::vector<double> dnll, dtok;
+        for (size_t i = 0; i < keep.size(); ++i) {
+            if (keep[i].first.size() > 1) {
+                multi.push_back(uint32_t(i));
+                dnll.push_back(costs[i]);
+                dtok.push_back(dtok_all[i]);
+            }
+        }
+        if (multi.empty()) return false;
+        auto sel = solve_prune(trie, id_node, keep, multi, dnll, dtok, need_del, bud, trim_pos, n_threads);
+        if (sel.empty()) return false;
+        std::vector<uint8_t> is_drop(keep.size(), 0);
+        for (size_t s : sel) is_drop[multi[s]] = 1;
+        apply_drops(is_drop);
+        return true;
+    };
+
     auto refine_to = [&](size_t step) {
+        if (use_loo || (min_compression > 0.0 && corpus_bytes > 0)) {
+            refine_unified(keep.size() > step ? (keep.size() - step) : 0, tok_budget(), false);
+            return;
+        }
         auto costs = deletion_costs();
         std::vector<size_t> idx(keep.size());
         std::iota(idx.begin(), idx.end(), 0);
         auto by_cost = [&](size_t a, size_t b) {
-            if (costs[a] != costs[b]) return costs[a] > costs[b];
-            return rank_less(keep[a], keep[b]);
+            return costs[a] != costs[b] ? costs[a] > costs[b] : rank_less(keep[a], keep[b]);
         };
         std::nth_element(idx.begin(), idx.begin() + step, idx.end(), by_cost);
-        std::sort(idx.begin(), idx.begin() + step, by_cost);
-        PieceCounts next_keep;
-        next_keep.reserve(step);
-        drop.clear();
-        drop.reserve(keep.size() - step);
-        for (size_t j = 0; j < idx.size(); ++j) {
-            (j < step ? next_keep : drop).push_back(std::move(keep[idx[j]]));
-        }
-        keep = std::move(next_keep);
-        drop_dead();
+        std::vector<uint8_t> is_drop(keep.size(), 0);
+        for (size_t j = step; j < idx.size(); ++j) is_drop[idx[j]] = 1;
+        apply_drops(is_drop);
     };
 
     std::vector<PieceCounts> finals;
     for (int64_t mvs : max_vocab_sizes) {
+        if (mvs == std::numeric_limits<int64_t>::max() && min_compression > 0.0 && corpus_bytes > 0) {
+            for (int rnd = 0; rnd < 2; ++rnd) {
+                const double bud = tok_budget();
+                if (bud <= 0.0 || !refine_unified(0, bud / double(2 - rnd), true)) break;
+                if (prog) prog->step(keep.size());
+            }
+            finals.push_back(keep);
+            continue;
+        }
         const size_t target = size_t(std::max<int64_t>(int64_t(kNumBytes), mvs - int64_t(kNumMetaTokens)));
         while (keep.size() > target) {
             refine_to(std::max(target, keep.size() / 2));
             if (prog) prog->step(keep.size());
         }
+        if (use_loo) refine_unified(0, tok_budget(), false);
         finals.push_back(keep);
     }
     return finals;
@@ -2099,6 +2391,20 @@ static bool parse_int64_list(PyObject* obj, std::vector<int64_t>& out) {
     for (Py_ssize_t i = 0; i < n; ++i) {
         long long v = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(seq.p, i));
         if (v == -1 && PyErr_Occurred()) return false;
+        out[i] = v;
+    }
+    return true;
+}
+
+static bool parse_double_list(PyObject* obj, std::vector<double>& out) {
+    PyRef seq(PySequence_Fast(obj, "min_compressions must be a sequence"));
+    if (!seq) return false;
+    const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq.p);
+    out.resize(n);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        double v = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq.p, i));
+        if (v == -1.0 && PyErr_Occurred()) return false;
+        if (!std::isfinite(v) || v < 0.0) return fail("min_compressions entries must be finite and >= 0");
         out[i] = v;
     }
     return true;
@@ -2141,139 +2447,6 @@ static uint8_t utf8_piece_kind(const std::string& s) {
 static inline bool utf8_merge_ok(uint8_t ku, uint8_t kv) {
     return (ku == 0 && kv == 0) || (ku >= 2 && ku <= 4 && kv == 1);
 }
-
-// Compact 8-byte-per-slot hash map for (u, v) token pairs when V < 2^20:
-// packs (key40 << 24) | cnt24 into one uint64_t (cnt24 == 0xFFFFFF sentinel spills to overflow).
-struct alignas(64) PackedPairMap {
-    static constexpr uint64_t kCntMask = 0xFFFFFFULL;
-    std::vector<uint64_t> table;
-    std::unordered_map<uint64_t, uint64_t> overflow;
-    size_t mask = 0, count = 0, grow_limit = 0;
-    unsigned shift = 56;
-
-    bool empty() const { return table.empty(); }
-    static inline size_t shard_of(uint64_t key40) { return mix64(key40) >> 56; }
-    inline size_t slot_of(uint64_t key40) const {
-        return size_t((key40 * 0x9e3779b97f4a7c15ULL) >> shift);
-    }
-
-    void init(size_t cap) {
-        size_t c = 256;
-        unsigned bits = 8;
-        while (c < cap) { c <<= 1; ++bits; }
-        table.assign(c, 0);
-        overflow.clear();
-        mask = c - 1;
-        shift = 64 - bits;
-        count = 0;
-        grow_limit = (c * 7) / 10;
-    }
-
-    void clear() {
-        std::fill(table.begin(), table.end(), 0);
-        overflow.clear();
-        count = 0;
-    }
-
-    void rehash(size_t new_cap) {
-        std::vector<uint64_t> old = std::move(table);
-        table.assign(new_cap, 0);
-        mask = new_cap - 1;
-        --shift;
-        grow_limit = (new_cap * 7) / 10;
-        for (uint64_t e : old) {
-            if (!e) continue;
-            size_t idx = slot_of(e >> 24);
-            while (table[idx]) idx = (idx + 1) & mask;
-            table[idx] = e;
-        }
-    }
-
-    inline void add(uint64_t key40, uint64_t delta, bool allow_grow) {
-        if (allow_grow && count >= grow_limit) rehash(table.size() * 2);
-        size_t idx = slot_of(key40);
-        while (true) {
-            uint64_t e = table[idx];
-            if (!e) {
-                if (delta < kCntMask) {
-                    table[idx] = (key40 << 24) | delta;
-                } else {
-                    table[idx] = (key40 << 24) | kCntMask;
-                    overflow[key40] = delta;
-                }
-                ++count;
-                return;
-            }
-            if ((e >> 24) == key40) {
-                uint64_t c = e & kCntMask;
-                if (c < kCntMask && c + delta < kCntMask) {
-                    table[idx] = e + delta;
-                } else if (c < kCntMask) {
-                    table[idx] = (key40 << 24) | kCntMask;
-                    overflow[key40] = c + delta;
-                } else {
-                    overflow[key40] += delta;
-                }
-                return;
-            }
-            idx = (idx + 1) & mask;
-        }
-    }
-
-    template <typename F>
-    void for_each(F&& fn) const {
-        for (uint64_t e : table) {
-            if (!e) continue;
-            uint64_t key40 = e >> 24;
-            uint64_t c = e & kCntMask;
-            if (c == kCntMask) c = overflow.at(key40);
-            fn(key40, c);
-        }
-    }
-};
-
-struct ShardedPackedPairs {
-    struct alignas(64) Shard {
-        PackedPairMap map;
-        std::mutex lock;
-    };
-    Shard shards[kNumShards];
-
-    struct FlushScratch {
-        std::vector<uint64_t> packed[kNumShards];
-        std::vector<std::pair<uint64_t, uint64_t>> big[kNumShards];
-    };
-
-    void flush_local(PackedPairMap& local, FlushScratch& scratch, int tid) {
-        if (local.count == 0) return;
-        for (uint64_t e : local.table) {
-            if (!e) continue;
-            uint64_t key40 = e >> 24;
-            size_t s = PackedPairMap::shard_of(key40);
-            if ((e & PackedPairMap::kCntMask) < PackedPairMap::kCntMask)
-                scratch.packed[s].push_back(e);
-            else
-                scratch.big[s].emplace_back(key40, local.overflow.at(key40));
-        }
-        const int start_s = (tid * 17) & (kNumShards - 1);
-        for (int i = 0; i < kNumShards; ++i) {
-            const int s = (start_s + i) & (kNumShards - 1);
-            auto& pv = scratch.packed[s];
-            auto& bv = scratch.big[s];
-            if (pv.empty() && bv.empty()) continue;
-            {
-                std::lock_guard<std::mutex> lock(shards[s].lock);
-                auto& sh = shards[s].map;
-                if (sh.empty()) sh.init(1024);
-                for (uint64_t e : pv) sh.add(e >> 24, e & PackedPairMap::kCntMask, true);
-                for (const auto& kv : bv) sh.add(kv.first, kv.second, true);
-            }
-            pv.clear();
-            bv.clear();
-        }
-        local.clear();
-    }
-};
 
 struct SpillFile {
     int fd = -1;
@@ -2521,11 +2694,12 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     long workers = 1;
     bool isolate_digits = false, ensure_unicode = true, verbose = false;
     PyObject* ag_obj = nullptr;
+    PyObject* mc_obj = nullptr;
     if (!parse_args({args, nargs, kwnames},
                     {{"max_piece_length", &max_len, 'u'}, {"isolate_digits", &isolate_digits, 'b'},
                      {"ensure_unicode", &ensure_unicode, 'b'}, {"workers", &workers, 'i'},
                      {"cache_mb", &cache_mb, 'u'}, {"verbose", &verbose, 'b'},
-                     {"anygram_config", &ag_obj, 'O'}}, 2)) return nullptr;
+                     {"anygram_config", &ag_obj, 'O'}, {"min_compressions", &mc_obj, 'O'}}, 2)) return nullptr;
     AnyGramConfig ag;
     if (ag_obj && ag_obj != Py_None) {
         unsigned long long fp = 0, dp = 0, xp = 0;
@@ -2548,16 +2722,28 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     std::vector<int64_t> sizes;
     if (!parse_int64_list(args[1], sizes)) return nullptr;
     if (sizes.empty()) return PyList_New(0);
+    std::vector<double> min_comps(sizes.size(), 0.0);
+    if (mc_obj && mc_obj != Py_None) {
+        if (!parse_double_list(mc_obj, min_comps)) return nullptr;
+        if (min_comps.size() != sizes.size())
+            return py_err(PyExc_ValueError, "min_compressions length must match max_vocab_sizes");
+    }
 
     constexpr size_t kStartSize = 512;
     constexpr double kGrowth = 1.5;
     constexpr size_t kMaxPackedVocab = (1u << 20) - 1;
     const int n_workers = std::clamp(int(workers), 1, 64);
     std::vector<size_t> grow_targets(sizes.size());
+    std::vector<uint8_t> comp_crossed(sizes.size(), 1);
     size_t grow_target = kNumBytes;
     for (size_t i = 0; i < sizes.size(); ++i) {
-        size_t ti = size_t(std::max<int64_t>(int64_t(kNumBytes), sizes[i] - int64_t(kNumMetaTokens)));
-        grow_targets[i] = ti <= kNumBytes ? kNumBytes : size_t(std::ceil(double(ti) * kGrowth));
+        if (sizes[i] <= 0 && min_comps[i] > 0.0) {
+            comp_crossed[i] = 0;
+            grow_targets[i] = kMaxPackedVocab;
+        } else {
+            size_t ti = size_t(std::max<int64_t>(int64_t(kNumBytes), sizes[i] - int64_t(kNumMetaTokens)));
+            grow_targets[i] = ti <= kNumBytes ? kNumBytes : size_t(std::ceil(double(ti) * kGrowth));
+        }
         grow_target = std::max(grow_target, grow_targets[i]);
     }
     if (grow_target > kMaxPackedVocab)
@@ -2599,19 +2785,23 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
 
     // Build initial 256 single-byte vocab with exact counts.
     PieceCounts keep;
-    keep.reserve(std::min(kMaxPackedVocab, size_t(double(grow_target) * kGrowth) + 256));
+    keep.reserve(std::min<size_t>(kStartSize * 16, std::max(kStartSize, grow_target)));
     std::vector<uint64_t> byte_cnt(256, 0);
     for (int t = 0; t < n_workers; ++t)
         for (size_t b = 0; b < 256; ++b) byte_cnt[b] += thr_b0[t][b];
-    for (size_t b = 0; b < 256; ++b)
+    uint64_t corpus_bytes = 0;
+    for (size_t b = 0; b < 256; ++b) {
+        corpus_bytes += byte_cnt[b];
         keep.emplace_back(std::string(1, static_cast<char>(b)), std::max<uint64_t>(1, byte_cnt[b]));
+    }
 
-    // Pure-byte targets (<= 256 pieces or max_piece_length < 2) are already exact after Round 0.
+    // Pure-byte targets (<= 256 pieces, empty corpus, or max_piece_length < 2) are already exact after Round 0.
     std::vector<PieceCounts> results(sizes.size());
     std::vector<uint8_t> exported(sizes.size(), 0);
     size_t remaining = sizes.size();
     for (size_t i = 0; i < sizes.size(); ++i) {
-        if (grow_targets[i] <= kNumBytes || max_len < 2) {
+        bool trivial_comp = (!ag.enabled() && sizes[i] <= 0 && min_comps[i] > 0.0 && min_comps[i] <= 1.0);
+        if (grow_targets[i] <= kNumBytes || max_len < 2 || corpus_bytes == 0 || trivial_comp) {
             results[i] = keep;
             exported[i] = 1;
             --remaining;
@@ -2711,22 +2901,87 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         pcs = std::move(clean);
     };
 
-    // Encode the full corpus with `vocab` into exact counts (and optionally a contiguous token stream).
-    // All three storage tiers (RAM / spill / stream) buffer into compact FlatBatches by batch index,
-    // eliminating per-document heap allocations and keeping the stream independent of thread scheduling.
+    // Unified three-tier unordered corpus scan (RAM LPT slabs / POSIX pread spill / streaming pipeline).
+    auto scan_corpus = [&](auto&& on_span, Progress* prog = nullptr) -> bool {
+        if (cache.cached()) {
+            std::atomic<size_t> next_i{0};
+            std::atomic<bool> io_err{false};
+            const size_t nc = cache.n_chunks();
+            {
+                AllowThreads gil;
+                run_threads(n_workers, [&](int tid) {
+                    Segmentation seg;
+                    Ids ids;
+                    if (cache.in_ram) {
+                        for (size_t lo = next_i.fetch_add(32, std::memory_order_relaxed); lo < nc;
+                             lo = next_i.fetch_add(32, std::memory_order_relaxed)) {
+                            for (size_t i = lo, hi = std::min(nc, lo + 32); i < hi; ++i) {
+                                const auto& rc = cache.ram_chunks[cache.chunk_order[i]];
+                                on_span(cache.slabs[rc.slab].data() + rc.off, rc.len, tid, seg, ids);
+                            }
+                        }
+                    } else {
+                        cache.for_each_spill_batch(next_i, io_err,
+                                                   [&](size_t, size_t lo, size_t hi, uint64_t base_off,
+                                                       size_t, const uint8_t* rbuf) {
+                            for (size_t i = lo; i < hi; ++i) {
+                                size_t off = size_t(cache.spill_offs[i] - base_off);
+                                size_t len = size_t(cache.spill_offs[i + 1] - cache.spill_offs[i]);
+                                if (len > 0) on_span(rbuf + off, len, tid, seg, ids);
+                            }
+                        });
+                    }
+                });
+            }
+            if (io_err.load()) {
+                PyErr_SetString(PyExc_OSError, "failed reading temporary spill file");
+                return false;
+            }
+            return true;
+        }
+        return feed_texts_pipeline(texts, isolate_digits, n_workers,
+                                   [&](const std::vector<std::string>& batch, int tid) {
+            thread_local Segmentation seg;
+            thread_local Ids ids;
+            for (const auto& sp : batch) {
+                if (!sp.empty()) on_span(reinterpret_cast<const uint8_t*>(sp.data()), sp.size(), tid, seg, ids);
+            }
+        }, prog) == 0;
+    };
+
+    // Encode the full corpus with `vocab` into exact counts, optionally producing a contiguous token
+    // stream (`out`), returning the built trie (`out_trie`), or accumulating exact self-consistent
+    // document-level 1st-order LOO log-counts (`out_phi_loo`) in the same single pass. All three
+    // storage tiers share one deterministic pass independent of thread scheduling.
     auto encode_stream = [&](const PieceCounts& vocab, TokenStream* out, std::vector<uint64_t>& counts,
-                             DoubleArrayTrie* out_trie = nullptr) -> bool {
+                             DoubleArrayTrie* out_trie = nullptr,
+                             std::vector<double>* out_phi_loo = nullptr) -> bool {
         const size_t Vn = vocab.size(), nc = cache.n_chunks();
+        const bool want_phi = (out_phi_loo != nullptr);
         DoubleArrayTrie enc_trie;
         {
             AllowThreads gil;
             build_vocab_trie(vocab, enc_trie);
         }
         std::vector<std::vector<uint64_t>> thr_cnt(n_workers, std::vector<uint64_t>(Vn, 0));
+        std::vector<std::vector<uint32_t>> thr_df1(want_phi ? n_workers : 0);
+        std::vector<PackedPairMap> thr_cd(want_phi ? n_workers : 0);
+        std::vector<ShardedPackedPairs::FlushScratch> thr_cd_scratch(want_phi ? n_workers : 0);
+        std::vector<std::vector<std::pair<uint32_t, uint64_t>>> thr_huge(want_phi ? n_workers : 0);
+        ShardedPackedPairs cd_table;
+        constexpr size_t kCdLocalCap = 1u << 14;
+        if (want_phi) {
+            for (int t = 0; t < n_workers; ++t) {
+                thr_df1[t].assign(Vn, 0);
+                thr_cd[t].init(kCdLocalCap);
+            }
+        }
         auto encode_span = [&](const uint8_t* ptr, size_t len, std::vector<uint32_t>* toks,
-                               uint64_t* tcnt, Segmentation& seg, Ids& ids) -> size_t {
+                               uint64_t* tcnt, int tid, std::vector<uint32_t>& doc_ids,
+                               Segmentation& seg, Ids& ids) -> size_t {
             constexpr size_t kWin = 16u << 20;
             size_t emitted = 0;
+            if (want_phi) doc_ids.clear();
             for (size_t pos = 0; pos < len;) {
                 const int32_t clen = int32_t(std::min(kWin, len - pos));
                 const bool last = (pos + size_t(clen) == len);
@@ -2744,37 +2999,65 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                         dst[j] = id;
                         tcnt[id] += 1;
                     }
+                } else if (want_phi) {
+                    const size_t m = ids.size(), old = doc_ids.size();
+                    doc_ids.resize(old + m);
+                    for (size_t j = 0; j < m; ++j) {
+                        const uint32_t id = uint32_t(ids[j]);
+                        doc_ids[old + j] = id;
+                        tcnt[id] += 1;
+                    }
                 } else {
                     for (int32_t id : ids) tcnt[id] += 1;
                 }
                 emitted += ids.size();
                 pos += size_t(used);
             }
+            if (want_phi && !doc_ids.empty()) {
+                std::sort(doc_ids.begin(), doc_ids.end());
+                uint32_t* tdf1 = thr_df1[tid].data();
+                PackedPairMap& tcd = thr_cd[tid];
+                auto& tscr = thr_cd_scratch[tid];
+                auto& thuge = thr_huge[tid];
+                for (size_t i = 0, dn = doc_ids.size(); i < dn;) {
+                    const uint32_t w = doc_ids[i];
+                    size_t j = i + 1;
+                    while (j < dn && doc_ids[j] == w) ++j;
+                    const uint64_t cd = uint64_t(j - i);
+                    if (cd == 1) {
+                        tdf1[w] += 1;
+                    } else if (cd < (1u << 20)) {
+                        if (tcd.count + 512 > tcd.grow_limit) cd_table.flush_local<true>(tcd, tscr, tid);
+                        tcd.add((uint64_t(w) << 20) | cd, 1, false);
+                    } else {
+                        thuge.emplace_back(w, cd);
+                    }
+                    i = j;
+                }
+            }
             return emitted;
         };
-        struct FlatBatch { std::vector<uint32_t> toks, lens; };
-        constexpr size_t kRamBatch = 256;
-        const size_t n_ram_batches = (nc + kRamBatch - 1) / kRamBatch;
-        std::vector<FlatBatch> batches(out ? (cache.in_ram ? n_ram_batches : cache.in_spill ? cache.spill_batches.size() : 0) : 0);
-        std::atomic<size_t> next_i{0};
-        std::atomic<bool> io_err{false};
-        if (cache.cached()) {
-            {
-                AllowThreads gil;
-                run_threads(n_workers, [&](int tid) {
-                    uint64_t* tcnt = thr_cnt[tid].data();
-                    Segmentation seg;
-                    Ids ids;
-                    if (cache.in_ram) {
-                        if (!out) {
-                            for (size_t lo = next_i.fetch_add(32, std::memory_order_relaxed); lo < nc;
-                                 lo = next_i.fetch_add(32, std::memory_order_relaxed)) {
-                                for (size_t i = lo, hi = std::min(nc, lo + 32); i < hi; ++i) {
-                                    const auto& rc = cache.ram_chunks[cache.chunk_order[i]];
-                                    encode_span(cache.slabs[rc.slab].data() + rc.off, rc.len, nullptr, tcnt, seg, ids);
-                                }
-                            }
-                        } else {
+        if (!out) {
+            if (!scan_corpus([&](const uint8_t* ptr, size_t len, int tid, Segmentation& seg, Ids& ids) {
+                thread_local std::vector<uint32_t> doc_ids;
+                encode_span(ptr, len, nullptr, thr_cnt[tid].data(), tid, doc_ids, seg, ids);
+            })) return false;
+        } else {
+            struct FlatBatch { std::vector<uint32_t> toks, lens; };
+            constexpr size_t kRamBatch = 256;
+            const size_t n_ram_batches = (nc + kRamBatch - 1) / kRamBatch;
+            std::vector<FlatBatch> batches(cache.in_ram ? n_ram_batches : cache.in_spill ? cache.spill_batches.size() : 0);
+            if (cache.cached()) {
+                std::atomic<size_t> next_i{0};
+                std::atomic<bool> io_err{false};
+                {
+                    AllowThreads gil;
+                    run_threads(n_workers, [&](int tid) {
+                        uint64_t* tcnt = thr_cnt[tid].data();
+                        std::vector<uint32_t> doc_ids;
+                        Segmentation seg;
+                        Ids ids;
+                        if (cache.in_ram) {
                             for (size_t bi = next_i.fetch_add(1, std::memory_order_relaxed); bi < n_ram_batches;
                                  bi = next_i.fetch_add(1, std::memory_order_relaxed)) {
                                 const size_t lo = bi * kRamBatch, hi = std::min(nc, lo + kRamBatch);
@@ -2786,62 +3069,58 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                                 for (size_t i = lo; i < hi; ++i) {
                                     const auto& rc = cache.ram_chunks[i];
                                     fb.lens.push_back(uint32_t(encode_span(
-                                        cache.slabs[rc.slab].data() + rc.off, rc.len, &fb.toks, tcnt, seg, ids)));
+                                        cache.slabs[rc.slab].data() + rc.off, rc.len, &fb.toks, tcnt, tid, doc_ids,
+                                        seg, ids)));
                                 }
                             }
+                        } else {
+                            cache.for_each_spill_batch(next_i, io_err,
+                                                       [&](size_t bi, size_t lo, size_t hi, uint64_t base_off,
+                                                           size_t span_len, const uint8_t* rbuf) {
+                                auto& fb = batches[bi];
+                                fb.toks.reserve(span_len / 3 + (hi - lo) * 4);
+                                fb.lens.reserve(hi - lo);
+                                for (size_t i = lo; i < hi; ++i) {
+                                    size_t off = size_t(cache.spill_offs[i] - base_off);
+                                    size_t len = size_t(cache.spill_offs[i + 1] - cache.spill_offs[i]);
+                                    size_t n_tok = len ? encode_span(rbuf + off, len, &fb.toks,
+                                                                     tcnt, tid, doc_ids, seg, ids) : 0;
+                                    fb.lens.push_back(uint32_t(n_tok));
+                                }
+                            });
                         }
-                    } else if (cache.in_spill) {
-                        cache.for_each_spill_batch(next_i, io_err,
-                                                   [&](size_t bi, size_t lo, size_t hi, uint64_t base_off,
-                                                       size_t span_len, const uint8_t* rbuf) {
-                            FlatBatch* fb = out ? &batches[bi] : nullptr;
-                            if (fb) {
-                                fb->toks.reserve(span_len / 3 + (hi - lo) * 4);
-                                fb->lens.reserve(hi - lo);
-                            }
-                            for (size_t i = lo; i < hi; ++i) {
-                                size_t off = size_t(cache.spill_offs[i] - base_off);
-                                size_t len = size_t(cache.spill_offs[i + 1] - cache.spill_offs[i]);
-                                size_t n_tok = len ? encode_span(rbuf + off, len, fb ? &fb->toks : nullptr,
-                                                                 tcnt, seg, ids) : 0;
-                                if (fb) fb->lens.push_back(uint32_t(n_tok));
-                            }
-                        });
-                    }
-                });
-            }
-            if (io_err.load()) {
-                PyErr_SetString(PyExc_OSError, "failed reading temporary spill file");
-                return false;
-            }
-        } else {
-            std::mutex mu;
-            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
-                                         [&](const std::vector<std::string>& batch, int tid, size_t bidx) {
-                FlatBatch fb;
-                if (out) {
+                    });
+                }
+                if (io_err.load()) {
+                    PyErr_SetString(PyExc_OSError, "failed reading temporary spill file");
+                    return false;
+                }
+            } else {
+                std::mutex mu;
+                int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
+                                             [&](const std::vector<std::string>& batch, int tid, size_t bidx) {
+                    FlatBatch fb;
                     size_t est_bytes = 0;
                     for (const auto& sp : batch) est_bytes += sp.size();
                     fb.toks.reserve(est_bytes / 3 + batch.size() * 4);
                     fb.lens.reserve(batch.size());
-                }
-                Segmentation seg;
-                Ids ids;
-                for (const auto& sp : batch) {
-                    if (sp.empty()) continue;
-                    size_t n_tok = encode_span(reinterpret_cast<const uint8_t*>(sp.data()), sp.size(),
-                                               out ? &fb.toks : nullptr, thr_cnt[tid].data(), seg, ids);
-                    if (out && n_tok > 0) fb.lens.push_back(uint32_t(n_tok));
-                }
-                if (out && !fb.lens.empty()) {
-                    std::lock_guard<std::mutex> lk(mu);
-                    if (bidx >= batches.size()) batches.resize(bidx + 1);
-                    batches[bidx] = std::move(fb);
-                }
-            });
-            if (rc != 0) { if (out) { out->tokens.clear(); out->lens.clear(); } return false; }
-        }
-        if (out) {
+                    std::vector<uint32_t> doc_ids;
+                    Segmentation seg;
+                    Ids ids;
+                    for (const auto& sp : batch) {
+                        if (sp.empty()) continue;
+                        size_t n_tok = encode_span(reinterpret_cast<const uint8_t*>(sp.data()), sp.size(),
+                                                   &fb.toks, thr_cnt[tid].data(), tid, doc_ids, seg, ids);
+                        if (n_tok > 0) fb.lens.push_back(uint32_t(n_tok));
+                    }
+                    if (!fb.lens.empty()) {
+                        std::lock_guard<std::mutex> lk(mu);
+                        if (bidx >= batches.size()) batches.resize(bidx + 1);
+                        batches[bidx] = std::move(fb);
+                    }
+                });
+                if (rc != 0) { out->tokens.clear(); out->lens.clear(); return false; }
+            }
             AllowThreads gil;
             const size_t nb = batches.size();
             std::vector<size_t> toff(nb + 1, 0), loff(nb + 1, 0);
@@ -2866,28 +3145,81 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         counts.assign(Vn, 0);
         for (int t = 0; t < n_workers; ++t)
             for (size_t id = 0; id < Vn; ++id) counts[id] += thr_cnt[t][id];
+        if (want_phi) {
+            AllowThreads gil;
+            for (int t = 0; t < n_workers; ++t)
+                if (!thr_cd[t].empty()) cd_table.flush_local<true>(thr_cd[t], thr_cd_scratch[t], t);
+            std::vector<PackedPairMap>().swap(thr_cd);
+            std::vector<ShardedPackedPairs::FlushScratch>().swap(thr_cd_scratch);
+            std::vector<int64_t> phi_acc(Vn, 0);
+            parallel_for(kNumShards, n_workers, [&](size_t s, int) {
+                auto& sh = cd_table.shards[s].map;
+                if (sh.empty()) return;
+                sh.for_each([&](uint64_t key40, uint64_t ndocs) {
+                    const uint32_t w = uint32_t(key40 >> 20);
+                    const uint64_t cd = key40 & 0xFFFFFu;
+                    const uint64_t cm = counts[w] > cd ? (counts[w] - cd) : 0;
+                    phi_acc[w] += int64_t(ndocs) * q1e6(double(cd) * std::log(double(cm) + kLooEps));
+                });
+                std::vector<uint64_t>().swap(sh.table);
+                sh.overflow.clear();
+                sh.count = 0;
+            });
+            for (int t = 0; t < n_workers; ++t) {
+                for (const auto& [w, cd] : thr_huge[t]) {
+                    const uint64_t cm = counts[w] > cd ? (counts[w] - cd) : 0;
+                    phi_acc[w] += q1e6(double(cd) * std::log(double(cm) + kLooEps));
+                }
+            }
+            out_phi_loo->assign(Vn, 0.0);
+            parallel_for(Vn, n_workers, [&](size_t id, int) {
+                uint64_t d1 = 0;
+                for (int t = 0; t < n_workers; ++t) d1 += thr_df1[t][id];
+                double p = double(phi_acc[id]) * 1e-6;
+                if (d1 > 0) {
+                    const uint64_t cm1 = counts[id] > 1 ? (counts[id] - 1) : 0;
+                    p += double(d1) * std::log(double(cm1) + kLooEps);
+                }
+                (*out_phi_loo)[id] = p;
+            });
+        }
         if (out_trie) *out_trie = std::move(enc_trie);
         return true;
     };
 
-    // High-order deletion-loss pruning via any-gram from vocab.size() down to `target` (GIL held).
-    auto anygram_prune = [&](PieceCounts vocab, size_t target, Progress* prog, bool& py_ok) -> PieceCounts {
-        TokenStream stream;
+    // Unified 2-round constrained high-order pruner solving:
+    //   min BPB-n(V)   s.t.   |V| <= target (if target > 0),  B/Tok(V) >= min_comp (if min_comp > 0).
+    // Uses the single KKT dual solver `solve_prune` with the trie nested-split conservative upper bound.
+    auto anygram_prune = [&](PieceCounts vocab, size_t target, double min_comp, Progress* prog,
+                             bool& py_ok) -> PieceCounts {
         std::vector<uint64_t> counts;
-        if (vocab.size() > target) {
+        bool counts_fresh = false;
+        constexpr int kMaxRounds = 2;
+
+        for (int rnd = 0; rnd < kMaxRounds; ++rnd) {
+            TokenStream stream;
             DoubleArrayTrie enc_trie;
             if (!encode_stream(vocab, &stream, counts, &enc_trie)) { py_ok = false; return {}; }
+            counts_fresh = true;
             if (stream.lens.empty()) return vocab;
-            const size_t Vn = vocab.size(), need_del = Vn - target;
+            const size_t Vn = vocab.size();
+            const uint64_t cur_tok = uint64_t(stream.tokens.size());
+            if (rnd > 0 && min_comp > 0.0 && double(corpus_bytes) / double(cur_tok) <= min_comp &&
+                (target == 0 || Vn <= target)) {
+                enc_trie.reset();
+                break;
+            }
             double total_cnt = 0.0;
             for (size_t id = 0; id < Vn; ++id) {
                 vocab[id].second = (vocab[id].first.size() == 1) ? std::max<uint64_t>(1, counts[id]) : counts[id];
                 total_cnt += double(vocab[id].second);
             }
             const double log_tot = std::log(std::max(total_cnt, 1.0));
+            std::vector<int32_t> word_node(Vn, -1);
             for (size_t id = 0; id < Vn; ++id) {
                 int32_t node = 0;
                 for (uint8_t b : vocab[id].first) node = enc_trie.step<false>(node, b);
+                word_node[id] = node;
                 if (node >= 0) {
                     double sc = (counts[id] > 0 || vocab[id].first.size() == 1)
                                     ? (std::log(double(vocab[id].second)) - log_tot)
@@ -2903,7 +3235,6 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             parallel_for(multi.size(), n_workers, [&](size_t j, int) {
                 alt_viterbi_split(enc_trie, vocab[multi[j]].first, cand_splits[j]);
             });
-            enc_trie.reset();
 
             std::vector<uint32_t> sw, stoks, soffs;
             sw.reserve(multi.size());
@@ -2938,37 +3269,46 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             std::vector<uint32_t>().swap(stream.tokens);
             std::vector<uint32_t>().swap(stream.lens);
             if (!ok) {
+                enc_trie.reset();
                 if (verbose)
                     std::fprintf(stderr, "[Prune] any-gram scoring failed; falling back to unigram_prune\n");
                 AllowThreads gil;
-                auto out = unigram_prune(std::move(vocab), {int64_t(target + kNumMetaTokens)}, size_t(max_len),
-                                         n_workers, true, prog);
+                const int64_t fb_k = target > 0 ? int64_t(target + kNumMetaTokens)
+                                                : std::numeric_limits<int64_t>::max();
+                auto out = unigram_prune(std::move(vocab), {fb_k}, size_t(max_len), n_workers, true, prog,
+                                         min_comp, corpus_bytes);
                 return out.empty() ? PieceCounts{} : std::move(out[0]);
             }
-            std::vector<size_t> ord(ncand);
-            std::iota(ord.begin(), ord.end(), 0);
-            auto qkey = [&](size_t i) -> int64_t {
-                return std::llround(std::clamp(-(lg[i] + rg[i]) * 1e6, -4e18, 4e18));
-            };
-            std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) {
-                int64_t la = qkey(a), lb = qkey(b);
-                if (la != lb) return la < lb;
-                const auto &pa = vocab[sw[a]].first, &pb = vocab[sw[b]].first;
-                return pa.size() != pb.size() ? pa.size() < pb.size() : pa < pb;
-            });
+
             std::vector<uint8_t> dead(Vn, 0);
             size_t ndel = 0;
-            for (size_t id = 0; id < Vn && ndel < need_del; ++id)
+            for (size_t id = 0; id < Vn; ++id)
                 if (vocab[id].first.size() > 1 && counts[id] == 0) { dead[id] = 1; ++ndel; }
-            for (size_t j = 0; j < ncand && ndel < need_del; ++j)
-                if (uint32_t w = sw[ord[j]]; !dead[w] && cc[ord[j]] > 0) { dead[w] = 1; ++ndel; }
+            std::vector<double> dnll(ncand), dtok(ncand);
+            for (size_t i = 0; i < ncand; ++i) {
+                dnll[i] = -(lg[i] + rg[i]);
+                dtok[i] = double(soffs[i + 1] - soffs[i] - 1) * double(cc[i]);
+            }
+            const int rem = kMaxRounds - rnd;
+            const size_t eff_need = (target > 0 && Vn > target + ndel) ? (Vn - target - ndel) : 0;
+            const size_t step_need = (eff_need + size_t(rem) - 1) / size_t(rem);
+            const double bud = (min_comp > 0.0)
+                                   ? std::max(0.0, double(corpus_bytes) / min_comp - double(cur_tok))
+                                   : std::numeric_limits<double>::infinity();
+            const double rbud = bud / double(rem);
+            auto sel = solve_prune(enc_trie, word_node, vocab, sw, dnll, dtok, step_need, rbud, false, n_workers);
+            enc_trie.reset();
+            for (size_t s : sel)
+                if (uint32_t w = sw[s]; !dead[w]) { dead[w] = 1; ++ndel; }
+            if (ndel == 0) break;
             PieceCounts next;
             next.reserve(Vn - ndel);
             for (size_t id = 0; id < Vn; ++id)
                 if (!dead[id]) next.push_back(std::move(vocab[id]));
             vocab = std::move(next);
+            counts_fresh = false;
         }
-        if (!encode_stream(vocab, nullptr, counts)) { py_ok = false; return {}; }
+        if (!counts_fresh && !encode_stream(vocab, nullptr, counts)) { py_ok = false; return {}; }
         PieceCounts out;
         out.reserve(vocab.size());
         for (size_t id = 0; id < vocab.size(); ++id) {
@@ -2977,26 +3317,46 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                 out.emplace_back(std::move(vocab[id].first), single ? std::max<uint64_t>(1, counts[id]) : counts[id]);
         }
         AllowThreads gil;
-        auto pruned = unigram_prune(std::move(out), {int64_t(target + kNumMetaTokens)}, size_t(max_len), n_workers, true);
+        const int64_t cap_k = target > 0 ? int64_t(target + kNumMetaTokens)
+                                         : std::numeric_limits<int64_t>::max();
+        auto pruned = unigram_prune(std::move(out), {cap_k}, size_t(max_len), n_workers, true);
         return pruned.empty() ? PieceCounts{} : std::move(pruned[0]);
     };
 
     auto export_from = [&](PieceCounts snap, const std::vector<size_t>& due) -> bool {
         if (due.empty()) return true;
         strip_incomplete_utf8(snap);
+        std::vector<double> snap_phi;
+        if (!ag.enabled() && corpus_bytes > 0 && max_len >= 2) {
+            std::vector<uint64_t> counts;
+            if (!encode_stream(snap, nullptr, counts, nullptr, &snap_phi)) return false;
+            for (size_t id = 0; id < snap.size(); ++id)
+                snap[id].second = (snap[id].first.size() == 1) ? std::max<uint64_t>(1, counts[id]) : counts[id];
+        }
         for (size_t k = 0; k < due.size(); ++k) {
             const size_t idx = due[k];
-            const size_t target = size_t(std::max<int64_t>(int64_t(kNumBytes), sizes[idx] - int64_t(kNumMetaTokens)));
-            Progress prog("Prune (K=" + std::to_string(sizes[idx]) + ")", verbose);
+            const double mc = min_comps[idx];
+            const size_t target = (sizes[idx] > 0)
+                                      ? size_t(std::max<int64_t>(int64_t(kNumBytes), sizes[idx] - int64_t(kNumMetaTokens)))
+                                      : 0;
+            char cbuf[32];
+            std::snprintf(cbuf, sizeof(cbuf), "%.2f", mc);
+            std::string plabel = "Prune (";
+            if (sizes[idx] > 0) plabel += "K=" + std::to_string(sizes[idx]);
+            if (mc > 0.0) plabel += (sizes[idx] > 0 ? ", " : "") + std::string("C>=") + cbuf;
+            plabel += ")";
+            Progress prog(plabel, verbose);
             PieceCounts src = (k + 1 == due.size()) ? std::move(snap) : snap;
-            if (ag.enabled() && target > kNumBytes && max_len >= 2) {
+            if (ag.enabled() && (target == 0 || target > kNumBytes) && max_len >= 2) {
                 bool py_ok = true;
-                results[idx] = anygram_prune(std::move(src), target, &prog, py_ok);
+                results[idx] = anygram_prune(std::move(src), target, mc, &prog, py_ok);
                 if (!py_ok) return false;
                 prog.result = results[idx].size();
             } else {
                 AllowThreads gil;
-                auto out = unigram_prune(std::move(src), {sizes[idx]}, size_t(max_len), n_workers, true, &prog);
+                const int64_t req_k = sizes[idx] > 0 ? sizes[idx] : std::numeric_limits<int64_t>::max();
+                auto out = unigram_prune(std::move(src), {req_k}, size_t(max_len), n_workers, true, &prog,
+                                         mc, corpus_bytes, snap_phi.empty() ? nullptr : &snap_phi);
                 if (!out.empty()) {
                     prog.result = out[0].size();
                     results[idx] = std::move(out[0]);
@@ -3027,6 +3387,9 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
 
     while (remaining > 0) {
         ++round_num;
+        grow_target = kNumBytes;
+        for (size_t i = 0; i < sizes.size(); ++i)
+            if (!exported[i]) grow_target = std::max(grow_target, grow_targets[i]);
         const bool need_more = growing && (keep.size() < grow_target);
         if (!need_more) {
             growing = false;
@@ -3102,69 +3465,28 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
 
         std::string label = need_more ? ("Merge R" + std::to_string(round_num) + " (V=" + std::to_string(V) + ")")
                                       : ("Final Sync (V=" + std::to_string(V) + ")");
-        if (cache.cached()) {
+        if (need_more) {
+            for (int t = 0; t < n_workers; ++t) {
+                if (thr_loc[t].table.size() != local_cap) thr_loc[t].init(local_cap);
+                else thr_loc[t].clear();
+            }
+        }
+        {
             Progress prog(label, verbose);
-            std::atomic<bool> io_err{false};
-            {
+            if (!scan_corpus([&](const uint8_t* ptr, size_t len, int tid, Segmentation& seg, Ids& ids) {
+                process_span(ptr, len, thr_tok[tid].data(), thr_loc[tid], thr_scratch[tid], tid, seg, ids, need_more);
+            }, &prog)) return nullptr;
+            if (need_more) {
                 AllowThreads gil;
-                std::atomic<size_t> next_i{0};
                 run_threads(n_workers, [&](int tid) {
-                    uint64_t* tcnt = thr_tok[tid].data();
-                    PackedPairMap& loc = thr_loc[tid];
-                    auto& scratch = thr_scratch[tid];
-                    if (need_more) {
-                        if (loc.table.size() != local_cap) loc.init(local_cap);
-                        else loc.clear();
-                    }
-                    Segmentation seg;
-                    Ids ids;
-                    const size_t nc = cache.n_chunks();
-                    if (cache.in_ram) {
-                        for (size_t lo = next_i.fetch_add(32, std::memory_order_relaxed); lo < nc;
-                             lo = next_i.fetch_add(32, std::memory_order_relaxed)) {
-                            for (size_t i = lo, hi = std::min(nc, lo + 32); i < hi; ++i) {
-                                const auto& rc = cache.ram_chunks[cache.chunk_order[i]];
-                                process_span(cache.slabs[rc.slab].data() + rc.off, rc.len, tcnt, loc, scratch, tid,
-                                             seg, ids, need_more);
-                            }
-                        }
-                    } else {
-                        cache.for_each_spill_batch(next_i, io_err,
-                                                   [&](size_t, size_t lo, size_t hi, uint64_t base_off,
-                                                       size_t, const uint8_t* rbuf) {
-                            for (size_t i = lo; i < hi; ++i) {
-                                size_t off = size_t(cache.spill_offs[i] - base_off);
-                                size_t len = size_t(cache.spill_offs[i + 1] - cache.spill_offs[i]);
-                                if (len > 0) process_span(rbuf + off, len, tcnt, loc, scratch, tid, seg, ids, need_more);
-                            }
-                        });
-                    }
-                    if (need_more && !loc.empty()) pair_table.flush_local(loc, scratch, tid);
+                    if (!thr_loc[tid].empty()) pair_table.flush_local(thr_loc[tid], thr_scratch[tid], tid);
                 });
             }
-            if (io_err.load()) return py_err(PyExc_OSError, "failed reading temporary spill file");
-        } else {
-            Progress prog(label, verbose);
-            int rc = feed_texts_pipeline(texts, isolate_digits, n_workers,
-                                         [&](const std::vector<std::string>& batch, int tid) {
-                uint64_t* tcnt = thr_tok[tid].data();
-                PackedPairMap& loc = thr_loc[tid];
-                auto& scratch = thr_scratch[tid];
-                thread_local Segmentation seg;
-                thread_local Ids ids;
-                if (need_more && loc.table.size() != local_cap) loc.init(local_cap);
-                for (const auto& s : batch) {
-                    if (!s.empty())
-                        process_span(reinterpret_cast<const uint8_t*>(s.data()), s.size(),
-                                     tcnt, loc, scratch, tid, seg, ids, need_more);
-                }
-                if (need_more && !loc.empty()) pair_table.flush_local(loc, scratch, tid);
-            }, &prog);
-            if (rc != 0) return nullptr;
         }
 
         // Reduce exact token counts & drop zero-count multi-byte ghosts (keeping original IDs for pair lookup).
         double total = 0.0;
+        uint64_t total_tok = 0;
         std::vector<uint64_t> exact_cnt(V, 0);
         {
             AllowThreads gil;
@@ -3174,8 +3496,19 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                 exact_cnt[id] = s;
             });
             for (size_t id = 0; id < V; ++id) {
+                total_tok += exact_cnt[id];
                 keep[id].second = (keep[id].first.size() == 1) ? std::max<uint64_t>(1, exact_cnt[id]) : exact_cnt[id];
                 total += double(keep[id].second);
+            }
+        }
+        const double cur_comp = total_tok ? double(corpus_bytes) / double(total_tok) : 1.0;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (!exported[i] && !comp_crossed[i] && cur_comp >= min_comps[i]) {
+                comp_crossed[i] = 1;
+                grow_targets[i] = ag.enabled()
+                                      ? std::min(kMaxPackedVocab,
+                                                 std::max<size_t>(16384, size_t(std::ceil(double(V) * kGrowth * kGrowth * kGrowth))))
+                                      : V;
             }
         }
 
@@ -3184,8 +3517,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             std::vector<uint32_t>().swap(pmeta);
             std::vector<std::vector<uint64_t>>().swap(thr_tok);
             std::vector<uint64_t>().swap(exact_cnt);
-            if (!ag.enabled()) release_caches();
-            else release_grow_state();
+            release_grow_state();
             if (!export_from(std::move(final_vocab), due)) return false;
             release_caches();
             return true;
@@ -3256,10 +3588,12 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             if (keep[id].first.size() == 1 || keep[id].second > 0) next_keep.push_back(std::move(keep[id]));
         }
 
-        // Export any target whose 1.5*K threshold is first crossed at this round's V (or all if saturated).
+        // Export any target whose growth threshold is first crossed at this round's V (or all if saturated/capped).
         std::vector<size_t> due;
-        for (size_t i = 0; i < sizes.size(); ++i)
-            if (!exported[i] && (new_pieces.empty() || V >= grow_targets[i])) due.push_back(i);
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            bool hit_cap = new_pieces.empty() || (sizes[i] <= 0 && V >= kMaxPackedVocab);
+            if (!exported[i] && (hit_cap || (comp_crossed[i] && V >= grow_targets[i]))) due.push_back(i);
+        }
         if (!due.empty()) {
             if (new_pieces.empty() || due.size() == remaining) {
                 if (!finish_export(std::move(next_keep), due)) return nullptr;

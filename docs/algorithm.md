@@ -59,15 +59,24 @@ $$S^{\ast}(e) = \max_{0 \le s < e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Bi
 
 ## 3. 训练算法：Grow-and-Prune
 
-BytePiece 采用基于[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)的两阶段 **Grow-and-Prune** 最小熵训练算法：**Grow 阶段**从 256 个单字节起步，沿无截断的 $`1.5\times`$ 几何步长经多轮全语料确定性 Viterbi 切分与 1 阶合并熵损批量生长；**Prune 阶段**在首个满足 $`|V| \ge 1.5 K`$ 的生长节点处按删除熵损（1 阶或高阶 LOO 微扰）剪回目标词表 $`K`$。整个流程完全对称、无方向偏好、无人工预切分正则、无频次截断超参，且多档导出与单档独立训练严格逐位一致。
+BytePiece 采用基于[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)的两阶段 **Grow-and-Prune**（先批量生长、再精细剪枝）无监督训练算法：**Grow 阶段**从 256 个单字节起步，按 $`1.5\times`$ 几何步长经多轮全语料 Viterbi 切分与合并熵损批量吸收新词；**Prune 阶段**在词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合长词，导出最终词表。整个流程不依赖任何人工正则预切分，也没有频次截断阈值需要手工调参。
+
+为便于对照，下文统一记：词表为 $`V`$，词片 $`w, u, v \in V`$ 在全语料中的出现次数为 $`C_w`$，在第 $`d`$ 篇文档中的出现次数为 $`C_{d,w}`$，全语料切分后的总 token 数为 $`T = \sum_{x \in V} C_x`$，原始 UTF-8 总字节数为 $`B`$，并记 $`\phi(x) = x \ln x`$（约定 $`\phi(0) = 0`$）。
 
 ### 3.1 Grow 阶段目标：1 阶合并熵损
 
-设第 $`r`$ 轮的当前词表为 $`V_r`$（起点 $`V_0 = \{0, 1, \dots, 255\}`$），用当前词表对全语料做确定性全局 Viterbi 编码后，总词次为 $`T = \sum_{x \in V_r} C_x`$，全语料的经验负对数似然（NLL，单位：nat）为：
+用当前第 $`r`$ 轮词表 $`V_r`$（初始 $`V_0 = \{0, 1, \dots, 255\}`$）对全语料做确定性全局 Viterbi 切分后，以频率估计概率 $`p(x) = C_x / T`$，全语料的 1 阶经验负对数似然（NLL，以自然对数计，单位：nat）为：
 
-$$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum_{x \in V_r} C_x \ln C_x$$
+$$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum_{x \in V_r} C_x \ln C_x = \phi(T) - \sum_{x \in V_r} \phi(C_x)$$
 
-在当前切分流上，统计所有相邻 token 对 $`(u, v)`$ 的共现次数 $`C_{uv}`$（当 $`u = v`$ 时，对连续相同 token 段采用不重叠配对计数，保证 $`2 C_{uu} \le C_u`$）。若将 $`(u, v)`$ 合并为一个新词 $`w = u \circ v`$，有效合并次数为 $`f = \min(C_{uv}, C_u, C_v)`$（当 $`u = v`$ 时为 $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$），合并后总词次降为 $`T - f`$。记 $`\phi(x) = x \ln x`$（$`\phi(0) = 0`$），则 1 阶 NLL 下降量（合并熵损）为：
+将上式除以常数 $`B \ln 2`$ 即得每字节交叉熵 $`\text{BPB-1}`$（单位：bit/byte），因此最小化 $`\mathrm{NLL}_1`$ 严格等价于最小化 $`\text{BPB-1}`$。
+
+在当前切分流上，统计所有相邻 token 对 $`(u, v)`$ 的共现次数 $`C_{uv}`$（当 $`u = v`$ 时，对连续相同 token 段采用不重叠配对计数，如 `aaa` 记 1 次、保证 $`2 C_{uu} \le C_u`$）。假设将 $`(u, v)`$ 合并为一个新词 $`w = u \circ v`$，有效合并次数为 $`f = \min(C_{uv}, C_u, C_v)`$（当 $`u = v`$ 时为 $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$）。合并后：
+- 总 token 数由 $`T`$ 减少为 $`T - f`$；
+- 新增词 $`w`$ 的频次为 $`f`$；
+- 原词频次分别变为 $`C_u - f`$ 与 $`C_v - f`$（当 $`u = v`$ 时，$`C_u`$ 变为 $`C_u - 2f`$）。
+
+其余词的频次不变，因此合并带来的 1 阶 NLL 下降量（合并熵损，$`\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \mathrm{NLL}_1(V_r) - \mathrm{NLL}_1(V_r \cup \{w\})`$）可以精确写成：
 
 $$
 \Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases}
@@ -76,11 +85,11 @@ $$
 \end{cases}
 $$
 
-由于语料总字节数 $`N_0`$ 恒定，最大化 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ 直接等价于最小化每字节交叉熵（BPB）。在 $`f \ll C_u, C_v \ll T`$ 下取一阶泰勒展开，即得[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的经典近似：
+为了看清上式的统计直觉，在通常满足的 $`f \ll C_u, C_v \ll T`$ 条件下，对 $`\phi(x) = x \ln x`$ 作一阶泰勒展开 $`\phi(x) - \phi(x - f) \approx f \phi'(x) = f(\ln x + 1)`$，分别代入 $`T, C_u, C_v`$ 三项（常数项 $`1 - 1 - 1 = -1`$）：
 
-$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) \approx f \left(\ln \frac{f \cdot T}{C_u C_v} - 1\right) = f\big(\mathrm{PMI}(u, v) - 1\big)$$
+$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) \approx f(\ln T + 1) + f \ln f - f(\ln C_u + 1) - f(\ln C_v + 1) = f \left(\ln \frac{f \cdot T}{C_u C_v} - 1\right) = f\big(\mathrm{PMI}(u, v) - 1\big)$$
 
-这天然蕴含了“共现频次与点互信息 $`\mathrm{PMI} > 1`$”双重门控：词内部强绑定的字节/字对自动获得高正分，而跨越词边界的低互信息对（$`\mathrm{PMI} < 1`$）自动得到负分被拒之门外——无需任何人工正则预切分即可自动发现完整词语与跨行结构。
+其中 $`\mathrm{PMI}(u, v) = \ln \frac{p(u, v)}{p(u)\, p(v)} = \ln \frac{f \cdot T}{C_u C_v}`$ 是相邻对 $`(u, v)`$ 的**点互信息（Pointwise Mutual Information）**，衡量 $`u`$ 与 $`v`$ 的共现紧密程度远超独立随机组合的倍数。这正是[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)的核心结论——合并熵损天然自带“频次 $`f`$ 与凝聚度 $`\mathrm{PMI} > 1`$”双重门控：词内部强绑定的字节/字对自动获得高正分，跨越词边界的松散共现对（$`\mathrm{PMI} < 1`$）自动得到负分被拒之门外，因此无需任何人工正则预切分即可自动发现完整词语与跨行缩进结构。
 
 ### 3.2 Grow 阶段流程：几何生长与 6 态 UTF-8 合法前缀门控
 
@@ -89,10 +98,10 @@ $$\Delta\mathrm{NLL}_{\text{merge}}(u, v) \approx f \left(\ln \frac{f \cdot T}{C
 1. **第 0 轮（256 单字节稠密统计）**：不执行 Viterbi，直接单遍扫描原始字节流，用 $`256 \times 256`$ 稠密计数表求得全部 2 字节相邻对的频次与 $`\Delta\mathrm{NLL}_{\text{merge}}`$，选出前 256 个最高收益对加入词表（规模达 512）。
 2. **第 $`r`$ 轮（$`|V_r| < K_{\text{grow}}`$，批量几何步长 $`g = 1.5`$）**：
    - 用当前词表对全语料执行**单遍全局 Viterbi 解码**，在同一遍扫描中同步累加每个词的频次 $`C_x`$ 与所有相邻对频次 $`C_{uv}`$；
-   - 清理本轮 Viterbi 下频次归零的幽灵多字节词，得到存活词表 $`V_r^{\text{alive}}`$（将其记入已尝试集合不再重复添加；因其在任何相邻对中均未出现，直接移除不影响本轮统计）；
+   - 清理本轮 Viterbi 下频次归零的“幽灵”多字节词（即已被更优切分完全遮蔽、一次未被切出的词片），得到存活词表 $`V_r^{\text{alive}}`$（将其记入已尝试集合不再重复添加；因其在任何相邻对中均未出现，直接移除不影响本轮统计）；
    - 将满足 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) > 0`$ 且拼接长度 $`|u| + |v| \le L_{\max}`$ 的候选对按合并熵损、共现频次与字节字典序确定性降序排列，取前 $`\max(|V_r^{\text{alive}}| + 1, \lfloor 1.5 |V_r^{\text{alive}}| \rfloor) - |V_r^{\text{alive}}|`$ 个尚未尝试过的新词加入词表（不对 $`K_{\text{grow}}`$ 做硬截断）。
 3. **6 态 UTF-8 合法前缀门控（`ensure_unicode=True`）**：
-   多字节 UTF-8 字符（3 字节汉字、4 字节 Emoji）通过两两合并必然经历 2 字节或 3 字节的过渡前缀（例如 `E4` $`\to`$ `E4 B8` $`\to`$ `E4 B8 AD`）。为了既允许合法字符逐轮闭合、又彻底封杀跨字符残字节拼接（如 `续字节 + 合法字` 或 `合法字 + 半截字`），算法为每个词片预计算 6 态标记 $`k(w) \in \{0, 1, 2, 3, 4, 5\}`$：
+   多字节 UTF-8 字符（3 字节汉字、4 字节 Emoji）通过两两合并必然经历 2 字节或 3 字节的过渡前缀（例如汉字“中”的 UTF-8 编码为 `E4 B8 AD`，须经历 `E4` $`\to`$ `E4 B8` $`\to`$ `E4 B8 AD`）。为了既允许合法字符逐轮闭合、又彻底封杀跨字符残字节拼接（如 `续字节 + 合法字` 或 `合法字 + 半截字`），算法为每个词片预计算 6 态标记 $`k(w) \in \{0, 1, 2, 3, 4, 5\}`$：
    - $`k = 0`$（`COMPLETE`）：合法完整 UTF-8 串（含 ASCII 与完整多字节字符/词）；
    - $`k = 1`$（`CONT`）：单个 UTF-8 续字节（`0x80`～`0xBF`）；
    - $`k = 2, 3, 4`$（`NEED1 / NEED2 / NEED3`）：单个合法多字节字符的真前缀，尚缺 $`k - 1`$ 个续字节闭合；
@@ -104,47 +113,97 @@ $$(k(u) = 0 \;\wedge\; k(v) = 0) \;\;\vee\;\; (2 \le k(u) \le 4 \;\wedge\; k(v) 
 
 4. **沿途分叉与末轮同步**：每个目标 $`K_i`$ 在词表规模首次满足 $`|V_r| \ge K_{\text{grow}, i}`$ 的节点处导出——直接复用该节点已算出的全语料 Viterbi 频次（若最高档的最后一轮新词尚未经过重切分同步，则先执行一次不计相邻对的纯 Viterbi 频次同步再导出）。导出前若 `ensure_unicode=True`，剔除极少数仍未闭合的过渡前缀（$`k(w) \neq 0`$ 的多字节项），并将其频次守恒加回对应的单字节词片。
 
-### 3.3 Prune 阶段（1 阶）：删除熵损与多档导出
+### 3.3 Prune 阶段（1 阶）：文档级留一法与删除熵损
 
-两两自底向上合并在 Grow 阶段不可避免会产生少量过渡中间块（如 3 字节汉字的前 2 字节或长词中间片段），即便完整长词已生成，只要罕见语境中尚余几次出现，它们仍会占用词表名额。通过在**首个满足 $`|V_t| \ge \lceil 1.5 K_i \rceil`$ 的几何生长节点**拿到该词表的全语料 Viterbi 频次，再进入 **Prune 阶段**执行 1 阶删除熵损剪枝，即可彻底清除过渡残片并导出目标词表 $`K_i`$。由于主线生长轨迹与具体目标尺寸解耦，多档训练 `[200k, 150k, 100k, 50k]` 只需在主线每轮跨过 $`1.5 K_i`$ 时顺路复用本轮已算出的频次分叉剪枝，**零额外语料扫描即可保证每一档与各自独立单训 100% 逐位一致**：
+两两自底向上合并在 Grow 阶段不可避免会产生两类多余词片：一是**过渡中间块**（如长词的局部片段，在完整词形成后仅在罕见语境残余几次出现）；二是**单文档过拟合词**（例如某篇日志反复出现 50 次 `实验编号1024`，样本内总频次看似很高，但出了这篇文档就再也不会出现）。
 
-1. **死词消除（`drop_dead`）**：用当前词表 $`V`$ 构建 Unigram 模型 $`s(w) = \ln C_w - \ln \sum_{w' \in V} C_{w'}`$，对每个词片自身做 Viterbi 分词；若 $`w`$ 的最优切分不是它本身（即存在 $`w = u_1 \circ u_2 \circ \cdots`$ 使得 $`\prod_i p(u_i) > p(w)`$），说明它永远不会被切出来，将其移除并回流频次，迭代直至收敛。
-2. **删除熵损二分精选（$`|V| \to K`$）**：当词表数 $`|V| > K`$ 时，每轮按**删除该词导致的全局 NLL 增量 $`\Delta\mathrm{NLL}_{\text{del}}(w)`$** 降序保留前 $`\max(K, \lfloor |V| / 2 \rfloor)`$ 个，回流被删词频次并执行死词消除，直至 $`|V| \le K`$。
+为了同时识别这两类词片，Prune 阶段引入**文档级留一法（Document-level Leave-One-Out, LOO）**：在评估第 $`d`$ 篇文档上词 $`w`$ 的概率时，先从全局计数 $`C_w`$ 中扣除该文档自身的贡献 $`C_{d,w}`$，改用剩余语料的留一计数 $`C_w - C_{d,w} + \varepsilon`$（其中平滑常数 $`\varepsilon = 10^{-4}`$ 防止单文档词出现 $`\ln 0`$ 发散）。直观来看：
+- 对广泛出现在大量文档中的通用词，单篇文档占比极小，$`C_w - C_{d,w} \approx C_w`$，几乎不受影响；
+- 对只出现在单篇文档里的模板长串，$`C_w - C_{d,w} = 0`$，留一概率骤降，立刻暴露出零泛化价值。
 
-设当前总词次为 $`T = \sum_{w' \in V} C_{w'}`$、$`p_w = C_w / T`$；对每个多字节词 $`w`$，在禁用整词边的约束下求最优替代切分 $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$（子词 $`u`$ 重数 $`m_u`$，$`\sum_u m_u = k`$）。删除 $`w`$ 后总词次增至 $`T + (k - 1) C_w`$，对应的总 NLL 增量（1 阶删除熵损，单位：nat）为：
+在**首个满足 $`|V_t| \ge \lceil 1.5 K_i \rceil`$ 的几何生长节点**进入 Prune 阶段后（多档导出 `[200k, 150k, 100k, 50k]` 只需在主线跨过各 $`1.5 K_i`$ 时顺路分叉，零额外语料扫描即可保证每一档与单训 100% 逐位一致），算法交替执行两步：
 
-$$\Delta\mathrm{NLL}_{\text{del}}(w) = C_w \ln p_w + \big[T + (k - 1) C_w\big]\ln\Big(1 + (k - 1) p_w\Big) - \sum_{u} \Big[(C_u + m_u C_w)\ln(p_u + m_u p_w) - C_u \ln p_u\Big]$$
+1. **死词消除（`drop_dead`）**：用当前词表 $`V`$ 构建 Unigram 模型 $`s(w) = \ln(C_w / T)`$，对每个词片自身做 Viterbi 分词；若 $`w`$ 的最优切分不是它本身（即存在子词切分 $`w = u_1 \circ u_2 \circ \cdots`$ 使得 $`\prod_i p(u_i) > p(w)`$），说明它在任何文本中都永远不会被切出来，将其移除并将频次按最优切分回流给子词，迭代直至收敛。
+2. **删除熵损剪枝（$`|V| \to K`$）**：衡量删除单个多字节词 $`w`$ 会使全局 NLL 上升多少（删除熵损越大说明该词越重要；若为负数则说明删除该词反而降低留一交叉熵）。
 
-单字节恒取 $`+\infty`$ 优先保底，同分按频次、词长与字节字典序确定性决胜。
+下面推导删除词 $`w`$ 的精确 1 阶删除熵损。在禁用整词边的前提下，求 $`w`$ 的最优替代切分 $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$（$`k \ge 2`$，各子词 $`u`$ 出现重数 $`m_u`$，满足 $`\sum_u m_u = k`$）。删除 $`w`$ 后，原来 $`C_w`$ 次出现全部变为替代切分：总词次由 $`T`$ 增至 $`T' = T + (k - 1) C_w`$，每个子词 $`u`$ 的频次由 $`C_u`$ 增至 $`C_u + m_u C_w`$。
 
-### 3.4 Prune 阶段（高阶）：$`\text{BPB-}n`$ 与 LOO 删词微扰
+先看样本内 MLE 的全局 NLL 增量：
 
-#### $`\text{BPB-}n`$ 与 $`\text{BPB-}\infty`$ 的定义
+$$\Delta\mathrm{NLL}_{\text{MLE}}(w) = \mathrm{NLL}_1(V \setminus \{w\}) - \mathrm{NLL}_1(V) = \big[\phi(T') - \phi(T)\big] + \phi(C_w) - \sum_{u} \big[\phi(C_u + m_u C_w) - \phi(C_u)\big]$$
 
-传统分词器通常以等权压缩率（`B/Tok`）或 1 阶交叉熵（$`\text{BPB-1}`$）衡量词表好坏，但下游自回归大语言模型优化的是**给定前文上下文的下一个 token 条件概率**。为了在不训练完整神经网络的前提下衡量词表与下游 LLM 目标的契合度，我们引入高阶条件交叉熵指标 $`\text{BPB-}n`$（Bits Per Byte at order $`n`$）：
+现在将词 $`w`$ 自身在删词前的样本内贡献 $`\phi(C_w) = C_w \ln C_w`$ 替换为文档级留一贡献：
 
-设分词器 $`\tau`$ 将每篇文档 $`d`$（原始 UTF-8 字节长度为 $`L_d`$）确定性地切分为 token 序列 $`(x_1, x_2, \dots, x_{T_d})`$。先用 $`\tau`$ 对训练集分词，在其 token 序列上拟合一个词级 $`n`$-gram 统计语言模型 $`P^{(n)}`$（BytePiece 采用 [`any-gram`](https://github.com/bojone/any-gram) 的 Shrinkage-MKN 模型，支持任意有限阶 $`n \ge 1`$ 与无穷阶 $`n = \infty`$），再在留出测试集上计算每字节平均条件负对数似然（单位：bit/byte）：
+$$\Phi_{\text{LOO}}(w) = \sum_{d:\, C_{d,w} > 0} C_{d,w}\, \ln\big(C_w - C_{d,w} + \varepsilon\big), \qquad \delta\Phi(w) = \min\big(0,\, \Phi_{\text{LOO}}(w) - C_w \ln C_w\big)$$
+
+其中 $`\delta\Phi(w) \le 0`$ 就是词 $`w`$ 的文档级 LOO 修正量（通过单遍自洽直方图流扫算得，多轮剪枝中沿用初值避免重扫全语料；外部无语料 `Tokenizer(..., drop_dead=True)` 时取 $`\varepsilon = 0,\; \delta\Phi(w) = 0`$ 退化为纯 MLE）。记平滑总词次 $`\tilde{T} = T + \varepsilon |V|`$、平滑子词频次 $`\tilde{C}_u = C_u + \varepsilon`$，将 $`C_w \ln \tilde{T}`$ 与 $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ 配对提出以消除大数相减误差，即得精确的全局 1 阶文档级 LOO 删除熵损（单位：nat）：
+
+$$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) + \big[T + (k - 1) C_w\big]\ln\left(1 + \frac{(k - 1) C_w}{\tilde{T}}\right) - \sum_{u} \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]$$
+
+所有 256 个单字节恒取 $`+\infty`$ 保底保留。当 $`|V| > K`$ 时，每轮按上式（并结合 3.5 节约束求解器）逐轮减半至 $`\max(K, \lfloor |V| / 2 \rfloor)`$、回流频次并消除死词，到达 $`|V| \le K`$ 后再清光剩余 $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$ 的过拟合词。
+
+### 3.4 Prune 阶段（高阶）：$`\text{BPB-}n`$ 与高阶 LOO 删词微扰
+
+#### 为什么需要高阶指标 $`\text{BPB-}n`$ 与 $`\text{BPB-}\infty`$
+
+等权压缩率（`B/Tok`）和 1 阶交叉熵（$`\text{BPB-1}`$）都假设相邻 token 相互独立，但下游自回归大语言模型（LLM）优化的是**给定前文上下文的下一个 token 条件概率**。为了在不训练完整神经网络的前提下衡量词表与下游 LLM 目标的契合度，我们引入高阶条件交叉熵 $`\text{BPB-}n`$（Bits Per Byte at order $`n`$）：
+
+设分词器 $`\tau`$ 将每篇文档 $`d`$（原始 UTF-8 字节长度为 $`L_d`$）确定性地切分为 token 序列 $`(x_1, x_2, \dots, x_{T_d})`$。先用 $`\tau`$ 对训练集分词，在其 token 序列上拟合一个词级 $`n`$-gram 统计语言模型 $`P^{(n)}`$（BytePiece 采用 [`any-gram`](https://github.com/bojone/any-gram) 的 Shrinkage-MKN 模型——一种能对任意长度低频上下文做自动平滑回退的统计语言模型），再在留出测试集上计算每字节平均条件负对数似然（单位：bit/byte）：
 
 $$\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 P^{(n)}\big(x_t \mid x_{\max(1,\, t - n + 1) : t - 1}\big)$$
 
 这一指标有三条核心性质：
-- **跨分词器公平可比**：分母是原始 UTF-8 字节总数 $`\sum_d L_d`$ 而非 token 数，因此不同词表大小、不同切分算法（Unigram / BPE / 字节级）的得分处于同一尺度，越低越好；
-- **从 1 阶到无穷阶的统一谱系**：$`n = 1`$ 时退化为忽略上下文的传统 1 阶交叉熵 $`\text{BPB-1}`$；$`n \ge 2`$ 引入最长 $`n - 1`$ 个前文 token 的条件依赖；$`n = \infty`$（$`\text{BPB-}\infty`$）则利用文档内全部可用前文，作为轻量、可复现的下游 LLM 探针；
-- **揭示 1 阶与高阶的优化分歧**：最小化 $`\text{BPB-1}`$ 假设相邻 token 相互独立，偏好将高频共现片段直接粘合为长词以减少独立预测步数；而在有限训练语料下，过度粘连的低频长词会割裂子词间的上下文共享，反而推高留出集的条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
+- **跨分词器公平可比**：分母是原始 UTF-8 字节总数 $`\sum_d L_d`$ 而非 token 数，因此不同词表大小、不同算法（Unigram / BPE / 纯字节级）的得分处于同一尺度，越低越好；
+- **从 1 阶到无穷阶的统一谱系**：$`n = 1`$ 时退化为忽略上下文的传统 1 阶交叉熵 $`\text{BPB-1}`$；$`n \ge 2`$ 利用最长 $`n - 1`$ 个前文 token 的条件依赖；$`n = \infty`$（$`\text{BPB-}\infty`$）则利用文档内全部可用前文，作为轻量、可复现的下游 LLM 探针；
+- **揭示 1 阶与高阶的优化分歧**：1 阶模型为了减少独立预测步数，倾向把较长短语直接粘成一个低频整词；而在有限训练语料下，这些过度粘连的长词会割裂子词间的上下文共享，反而推高留出集的条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
 
 #### 高阶剪枝流程
 
-当用户指定 `order=n`（正整数 $`n \ge 2`$ 或 `'inf'`）时，BytePiece 保持 **1 阶 $`1.5\times`$ Grow 阶段完全不变**，仅在跨过 $`|V_t| \ge \lceil 1.5 K_i \rceil`$ 的剪枝节点处，将剪枝准则从 1 阶删除熵损自然替换为基于 [`any-gram`](https://github.com/bojone/any-gram) 任意阶统计语言模型（sMKN）的**文档级留一法（LOO）删词一阶微扰**：
+当用户指定 `order=n`（正整数 $`n \ge 2`$ 或 `'inf'`）时，BytePiece 保持 **1 阶 $`1.5\times`$ Grow 阶段完全不变**，仅在 Prune 阶段将 1 阶文档级 LOO 删词代价自然推广为高阶 $`n`$-gram 文档级 LOO 删词一阶微扰：
 
-1. **全语料编码与任意阶建模**：用当前候选词表 $`V`$ 对全语料执行确定性全局 Viterbi 编码得到文档级 token 序列，并在其上无损构建 `any-gram` 的后缀自动机（SAM）与全阶 sMKN 折扣参数。
-2. **文档级 LOO 删词一阶微扰**：对每个已出现的多字节词 $`w \in V`$，在禁用整词边的前提下求 1 阶 Viterbi 最优替代切分 $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$（$`k \ge 2`$）。在语料中 $`w`$ 的每一处出现 $`(\dots, h_t, w, y_t, \dots)`$ 上，将 $`w`$ 替换为 $`(u_1, \dots, u_k)`$ 对文档级 LOO $`n`$-gram 负对数似然（单位：bit）的一阶微扰增量为：
+1. **全语料编码与后缀自动机建模**：用当前候选词表 $`V`$ 对全语料做确定性全局 Viterbi 编码得到文档级 token 序列，并在其上通过 `any-gram` 构建后缀自动机（SAM，一种在线性时间与线性空间内支持查询任意长度前文频次的数据结构）及全阶平滑折扣参数。
+2. **高阶文档级 LOO 删词微扰**：对每个已出现的多字节词 $`w \in V`$，同样在禁用整词边的前提下求 1 阶最优替代切分 $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$（$`k \ge 2`$）。在语料中 $`w`$ 的每一处出现 $`(\dots, h_t, w, y_t, \dots)`$ 上（$`h_t`$ 为文档内位于 $`w`$ 之前的历史前文序列，$`y_t`$ 为紧邻的后继 token，$`u_{ < j } = (u_1, \dots, u_{j-1})`$ 为替代切分中位于 $`u_j`$ 之前的子词，$`P^{(n)}_{\text{LOO}}`$ 为扣除当前文档计数后的 $`n`$-gram 条件概率），将 $`w`$ 替换为 $`(u_1, \dots, u_k)`$ 对文档级 LOO 负对数似然（单位：bit）的一阶微扰增量为：
 
 $$\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) = -\sum_{t:\, x_t = w} \Big(\underbrace{\log_2 P^{(n)}_{\text{LOO}}(w \mid h_t) - \sum_{j=1}^{k} \log_2 P^{(n)}_{\text{LOO}}(u_j \mid h_t, u_{ < j })}_{\text{左侧项：自身替换}} + \underbrace{\log_2 P^{(n)}_{\text{LOO}}(y_t \mid h_t, w) - \log_2 P^{(n)}_{\text{LOO}}(y_t \mid h_t, u_1, \dots, u_k)}_{\text{右侧项：后继上下文刷新}}\Big)$$
 
-   其中 $`y_t`$ 为 $`w`$ 紧邻的后继 token（文档末尾时右侧项为 0；当 $`n \ge 3`$ 或 $`n = \infty`$ 时，实际实现对下游最多 $`\min(8,\, n - 1)`$ 个后继 token 累加桥接上下文刷新，上式展示主导的首个后继项）。左侧项衡量“把词 $`w`$ 拆开成 $`k`$ 个子词的直接条件代价变化”，右侧项衡量“把后续预测上下文从 $`w`$ 换为 $`(u_1, \dots, u_k)`$ 带来的泛化收益”；基准与微扰查询严格共用同一文档级 LOO 扣减，彻底消除同文档记忆偏差（详细推导与共享节点扣减见 [any-gram 算法文档](https://github.com/bojone/any-gram/blob/main/docs/algorithm.md) 第 6 节）。
-3. **单轮精选与死词消除**：与 1 阶恒为正的 $`\Delta\mathrm{NLL}_{\text{del}}(w)`$ 不同，高阶微扰允许 $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$（删除过度粘连词反而直接降低高阶交叉熵）。按 $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w)`$ 升序移除最弱的 $`|V| - K`$ 个多字节词（全部 256 个单字节保底保留，同分在 $`10^{-6}`$ bit 量化后按词长与字节字典序确定性决胜），最后迭代执行死词消除并更新词频。产出仍是标准 BytePiece Unigram 词表，推理速度、模型格式与完美采样与 1 阶完全一致。
+   其中文档末尾处右侧项为 0（当 $`n \ge 3`$ 或 $`n = \infty`$ 时，实际实现对下游最多 $`\min(8,\, n - 1)`$ 个后继 token 累加桥接上下文刷新，上式展示主导的首个后继项）。左侧项衡量“把词 $`w`$ 拆开成 $`k`$ 个子词后，预测这段内容本身的直接代价变化”，右侧项衡量“把后继 token 的前文上下文从冷门整词 $`w`$ 换为更常见子词 $`(u_1, \dots, u_k)`$ 带来的泛化收益”；基准与微扰查询严格共用同一文档级 LOO 扣减（详细推导见 [any-gram 算法文档](https://github.com/bojone/any-gram/blob/main/docs/algorithm.md) 第 6 节）。
+3. **2 轮等分约束剪枝与去死词**：与 1 阶下绝大多数词为正不同，高阶微扰下大量低频跨词粘连词呈现 $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$（删除反而直接降低高阶交叉熵）。BytePiece 执行 **2 轮等分迭代剪枝**（结合 3.5 节统一约束求解器）：不仅裁掉超出 $`K`$ 的最弱词片，还将所有剩余 $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$ 的有害粘连词一并清除，两轮重编码后收敛至高阶最优无害子集（256 个单字节始终保留，同分在 $`10^{-6}`$ bit 量化后按词长与字节字典序确定性决胜），最后刷新词频并迭代去死词收尾。最终产物仍是标准 BytePiece Unigram 词表，推理速度、文件格式与完美采样与 1 阶完全一致。
 
-### 3.5 与经典 BPE 的本质差异
+### 3.5 统一约束优化：词表上限与最小压缩率
+
+实际训练大语言模型时，我们不仅关心模型预测难度（$`\text{BPB-}n`$），也关心**词表上限** $`K`$（决定 Embedding 层参数量）和**最小训练压缩率** $`C`$（`min_compression`，单位：UTF-8 bytes/token，直接决定同一份语料切出的 token 数量与训练算力开销）。BytePiece 将这两个需求统一写为同一条不等式约束优化问题：
+
+$$\min_{V}\; \text{BPB-}n(V) \qquad \text{s.t.}\quad |V| \le K,\quad \text{B/Tok}(V) \ge C$$
+
+设当前候选词表 $`V_0`$ 切分全语料的总 token 数为 $`T_0`$，待评估的多字节候选词为 $`w_1, \dots, w_M`$。为每个候选词引入 0-1 决策变量 $`x_i \in \{0, 1\}`$（$`x_i = 1`$ 表示删除词 $`w_i`$），记其删词熵损为 $`\Delta_i = \Delta\mathrm{NLL}^{(n)}_{\text{del}}(w_i)`$、单独删除时的 token 增量为 $`\delta_i = (k_i - 1) C_{w_i}`$。对任意待删子集 $`S \subseteq \{1, \dots, M\}`$，记线性目标增量 $`\Delta(S) = \sum_{i \in S} \Delta_i`$ 与一阶 token 增量 $`T(S) = \sum_{i \in S} \delta_i`$。目标转化成：在至少删除 $`D = \max(0,\, |V_0| - K)`$ 个词、且 token 增量不超过预算 $`B_{\text{tok}} = \max(0,\, B / C - T_0)`$（未设 $`C`$ 时 $`B_{\text{tok}} = +\infty`$）的条件下，最小化 $`\Delta(S)`$。
+
+1. **拉格朗日松弛与单调二分求解**：为压缩率约束 $`T(S) \le B_{\text{tok}}`$ 引入非负惩罚系数（拉格朗日乘子）$`\lambda \ge 0`$，转为无预算约束的子问题：
+
+$$S^\ast(\lambda) = \mathop{\arg\min}_{|S| \ge D}\; \Big[\Delta(S) + \lambda\, T(S)\Big] = \mathop{\arg\min}_{|S| \ge D} \sum_{i \in S} (\Delta_i + \lambda\, \delta_i)$$
+
+   其精确最优解一眼可得：对每个词算综合得分 $`s_i(\lambda) = \Delta_i + \lambda \delta_i`$ 并升序排列，**选出所有 $`s_i(\lambda) < 0`$ 的词；若不足 $`D`$ 个，则顺次补齐至前 $`D`$ 个**。
+
+   更妙的是，$`T(S^\ast(\lambda))`$ 关于 $`\lambda \ge 0`$ 必然**单调不增**，用两行初等不等式即可证明：对任意 $`0 \le \lambda_1 < \lambda_2`$，记 $`S_1 = S^\ast(\lambda_1)`$、$`S_2 = S^\ast(\lambda_2)`$，由两者各自的最优性有：
+
+$$\Delta(S_1) + \lambda_1 T(S_1) \le \Delta(S_2) + \lambda_1 T(S_2), \qquad \Delta(S_2) + \lambda_2 T(S_2) \le \Delta(S_1) + \lambda_2 T(S_1)$$
+
+   将两式左右相加，$`\Delta(S_1)`$ 与 $`\Delta(S_2)`$ 恰好抵消，立即得到 $`(\lambda_2 - \lambda_1)\big(T(S_2) - T(S_1)\big) \le 0`$，因此 $`T(S_2) \le T(S_1)`$。
+
+   凭借这一单调性，只需对标量 $`\lambda \ge 0`$ 做一次一维二分，就能统一处理全部四种模式：
+   - **仅设词表上限 $`K`$**：$`B_{\text{tok}} = +\infty \Rightarrow \lambda^\ast = 0`$，直接取走全部有害词并补齐至至少 $`D`$ 项；
+   - **高阶仅设压缩率 $`C`$**：$`D = 0`$，自动调大 $`\lambda`$ 直至所删有害词恰好花完压缩率预算，自动确定最优词表大小 $`V^\ast`$；
+   - **双约束（同时设 $`K`$ 与 $`C`$）**：在满足 $`|V| \le K`$ 的前提下寻找最优折中；若两约束物理冲突（即便保留压缩率最高的 $`K`$ 个词也达不到 $`C`$），$`\lambda^\ast \to +\infty`$ 自动在 $`|V| \le K`$ 内最大化压缩率；
+   - **1 阶仅设压缩率 $`C`$**：1 阶下跨文档词几乎都满足 $`\Delta_i > 0`$（无上限极小值趋于 $`|V| \to \infty`$），因此 Grow 首次跨过 $`C`$ 后，按单位 token 熵损 $`\Delta_i / \delta_i`$ 升序做步间插值，收敛至满足 $`\text{B/Tok} \ge C`$ 的最紧凑低熵词表。
+
+2. **嵌套裂变保守上界与 2 轮等分闭环**：简单的一阶累加 $`\sum_{w \in S} (k_w - 1) C_w`$ 假设各词互不影响，但在批量删词时会低估“级联裂变”——例如删除 `机器学习` 原计划拆成 `机器 + 学习`（增量 $`2 - 1 = 1`$），若 `机器` 恰好也在同一批被删除，它还会进一步裂成 `机 + 器 + 学习`（真实增量为 $`3 - 1 = 2`$）。
+
+   为了不引入任何人工经验校准系数，剪枝器在二分检验候选删除集 $`S`$ 时，直接临时屏蔽词表中的 $`S`$，仅对 $`S`$ 中的这几万个被删词串本身并行跑一次微型 Viterbi 切分（耗时约 2 毫秒，无需重扫全语料），得到每个被删词 $`w \in S`$ 在剩余词表 $`V \setminus S`$ 下的实际裂变段数 $`k_w(V \setminus S)`$，从而给出真实 token 增量的**嵌套裂变保守上界**：
+
+$$\widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\, C_w$$
+
+   在二分验收中用 $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$ 替代一阶累加，并按剩余轮数 $`m = 2 - r`$ 等分目标 $`(D_r, B_r) = (\lceil D / m \rceil,\, B_{\text{tok}} / m)`$，即可从安全侧将实际训练压缩率精准贴合至目标 $`C`$ 之上（误差通常 $`< 0.1\%`$）。
+
+### 3.6 与经典 BPE 的本质差异
 
 表面上看，BytePiece 从 256 单字节逐轮合并相邻对的 Grow 阶段外壳与 BPE 相似，但在底层机制与计算复杂度上有四处本质不同：
 

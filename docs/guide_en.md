@@ -80,14 +80,17 @@ class JsonlCorpus:
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `max_vocab_size` | `10000` | Target vocabulary cap; pass a list (e.g. `[50000, 100000]`) to export multiple sizes in the given order in one run—each bit-identical to standalone training at only milliseconds of extra pruning time |
+| `max_vocab_size` | `10000`* | Vocabulary upper bound $`K`$ ($`|V| \le K`$); pass a list (e.g. `[50000, 100000]`) to export multiple sizes in one run—each bit-identical to standalone training. When only `min_compression` is passed, defaults to unbounded (up to the engine's $`2^{20} - 1`$ structural cap) |
+| `min_compression` | `None` | Target minimum training compression ratio $`C`$ in UTF-8 bytes/token (must be $`\ge 1.0`$; accepts a list for multi-tier export). Minimizes $`\text{BPB-}n`$ subject to $`\text{B/Tok} \ge C`$ while automatically determining optimal vocabulary size; combine with `max_vocab_size` for dual constraints (preserving $`|V| \le K`$ and maximizing compression if infeasible) |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
-| `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk |
-| `ensure_unicode` | `True` | When `True`, enforces 6-state UTF-8 valid-prefix merge gating during the Grow phase and strips transitional incomplete prefixes before the Prune phase so every multi-byte piece decodes as valid standalone Unicode |
+| `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk (LOO statistics then use non-digit chunks as boundaries) |
+| `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
-| `order` | `1` | Language-model order optimized during the Prune phase: `1` (default) uses standalone 1st-order minimum entropy with zero extra dependencies; an integer $`\ge 2`$ or `'inf'` keeps the fast 1st-order Grow phase and prunes via `any-gram>=0.1.2` document-level leave-one-out (LOO) perturbation to minimize $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
+| `order` | `1` | Language-model order to optimize: `1` (default) uses standalone 1st-order mode (zero extra dependencies, fastest training, highest compression); an integer $`\ge 2`$ or `'inf'` (requires `any-gram>=0.1.2`) minimizes higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
+
+*\*`max_vocab_size` defaults to `10000` only when both `max_vocab_size` and `min_compression` are omitted; when only `min_compression` is passed, `max_vocab_size` defaults to unbounded.*
 
 > **Note**: Because the Prune phase iteratively removes dead pieces (`drop_dead`) with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
 
@@ -111,9 +114,9 @@ This has two benefits:
 - **Exact vocabulary size**: Reserved tokens count toward `max_vocab_size`, so the final vocabulary won't balloon to `100003+` after registration;
 - **Stable IDs across sizes**: When exporting `[100000, 50000]` in one run, control tokens always keep IDs `3, 4, 5...`.
 
-### 4. High-Order Training (Minimizing $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$)
+### 4. High-Order Training & Fixed Minimum Compression (`order` / `min_compression`)
 
-The default `order=1` minimizes 1st-order cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`:
+The default `order=1` minimizes 1st-order document-level LOO cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`; `min_compression` works with both `order=1` and high-order modes and accepts lists for multi-tier export:
 
 ```python
 from bytepiece import Trainer
@@ -126,9 +129,20 @@ corpus = [
 ]
 tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
+# Or fix minimum compression ratio directly (automatically determining optimal vocab size)
+tok_c = Trainer(min_compression=2.0, order='inf').train(corpus, workers=4, verbose=False)
+assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-High-order mode reuses the fast $`1.5\times`$ 1st-order Grow phase and swaps only the Prune phase to document-level LOO $`n`$-gram NLL deletion perturbation (~1.9–2.5× 1st-order training time; peak memory is governed by `any-gram`'s full-corpus index at ~6.5 GB per GB of corpus). The resulting model is still a standard BytePiece Unigram tokenizer with identical inference speed, file format, and perfect sampling.
+Choosing the right mode for your use case:
+
+| Goal | Recommended Call | Behavior |
+| :--- | :--- | :--- |
+| Fastest training, highest compression, zero extra deps | `Trainer(max_vocab_size=64000)` | Default `order=1`; minimizes $`\text{BPB-1}`$ within $`|V| \le K`$ while clearing single-document overfit pieces |
+| Best alignment with downstream LLMs (lowest high-order BPB) | `Trainer(max_vocab_size=64000, order='inf')` | Automatically removes over-glued pieces that hurt context sharing, converging to the optimal subset within $`|V| \le K`$ |
+| Fixed training compression (matching LLM token compute budget) | `Trainer(min_compression=4.0, order='inf')` | Minimizes high-order BPB subject to $`\text{B/Tok} \ge C`$ while auto-determining vocab size; add `max_vocab_size` for dual constraints |
+
+Every mode outputs the exact same standard BytePiece Unigram tokenizer with unchanged inference speed, file format, and perfect sampling (see [algorithm_en.md](algorithm_en.md) Section 3 for mathematical details).
 
 ### 5. Importing an External Frequency Dictionary
 

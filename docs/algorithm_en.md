@@ -57,17 +57,26 @@ Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows ba
 
 ---
 
-## 3. Training: Grow-and-Prune
+## 3. Training Algorithm: Grow-and-Prune
 
-BytePiece trains vocabularies using a two-stage **Grow-and-Prune** minimum-entropy algorithm built on [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476): the **Grow phase** starts from the 256 single bytes and expands along a fixed $`1.5\times`$ geometric schedule via multi-round full-corpus deterministic Viterbi decoding and 1st-order merge loss; the **Prune phase** then reduces each vocabulary back to its target size $`K`$ via deletion-loss pruning (1st-order or high-order LOO perturbation) at the first growth milestone with $`|V| \ge 1.5 K`$. The entire pipeline is inherently symmetric, free of directional bias, free of pre-tokenization regexes, free of frequency-cutoff hyperparameters, and guarantees bit-exact parity between multi-tier export and standalone single-tier training.
+BytePiece trains vocabularies using a two-stage **Grow-and-Prune** (batch expansion followed by fine-grained pruning) unsupervised algorithm built on [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476): the **Grow phase** starts from the 256 raw bytes and expands in $`1.5\times`$ geometric batches via full-corpus Viterbi segmentation and pairwise merge loss; the **Prune phase** trims transitional fragments and overfit long pieces via document-level leave-one-out (LOO) deletion loss once a target milestone is crossed. The entire pipeline requires no hand-crafted regex pre-tokenization and no frequency cutoff tuning.
+
+Throughout this section, let $`V`$ be the vocabulary, $`C_w`$ the total corpus count of piece $`w, u, v \in V`$, $`C_{d,w}`$ its count in document $`d`$, $`T = \sum_{x \in V} C_x`$ the total emitted token count, $`B`$ the raw UTF-8 byte count of the corpus, and $`\phi(x) = x \ln x`$ (with $`\phi(0) = 0`$).
 
 ### 3.1 Grow Phase Objective: 1st-Order Merge Loss
 
-Let $`V_r`$ be the vocabulary at round $`r`$ (starting from $`V_0 = \{0, 1, \dots, 255\}`$). After global deterministic Viterbi segmentation of the corpus under $`V_r`$, let $`T = \sum_{x \in V_r} C_x`$ be the total token count. The corpus empirical negative log-likelihood (NLL, in nats) is:
+Under the round-$`r`$ vocabulary $`V_r`$ (starting at $`V_0 = \{0, 1, \dots, 255\}`$), deterministic global Viterbi segmentation gives empirical probabilities $`p(x) = C_x / T`$ and corpus-wide 1st-order negative log-likelihood (NLL, in natural-log nats):
 
-$$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum_{x \in V_r} C_x \ln C_x$$
+$$\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum_{x \in V_r} C_x \ln C_x = \phi(T) - \sum_{x \in V_r} \phi(C_x)$$
 
-On the segmented stream, we count all adjacent token pairs $`(u, v)`$ with frequency $`C_{uv}`$ (counting non-overlapping pairs across runs of $`u = v`$ so that $`2 C_{uu} \le C_u`$). Merging $`(u, v)`$ into a new piece $`w = u \circ v`$ yields effective merge count $`f = \min(C_{uv}, C_u, C_v)`$ (or $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$ when $`u = v`$) and lowers the total token count to $`T - f`$. Writing $`\phi(x) = x \ln x`$ ($`\phi(0) = 0`$), the 1st-order NLL reduction (merge loss) is:
+Dividing by the constant $`B \ln 2`$ yields 1st-order bits per byte ($`\text{BPB-1}`$), so minimizing $`\mathrm{NLL}_1`$ is strictly equivalent to minimizing $`\text{BPB-1}`$.
+
+On the current segmented stream, count every adjacent token pair $`(u, v)`$ as $`C_{uv}`$ (for $`u = v`$, count non-overlapping pairs in runs—e.g. `aaa` counts once—so $`2 C_{uu} \le C_u`$). Merging $`(u, v)`$ into a new piece $`w = u \circ v`$ applies effectively $`f = \min(C_{uv}, C_u, C_v)`$ times (or $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$ if $`u = v`$). After merging:
+- Total tokens drop from $`T`$ to $`T - f`$;
+- The new piece $`w`$ gets count $`f`$;
+- Component counts drop to $`C_u - f`$ and $`C_v - f`$ (or $`C_u - 2f`$ when $`u = v`$).
+
+All other counts stay unchanged, giving the exact 1st-order NLL reduction (merge loss, $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) = \mathrm{NLL}_1(V_r) - \mathrm{NLL}_1(V_r \cup \{w\})`$):
 
 $$
 \Delta\mathrm{NLL}_{\text{merge}}(u, v) = \phi(T) - \phi(T - f) + \phi(f) - \begin{cases}
@@ -76,11 +85,11 @@ $$
 \end{cases}
 $$
 
-Since total corpus bytes $`N_0`$ are fixed, maximizing $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ directly minimizes bits-per-byte (BPB). Expanding to first order for $`f \ll C_u, C_v \ll T`$ recovers the classic approximation from [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476):
+To see the statistical intuition, apply the first-order Taylor expansion $`\phi(x) - \phi(x - f) \approx f \phi'(x) = f(\ln x + 1)`$ under the typical regime $`f \ll C_u, C_v \ll T`$ to the $`T, C_u, C_v`$ terms (whose constants cancel to $`1 - 1 - 1 = -1`$):
 
-$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) \approx f \left(\ln \frac{f \cdot T}{C_u C_v} - 1\right) = f\big(\mathrm{PMI}(u, v) - 1\big)$$
+$$\Delta\mathrm{NLL}_{\text{merge}}(u, v) \approx f(\ln T + 1) + f \ln f - f(\ln C_u + 1) - f(\ln C_v + 1) = f \left(\ln \frac{f \cdot T}{C_u C_v} - 1\right) = f\big(\mathrm{PMI}(u, v) - 1\big)$$
 
-This provides an intrinsic dual gate of co-occurrence frequency and pointwise mutual information ($`\mathrm{PMI} > 1`$): cohesive intra-word byte/character pairs score highly, while low-PMI cross-word boundaries ($`\mathrm{PMI} < 1`$) score negatively and are rejected—discovering words and cross-line structures cleanly without regex pre-tokenization.
+where $`\mathrm{PMI}(u, v) = \ln \frac{p(u, v)}{p(u)\, p(v)} = \ln \frac{f \cdot T}{C_u C_v}`$ is the **Pointwise Mutual Information** of $`(u, v)`$, measuring how much more often $`u`$ and $`v`$ co-occur than expected under independence. This is the core result of [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476): merge loss naturally enforces a dual gate of frequency $`f`$ and cohesion $`\mathrm{PMI} > 1`$, scoring cohesive subwords strongly positive while rejecting loose cross-boundary pairs ($`\mathrm{PMI} < 1`$) with negative scores—discovering complete words and cross-line indentation without any hand-crafted regex.
 
 ### 3.2 Grow Phase Procedure: Geometric Batch Growth & 6-State UTF-8 Valid-Prefix Gating
 
@@ -89,10 +98,10 @@ Let $`K_1, K_2, \dots`$ be the requested piece budgets (after reserving `<pad>`,
 1. **Round 0 (dense 256-byte pass)**: Skips Viterbi completely; a single pass over raw bytes populates a dense $`256 \times 256`$ pair table, scores $`\Delta\mathrm{NLL}_{\text{merge}}`$, and adds the top 256 pairs (reaching 512 pieces).
 2. **Round $`r`$ ($`|V_r| < K_{\text{grow}}`$, geometric step $`g = 1.5`$):**
    - Runs a **single-pass global Viterbi scan** over the corpus under $`V_r`$, accumulating token counts $`C_x`$ and adjacent pair counts $`C_{uv}`$ simultaneously;
-   - Drops multi-byte ghost pieces whose Viterbi count hit zero to obtain the surviving set $`V_r^{\text{alive}}`$ (recording them as tried so they are never re-added; since zero-count pieces appear in zero pairs, removing them immediately does not affect pair counts);
+   - Drops multi-byte "ghost" pieces whose Viterbi count hit zero (completely shadowed by better segmentations) to obtain the surviving set $`V_r^{\text{alive}}`$ (recording them as tried so they are never re-added; since zero-count pieces appear in zero pairs, removing them immediately does not affect pair counts);
    - Sorts all candidate pairs with $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) > 0`$ and $`|u| + |v| \le L_{\max}`$ deterministically in descending order of merge loss, pair count, and lexicographical byte order, adding up to $`\max(|V_r^{\text{alive}}| + 1, \lfloor 1.5 |V_r^{\text{alive}}| \rfloor) - |V_r^{\text{alive}}|`$ previously untried pieces (never clamped to $`K_{\text{grow}}`$).
 3. **6-state UTF-8 valid-prefix merge gating (`ensure_unicode=True`)**:
-   Multi-byte UTF-8 characters (3-byte CJK, 4-byte emoji) must pass through 2- or 3-byte transitional prefixes during pairwise merging (e.g., `E4` $`\to`$ `E4 B8` $`\to`$ `E4 B8 AD`). To allow valid characters to close cleanly while blocking all cross-character partial-byte merges (e.g., `continuation + valid char` or `valid char + half char`), each piece is pre-tagged with a 6-state label $`k(w) \in \{0, 1, 2, 3, 4, 5\}`$:
+   Multi-byte UTF-8 characters (3-byte CJK, 4-byte emoji) must pass through 2- or 3-byte transitional prefixes during pairwise merging (for example, `中` is `E4 B8 AD`, progressing `E4` $`\to`$ `E4 B8` $`\to`$ `E4 B8 AD`). To allow valid characters to close cleanly while blocking all cross-character partial-byte merges (e.g., `continuation + valid char` or `valid char + half char`), each piece is pre-tagged with a 6-state label $`k(w) \in \{0, 1, 2, 3, 4, 5\}`$:
    - $`k = 0`$ (`COMPLETE`): valid standalone UTF-8 (ASCII or complete multi-byte characters/words);
    - $`k = 1`$ (`CONT`): single UTF-8 continuation byte (`0x80`–`0xBF`);
    - $`k = 2, 3, 4`$ (`NEED1 / NEED2 / NEED3`): valid proper prefix of a single multi-byte character needing $`k - 1`$ more continuation bytes;
@@ -104,47 +113,97 @@ $$(k(u) = 0 \;\wedge\; k(v) = 0) \;\;\vee\;\; (2 \le k(u) \le 4 \;\wedge\; k(v) 
 
 4. **In-flight branching & final sync**: Each target $`K_i`$ is exported at the first milestone with $`|V_r| \ge K_{\text{grow}, i}`$, reusing the full-corpus Viterbi counts already computed for that milestone (if the top tier's final batch has not yet been re-segmented, a count-only Viterbi pass refreshes frequencies before exporting). Before exporting, when `ensure_unicode=True`, any remaining unclosed transitional prefixes ($`k(w) \neq 0`$ multi-byte pieces) are removed with their counts redistributed to their constituent single bytes.
 
-### 3.3 Prune Phase (1st-Order): Deletion Loss & Multi-Size Export
+### 3.3 Prune Phase (1st-Order): Document-Level LOO & Deletion Loss
 
-Bottom-up pairwise merging in the Grow phase inevitably creates a small number of transitional fragments (such as 2-byte prefixes of rare 3-byte characters or intermediate subwords) that survive with small residual counts even after full words emerge. At the **first geometric milestone satisfying $`|V_t| \ge \lceil 1.5 K_i \rceil`$**, entering the **Prune phase** with 1st-order deletion-loss pruning on that round's full-corpus Viterbi counts eliminates these transitional pieces and exports target size $`K_i`$. Because the main growth trajectory never clamps to intermediate targets, multi-tier training (`[200k, 150k, 100k, 50k]`) simply forks a snapshot of the counts already computed by the round that first crosses $`1.5 K_i`$, achieving **100% bit-exact parity with standalone single-tier training at zero extra corpus-scan cost**:
+Bottom-up pairwise merging inevitably leaves two kinds of undesirable pieces: **transitional fragments** (partial subwords that survive with tiny residual counts after full words emerge) and **single-document overfit pieces** (for example, a log file repeating `exp_id_1024` 50 times looks frequent in aggregate counts yet never generalizes outside that document).
 
-1. **Dead-piece elimination (`drop_dead`)**: Builds the Unigram model $`s(w) = \ln C_w - \ln \sum_{w' \in V} C_{w'}`$ over the current vocabulary $`V`$ and Viterbi-decodes each piece itself; any $`w`$ whose optimal split is not itself (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$) can never be emitted and is removed with count redistribution until convergence.
-2. **Deletion-loss halving ($`|V| \to K`$)**: While $`|V| > K`$, each step retains the top $`\max(K, \lfloor |V| / 2 \rfloor)`$ pieces ranked by **global NLL increase upon deletion $`\Delta\mathrm{NLL}_{\text{del}}(w)`$**, redistributes dropped counts, and repeats dead-piece elimination until $`|V| \le K`$.
+To catch both cleanly, the Prune phase uses **document-level leave-one-out (LOO)**: when evaluating the probability of piece $`w`$ inside document $`d`$, subtract document $`d`$'s own contribution $`C_{d,w}`$ from the global count $`C_w`$, using the leave-one-out count $`C_w - C_{d,w} + \varepsilon`$ (where tiny smoothing $`\varepsilon = 10^{-4}`$ prevents $`\ln 0`$ divergence). Intuitively:
+- For common words spread across many documents, $`C_w - C_{d,w} \approx C_w`$ and scores barely change;
+- For single-document boilerplate, $`C_w - C_{d,w} = 0`$, causing its LOO probability to collapse and immediately flagging it for removal.
 
-Let $`T = \sum_{w' \in V} C_{w'}`$ and $`p_w = C_w / T`$. For each multi-byte piece $`w`$, find its optimal alternative split $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ forbidding the whole-piece edge (with sub-piece multiplicity $`m_u`$, $`\sum_u m_u = k`$). Deleting $`w`$ raises total token count to $`T + (k - 1) C_w`$, giving global NLL increase (1st-order deletion loss, in nats):
+At the **first geometric milestone satisfying $`|V_t| \ge \lceil 1.5 K_i \rceil`$** (multi-tier training `[200k, 150k, 100k, 50k]` simply forks on the fly at each crossed milestone, guaranteeing 100% bit-exact parity with standalone training at zero extra scan cost), pruning alternates two steps:
 
-$$\Delta\mathrm{NLL}_{\text{del}}(w) = C_w \ln p_w + \big[T + (k - 1) C_w\big]\ln\Big(1 + (k - 1) p_w\Big) - \sum_{u} \Big[(C_u + m_u C_w)\ln(p_u + m_u p_w) - C_u \ln p_u\Big]$$
+1. **Dead-piece elimination (`drop_dead`)**: Build the Unigram model $`s(w) = \ln(C_w / T)`$ over $`V`$ and Viterbi-decode each piece itself; any $`w`$ whose optimal split is not itself (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$) can never be emitted in any text, so it is removed with its count redistributed along its optimal split until convergence.
+2. **Deletion-loss pruning ($`|V| \to K`$)**: Measure how much global NLL increases when deleting a multi-byte piece $`w`$ (higher loss means a more valuable piece; negative loss means deleting $`w`$ directly lowers LOO cross-entropy).
 
-Single bytes receive $`+\infty`$ so all 256 fallbacks are guaranteed; ties break deterministically by count, byte length, and lexicographical byte order.
+To derive the exact 1st-order deletion loss of $`w`$, find its optimal alternative split $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ ($`k \ge 2`$, sub-piece multiplicity $`m_u`$ with $`\sum_u m_u = k`$) forbidding the whole-piece edge. Deleting $`w`$ redirects all $`C_w`$ occurrences to $`\mathrm{alt}(w)`$: total tokens rise from $`T`$ to $`T' = T + (k - 1) C_w`$, and each sub-piece count rises from $`C_u`$ to $`C_u + m_u C_w`$.
 
-### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & LOO Deletion Perturbation
+Under in-sample MLE, the global NLL increase is:
 
-#### Defining $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$
+$$\Delta\mathrm{NLL}_{\text{MLE}}(w) = \mathrm{NLL}_1(V \setminus \{w\}) - \mathrm{NLL}_1(V) = \big[\phi(T') - \phi(T)\big] + \phi(C_w) - \sum_{u} \big[\phi(C_u + m_u C_w) - \phi(C_u)\big]$$
 
-Conventional tokenizers are evaluated by uniform compression (`B/Tok`) or 1st-order cross-entropy ($`\text{BPB-1}`$), whereas downstream autoregressive LLMs optimize **conditional next-token prediction given preceding context**. To probe how well a vocabulary aligns with downstream LLM modeling without training full neural networks, we evaluate higher-order conditional cross-entropy $`\text{BPB-}n`$ (Bits Per Byte at order $`n`$):
+Replacing $`w`$'s in-sample self-term $`\phi(C_w) = C_w \ln C_w`$ with its document-level LOO counterpart gives:
 
-Let tokenizer $`\tau`$ deterministically segment each document $`d`$ (of raw UTF-8 byte length $`L_d`$) into tokens $`(x_1, x_2, \dots, x_{T_d})`$. After tokenizing the training corpus with $`\tau`$ and fitting a token-level $`n`$-gram statistical language model $`P^{(n)}`$ (using [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN model, supporting any finite $`n \ge 1`$ as well as $`n = \infty`$), $`\text{BPB-}n`$ measures the average conditional negative log-likelihood per byte on held-out documents (in bits/byte):
+$$\Phi_{\text{LOO}}(w) = \sum_{d:\, C_{d,w} > 0} C_{d,w}\, \ln\big(C_w - C_{d,w} + \varepsilon\big), \qquad \delta\Phi(w) = \min\big(0,\, \Phi_{\text{LOO}}(w) - C_w \ln C_w\big)$$
+
+Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed in one lightweight self-consistent histogram pass and reused across halving steps to avoid corpus rescans; external corpus-free `Tokenizer(..., drop_dead=True)` uses $`\varepsilon = 0,\; \delta\Phi(w) = 0`$, recovering pure MLE). Setting smoothed totals $`\tilde{T} = T + \varepsilon |V|`$ and $`\tilde{C}_u = C_u + \varepsilon`$, and grouping $`C_w \ln \tilde{T}`$ with $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ to prevent catastrophic cancellation yields the numerically stable 1st-order document-level LOO deletion loss (in nats):
+
+$$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) + \big[T + (k - 1) C_w\big]\ln\left(1 + \frac{(k - 1) C_w}{\tilde{T}}\right) - \sum_{u} \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]$$
+
+All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| > K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributes counts, removes dead pieces, and finally clears any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$.
+
+### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & High-Order LOO Perturbation
+
+#### Why Higher-Order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$ Matter
+
+Uniform compression (`B/Tok`) and 1st-order cross-entropy ($`\text{BPB-1}`$) both treat adjacent tokens as independent, whereas downstream autoregressive LLMs optimize **conditional next-token prediction given preceding context**. To probe how well a vocabulary aligns with downstream LLM modeling without training full neural networks, we evaluate higher-order conditional cross-entropy $`\text{BPB-}n`$ (Bits Per Byte at order $`n`$):
+
+Let tokenizer $`\tau`$ deterministically segment each document $`d`$ (of raw UTF-8 byte length $`L_d`$) into tokens $`(x_1, x_2, \dots, x_{T_d})`$. After tokenizing the training corpus with $`\tau`$ and fitting a token-level $`n`$-gram statistical language model $`P^{(n)}`$ via [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN model (a statistical language model that smoothly backs off across arbitrary-length low-frequency contexts), $`\text{BPB-}n`$ measures average held-out conditional negative log-likelihood per byte (in bits/byte):
 
 $$\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 P^{(n)}\big(x_t \mid x_{\max(1,\, t - n + 1) : t - 1}\big)$$
 
 Three properties make $`\text{BPB-}n`$ a principled probe:
-- **Tokenizer-agnostic comparability**: Because the denominator is raw UTF-8 bytes $`\sum_d L_d`$ rather than token count, scores are directly comparable across different vocabulary sizes and algorithms (Unigram, BPE, byte-level); lower is better.
-- **Unified spectrum from 1st to infinite order**: $`n = 1`$ recovers standard context-free 1st-order $`\text{BPB-1}`$; $`n \ge 2`$ conditions on up to $`n - 1`$ preceding tokens; $`n = \infty`$ ($`\text{BPB-}\infty`$) uses all available in-document context as a fast, reproducible proxy for autoregressive LLMs.
-- **Exposes the 1st-order vs. high-order trade-off**: Minimizing $`\text{BPB-1}`$ assumes token independence and favors gluing frequent phrases into long pieces to reduce independent prediction steps; on finite corpora, overly specific long pieces fragment subword context sharing and can actually raise held-out conditional $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$.
+- **Tokenizer-agnostic comparability**: Because the denominator is raw UTF-8 bytes $`\sum_d L_d`$ rather than token count, scores are directly comparable across vocabulary sizes and algorithms (Unigram, BPE, byte-level); lower is better.
+- **Unified spectrum from 1st to infinite order**: $`n = 1`$ recovers context-free $`\text{BPB-1}`$; $`n \ge 2`$ conditions on up to $`n - 1`$ preceding tokens; $`n = \infty`$ ($`\text{BPB-}\infty`$) uses all in-document context as a fast, reproducible proxy for autoregressive LLMs.
+- **Exposes the 1st-order vs. high-order trade-off**: A 1st-order model favors gluing phrases into long rare pieces to reduce independent steps; on finite corpora, such overly specific pieces fragment shared subword context and actually worsen held-out conditional $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$.
 
 #### High-Order Pruning Procedure
 
-When `order=n` (an integer $`n \ge 2`$ or `'inf'`) is specified, BytePiece keeps the **exact same fast 1st-order $`1.5\times`$ Grow phase**, and at each milestone with $`|V_t| \ge \lceil 1.5 K_i \rceil`$ swaps only the pruning criterion from 1st-order deletion loss to **first-order perturbation of document-level leave-one-out (LOO) $`n`$-gram NLL** via [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN engine:
+When `order=n` (an integer $`n \ge 2`$ or `'inf'`) is specified, BytePiece keeps the **exact same fast 1st-order $`1.5\times`$ Grow phase**, and naturally generalizes the 1st-order document-level LOO deletion loss to first-order perturbation of document-level LOO $`n`$-gram NLL:
 
-1. **Full-corpus encoding & any-order modeling**: The current candidate vocabulary $`V`$ deterministically Viterbi-encodes the full corpus into document-level token sequences, on which `any-gram` builds a lossless suffix automaton (SAM) and all-order sMKN discount tables.
-2. **Document-level LOO deletion perturbation**: For every observed multi-byte piece $`w \in V`$, find its optimal 1st-order Viterbi alternative split $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ ($`k \ge 2`$) forbidding the whole-piece edge. Across every occurrence $`(\dots, h_t, w, y_t, \dots)`$ of $`w`$, replacing $`w`$ with $`(u_1, \dots, u_k)`$ yields the first-order perturbation to document-level LOO $`n`$-gram NLL (in bits):
+1. **Full-corpus encoding & suffix automaton modeling**: The current candidate vocabulary $`V`$ deterministically Viterbi-encodes the full corpus into document-level token sequences, on which `any-gram` builds a lossless suffix automaton (SAM—a linear-time, linear-space data structure supporting exact frequency queries for any context length) and all-order smoothing discounts.
+2. **High-order document-level LOO deletion perturbation**: For every observed multi-byte piece $`w \in V`$, find its optimal 1st-order alternative split $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ ($`k \ge 2`$) forbidding the whole-piece edge. Across every occurrence $`(\dots, h_t, w, y_t, \dots)`$ of $`w`$ (where $`h_t`$ is the preceding in-document context history, $`y_t`$ is the immediate successor token, $`u_{ < j } = (u_1, \dots, u_{j-1})`$ are the preceding replacement sub-pieces, and $`P^{(n)}_{\text{LOO}}`$ is the $`n`$-gram probability after subtracting the current document's counts), replacing $`w`$ with $`(u_1, \dots, u_k)`$ perturbs the document-level LOO NLL (in bits) by:
 
 $$\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) = -\sum_{t:\, x_t = w} \Big(\underbrace{\log_2 P^{(n)}_{\text{LOO}}(w \mid h_t) - \sum_{j=1}^{k} \log_2 P^{(n)}_{\text{LOO}}(u_j \mid h_t, u_{ < j })}_{\text{left term: self replacement}} + \underbrace{\log_2 P^{(n)}_{\text{LOO}}(y_t \mid h_t, w) - \log_2 P^{(n)}_{\text{LOO}}(y_t \mid h_t, u_1, \dots, u_k)}_{\text{right term: successor context refresh}}\Big)$$
 
-   where $`y_t`$ is the immediate successor token of $`w`$ (the right term is 0 at document end; for $`n \ge 3`$ or $`n = \infty`$, the implementation accumulates bridge-context refreshes over up to $`\min(8,\, n - 1)`$ downstream successors, with the leading immediate successor shown above). The left term measures the direct conditional cost change of splitting $`w`$ into $`k`$ sub-pieces, while the right term measures the generalization effect of refreshing the following context from $`w`$ to $`(u_1, \dots, u_k)`$; both baseline and perturbed queries apply synchronized document-level LOO deductions to eliminate same-document memorization bias (see Section 6 of [any-gram Algorithm](https://github.com/bojone/any-gram/blob/main/docs/algorithm_en.md) for full derivations).
-3. **Single-pass selection & dead-piece cleanup**: Unlike 1st-order deletion loss, high-order perturbation can be negative ($`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$), meaning deleting an over-glued piece directly lowers higher-order cross-entropy. The weakest $`|V| - K`$ multi-byte pieces are removed in ascending order of $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w)`$ (all 256 single bytes are always preserved; ties break deterministically after $`10^{-6}`$-bit quantization by byte length and lexicographical byte order), followed by iterative dead-piece elimination and frequency refresh. The output remains a standard BytePiece Unigram vocabulary with identical inference speed, file format, and perfect sampling.
+   where the right term is 0 at document end (for $`n \ge 3`$ or $`n = \infty`$, the implementation accumulates bridge-context refreshes over up to $`\min(8,\, n - 1)`$ downstream successors, with the leading immediate successor shown above). The left term measures the direct conditional cost change of splitting $`w`$ into $`k`$ sub-pieces, while the right term measures the generalization benefit of refreshing subsequent context from a rare glued token $`w`$ to common sub-pieces $`(u_1, \dots, u_k)`$; baseline and perturbed queries share synchronized document-level LOO deductions (see Section 6 of [any-gram Algorithm](https://github.com/bojone/any-gram/blob/main/docs/algorithm_en.md) for full derivations).
+3. **2-round equally split constrained pruning & dead-piece cleanup**: Unlike 1st-order deletion loss where most pieces are positive, high-order perturbation flags many over-glued pieces as strictly harmful ($`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$). BytePiece runs a **2-round equally split pruning loop** (via the Section 3.5 solver): it removes not only the weakest pieces exceeding $`K`$, but all remaining harmful pieces with $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) < 0`$, converging to a clean high-order subset (all 256 single bytes are preserved; ties break deterministically after $`10^{-6}`$-bit quantization by byte length and byte order), followed by frequency refresh and fixed-point dead-piece cleanup. The output remains a standard BytePiece Unigram vocabulary with identical inference speed, file format, and perfect sampling.
 
-### 3.5 Fundamental Differences from Classic BPE
+### 3.5 Unified Constrained Optimization: Vocabulary Cap & Minimum Compression
+
+In LLM training, practitioners care not only about predictability ($`\text{BPB-}n`$), but also about the **vocabulary cap** $`K`$ (embedding table size) and **minimum training compression** $`C`$ (`min_compression`, in UTF-8 bytes/token, which directly caps the total training token budget and compute cost). BytePiece unifies both requirements into one inequality-constrained optimization problem:
+
+$$\min_{V}\; \text{BPB-}n(V) \qquad \text{s.t.}\quad |V| \le K,\quad \text{B/Tok}(V) \ge C$$
+
+Let $`T_0`$ be the total corpus token count under candidate vocabulary $`V_0`$, and let $`w_1, \dots, w_M`$ be the multi-byte candidate pieces. Introduce binary variables $`x_i \in \{0, 1\}`$ ($`x_i = 1`$ deletes $`w_i`$), deletion losses $`\Delta_i = \Delta\mathrm{NLL}^{(n)}_{\text{del}}(w_i)`$, and 1st-order token increases $`\delta_i = (k_i - 1) C_{w_i}`$. For any deletion subset $`S \subseteq \{1, \dots, M\}`$, define $`\Delta(S) = \sum_{i \in S} \Delta_i`$ and $`T(S) = \sum_{i \in S} \delta_i`$. The task is to minimize $`\Delta(S)`$ while deleting at least $`D = \max(0,\, |V_0| - K)`$ pieces and keeping token growth within the budget $`B_{\text{tok}} = \max(0,\, B / C - T_0)`$ ($`+\infty`$ when $`C`$ is unset).
+
+1. **Lagrangian relaxation & monotone bisection**: Attach a non-negative penalty (Lagrange multiplier) $`\lambda \ge 0`$ to the compression constraint $`T(S) \le B_{\text{tok}}`$ to form the unconstrained subproblem:
+
+$$S^\ast(\lambda) = \mathop{\arg\min}_{|S| \ge D}\; \Big[\Delta(S) + \lambda\, T(S)\Big] = \mathop{\arg\min}_{|S| \ge D} \sum_{i \in S} (\Delta_i + \lambda\, \delta_i)$$
+
+   Its exact solution is immediate: compute the penalized score $`s_i(\lambda) = \Delta_i + \lambda \delta_i`$ for each piece, sort ascending, and **select every piece with $`s_i(\lambda) < 0`$, padding to the first $`D`$ pieces if fewer than $`D`$ are negative**.
+
+   Crucially, $`T(S^\ast(\lambda))`$ is guaranteed to be **monotonically non-increasing** in $`\lambda \ge 0`$, with a two-line elementary proof: for any $`0 \le \lambda_1 < \lambda_2`$, let $`S_1 = S^\ast(\lambda_1)`$ and $`S_2 = S^\ast(\lambda_2)`$. By optimality of each set:
+
+$$\Delta(S_1) + \lambda_1 T(S_1) \le \Delta(S_2) + \lambda_1 T(S_2), \qquad \Delta(S_2) + \lambda_2 T(S_2) \le \Delta(S_1) + \lambda_2 T(S_1)$$
+
+   Adding both inequalities cancels $`\Delta(S_1)`$ and $`\Delta(S_2)`$ immediately, leaving $`(\lambda_2 - \lambda_1)\big(T(S_2) - T(S_1)\big) \le 0`$, so $`T(S_2) \le T(S_1)`$.
+
+   By monotonicity, one 1D bisection over $`\lambda \ge 0`$ handles all four regimes cleanly:
+   - **Vocabulary cap $`K`$ only**: $`B_{\text{tok}} = +\infty \Rightarrow \lambda^\ast = 0`$, removing all harmful pieces and padding to at least $`D`$;
+   - **High-order compression $`C`$ only**: $`D = 0`$, raising $`\lambda`$ until harmful deletions just fill the token budget and automatically determining the optimal vocabulary size $`V^\ast`$;
+   - **Dual constraints ($`K`$ and $`C`$)**: finds the best trade-off within $`|V| \le K`$; if the constraints are physically infeasible, $`\lambda^\ast \to +\infty`$ automatically maximizes compression within $`|V| \le K`$;
+   - **1st-order compression $`C`$ only**: under `order=1`, cross-document pieces nearly all have $`\Delta_i > 0`$ (so the unconstrained optimum tends to $`|V| \to \infty`$). Once Grow first crosses $`C`$, step interpolation sorts ascending by per-token loss $`\Delta_i / \delta_i`$ to converge to the most compact low-entropy vocabulary satisfying $`\text{B/Tok} \ge C`$.
+
+2. **Nested-split conservative upper bound & 2-round equally split loop**: Simple 1st-order summation $`\sum_{w \in S} (k_w - 1) C_w`$ assumes deletions act independently and underestimates **cascading splits**—for instance, deleting `machine learning` may split into `machine + learning` (+1 token), but if `machine` is deleted in the same batch it further splits into `mach + ine + learning` (+2 tokens).
+
+   To avoid heuristic overshoot constants, when testing a candidate deletion set $`S`$ during bisection, the pruner temporarily disables $`S`$ in the existing trie and runs parallel mini-Viterbi only on the deleted piece strings themselves (~2 ms, zero corpus rescan). Letting $`k_w(V \setminus S)`$ denote the resulting token count of $`w`$ under the remaining vocabulary $`V \setminus S`$ gives a **nested-split conservative upper bound** on true token growth:
+
+$$\widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\, C_w$$
+
+   Checking $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$ inside bisection with equally split remaining targets $`(D_r, B_r) = (\lceil D / m \rceil,\, B_{\text{tok}} / m)`$ ($`m = 2 - r`$) hits target compression $`C`$ safely from above (typically within $`< 0.1\%`$).
+
+### 3.6 Fundamental Differences from Classic BPE
 
 Although BytePiece shares BPE's bottom-up pairwise Grow-phase shell from the 256 raw bytes, it differs fundamentally in four structural ways:
 

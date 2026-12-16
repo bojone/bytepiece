@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过自下而上的 **Grow-and-Prune** 最小熵算法无监督训练出高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`1.0.0` 开发中）**：**首次原生支持任意阶语言模型剪枝（`Trainer(order=n | 'inf')`，可选依赖 `any-gram>=0.1.2`）**——默认 `order=1` 保持零外部依赖；指定 `order >= 2` 或 `'inf'` 时，在剪枝阶段直接最小化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，在 300 MB（32k）/ 900 MB（64k）上总耗时压入 1 阶的 **2× 以内**（**`11.13 / 38.43 秒`**），将留出集混合 $`\text{BPB-}\infty`$ 降低 **4.27% / 4.46%**（900 MB 代码降 **5.71%**），10 GB（50k，64 线程）仅需 **`372.2 秒 / 65.62 GB`**。同步移除 `Trainer.train()` 冗余的 `batch_size` 参数，并将外部词频表去死词参数统一为 `Tokenizer(..., drop_dead=...)`（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`1.0.0` 开发中）**：全面升级为**全阶文档级留一法（LOO）训练**并新增**固定最小压缩率自动定词表（`min_compression`）**：① 默认 `order=1` 仍零外部依赖，自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`；② 配合可选依赖 `any-gram>=0.1.2` 启用高阶模式（`order=6` / `'inf'`），在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）；③ 传入 `min_compression` 可直接按目标压缩率自动确定最优词表大小（900 MB `min_compression=4.0, order='inf'` 自动收敛至 `45,000` 词，同压缩率下连 `BPB-1` 也比 `order=1` 低 **4.33%**）。同步带来 NumPy 零拷贝解码（4.2×）与 C++ 字符偏移加速（2.7×）（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
@@ -18,15 +18,15 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 ## 核心特性
 
 - **高压缩率、低交叉熵且零人工预切分**：纯 UTF-8 字节流起步，无正则、空白或换行预切分；通过 **Grow-and-Prune** 算法（多轮全局 Viterbi 按合并熵损批量生长，再按删除熵损剪枝），天然无方向偏好、无超参负担，即可同时获得高压缩率与低交叉熵（`BPB`），自然发现跨行结构（如代码缩进 `\n    `）。
-- **原生任意阶语言模型剪枝（`order=n | 'inf'`）**：配合可选依赖 [`any-gram>=0.1.2`](https://github.com/bojone/any-gram)，在快速 1 阶生长后以文档级留一法（LOO）删词一阶微扰直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，更贴合下游自回归 LLM 预测目标；产出仍为标准 BytePiece Unigram 词表，推理与采样零额外开销。
+- **原生任意阶语言模型剪枝与固定最小压缩率（`order` / `min_compression`）**：全阶（1 阶零依赖、高阶可选 [`any-gram>=0.1.2`](https://github.com/bojone/any-gram)）统一使用文档级留一法剪枝防过拟合，既可限定词表上限（`max_vocab_size`），也可直接指定最小训练压缩率（`min_compression`）自动确定最优词表大小或同时施加双约束；最终产物仍是标准 BytePiece Unigram 词表，推理与采样零额外开销。
 - **极速训练与超低内存**：内置 C++17 引擎，采用无状态顺序流式扫描与内存/溢盘自动双轨缓存，运行时仅依赖 `numpy`，训练结果与线程数、存储模式严格无关。
 - **整段精确解码与完美采样**：对特殊符号之间的整段文本执行全局最优解码（无窗口截断近似），提供单线程与多线程零拷贝 NumPy 批处理；完美采样严格服从全长玻尔兹曼分布，同种子下跨线程数逐 token 可复现。
 - **完备的 LLM 生产管线**：紧凑二进制 `.bpk`（`mmap` 毫秒级加载）与每行一词条的可读 `.json` 词表（均保留原始频数，双向逐位无损互转）、原生 `pickle`、正交 `atomic × special` 特殊符号控制、双句/FIM/Chat 模板（含 `{% generation %}` SFT 回答掩码）、Offset/截断/填充、流式 UTF-8 解码，以及 HuggingFace / Transformers / SentencePiece 导出。
 
 ## 算法原理
 
-- **Grow 阶段**：落地[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则——从 256 个单字节起步，每轮以当前词表对全语料做确定性全局 Viterbi 切分，对所有相邻 token 对计算 1 阶合并熵损，沿无截断的 $`1.5\times`$ 几何步长批量并入最优新词（`ensure_unicode=True` 时经 6 态 UTF-8 合法前缀门控封杀跨字符残片）。相比经典 BPE 的数万次单步串行链表改写，本算法仅需十几轮满核只读流式扫描且不维护倒排位置索引，在无预切分场景下速度领先约一个数量级、内存仅为十分之一左右。
-- **Prune 阶段**：在首个满足 $`|V| \ge 1.5 K`$ 的生长节点剪枝并导出目标词表——默认 `order=1` 按 1 阶删除熵损剪枝，直接最小化 1 阶交叉熵 $`\text{BPB-1}`$；当指定 `order >= 2` 或 `'inf'` 时，无缝切换为基于 [`any-gram`](https://github.com/bojone/any-gram) 的文档级留一法（LOO）删词一阶微扰，直接最小化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，随后经不动点去死词收尾。
+- **Grow 阶段**：落地[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则——从 256 个单字节起步，每轮用当前词表对全语料做全局最优 Viterbi 切分，按合并后熵损（天然包含“频次 × 互信息”双重门控）批量并入最优新词，并在 `ensure_unicode=True` 时保证多字节字符合法闭合、不产生跨字符残片。相比经典 BPE 的数万次串行单步合并，本算法仅需十几轮满核只读扫描且不维护倒排位置索引，在无预切分字节流上速度领先约一个数量级、内存仅为十分之一左右。
+- **Prune 阶段**：词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合词，在统一约束 $`|V| \le K,\; \text{B/Tok} \ge C`$ 下求解最优词表——默认 `order=1` 零外部依赖优化 $`\text{BPB-1}`$；指定 `order >= 2` 或 `'inf'` 时经 [`any-gram`](https://github.com/bojone/any-gram) 直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，最后自动清理不会被切出的死词。
 - **分词与随机采样**：确定性分词采用全局最优 Unigram Viterbi 路径；随机分词基于[《从 Viterbi Decoding 到 Viterbi Sampling》](https://kexue.fm/archives/9768)与[《从 Viterbi Sampling 到完美采样算法》](https://kexue.fm/archives/9811)实现线性复杂度的精确后验采样。完整数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)。
 
 ## 安装
@@ -68,12 +68,15 @@ class corpus:
 tokenizer = Trainer(max_vocab_size=100000).train(corpus(), workers=64)
 # 高阶语言模型剪枝（需 `pip install -U "any-gram>=0.1.2"`），直接优化高阶 BPB-n / BPB-inf：
 # tokenizer = Trainer(max_vocab_size=100000, order='inf').train(corpus(), workers=64)
+# 固定最小压缩率（自动确定最优词表大小，亦可与 max_vocab_size 组合为双约束）：
+# tokenizer = Trainer(min_compression=4.0, order='inf').train(corpus(), workers=64)
 tokenizer.save('bytepiece.bpk')          # 紧凑二进制（推荐）；用 'bytepiece.json' 则导出可读 JSON 便于查看词表
 ```
 
-- `max_vocab_size`：目标词表上限（去死词后可能略少；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`max_piece_length`：单个词片最大字节长度（默认 `36`，传 `None` 或 `math.inf` 不限制）。
+- `max_vocab_size`：目标词表上限 $`K`$（$`|V| \le K`$；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`min_compression`：目标最小训练压缩率 $`C`$（UTF-8 bytes/token，单独传入时自动确定最优词表大小，亦可与 `max_vocab_size` 组合）；`max_piece_length`：单个词片最大字节长度（默认 `36`，传 `None` 或 `math.inf` 不限制）。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
-- 高阶训练：`order=1`（默认，零额外依赖）优化 1 阶 `BPB-1`；安装 `any-gram>=0.1.2` 后可设 `order=6` 或 `'inf'`，在剪枝阶段以文档级 LOO 微扰直接优化高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
+- 高阶训练：`order=1`（默认，零额外依赖）优化 1 阶 `BPB-1`；安装 `any-gram>=0.1.2` 后可设 `order=6` 或 `'inf'`，直接优化更贴合下游 LLM 的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
+  - **常见场景速选**：追求极速训练与最高压缩率 → `Trainer(max_vocab_size=K)`；追求最优下游高阶语言模型效果 → `Trainer(max_vocab_size=K, order='inf')`；希望固定压缩率（对齐 LLM token 算力预算）并自动确定最优词表大小 → `Trainer(min_compression=4.0, order='inf')`。
 - 可选约束：`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
 - 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，返回的分词器已完成注册。
 - 外部词频表：`Tokenizer({'你好': 100, '世界': 80}, drop_dead=True)` 可直接将已有词频字典去死词并补齐 256 单字节，无需重新训练。
@@ -100,7 +103,7 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 | 库 / 算法 | 训练时间↓ | 峰值内存↓ | 中文 B/Tok↑ | 代码 B/Tok↑ | 混合 B/Tok↑ | 混合 BPB-1↓ | 中文单线程↑ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **BytePiece `1.0.0`（`order=1`）** | **3.12 秒** | **624 MB** | 4.555 | 5.264 | 4.864 | **2.7277** | **56.2 MB/s** |
+| **BytePiece `1.0.0`（`order=1`）** | **3.83 秒** | **770 MB** | 4.582 | 5.265 | 4.887 | **2.7197** | **56.2 MB/s** |
 | SP-Unigram `0.2.3`（默认配置） | 70.32 秒 | 1,885 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 26.5 MB/s |
 | SP-Unigram `0.2.3`（压缩调优） | 91.79 秒 | 2,417 MB | 4.505 | 4.473 | 4.435 | 2.8675 | 26.9 MB/s |
 | SP-BPE `0.2.3`（默认配置） | 13.27 秒 | 1,686 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 15.0 MB/s |
@@ -110,24 +113,23 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 | HF `tokenizers` BPE `0.23.3` | 28.00 秒 | 2,931 MB | 4.025 | 3.614 | 3.893 | 3.0644 | 3.2 MB/s |
 | HF `tokenizers` Unigram `0.23.3` | 44.72 秒 | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
-> **1 阶规模扩展与推理**：扩大至 300 MB（50k）/ 900 MB（100k）时，BytePiece `order=1` 仅需 **6.86 / 24.27 秒**（64 线程 900 MB 仅 **18.65 秒**）、峰值内存 **1.07 / 2.46 GB**，混合压缩率达 **4.925 / 5.550**（均反超调优 `SP-BPE-Raw` 的 `4.904 / 5.544`），混合 `BPB-1` 降至 **2.7074 / 2.5407**；10 GB 一次训练导出 `200k / 150k / 100k / 50k` 四档仅需 **213.9 秒 / 6.19 GB**（每档与单训 100% 逐位一致，200k 达 `6.191 B/Tok`、`2.4268 BPB-1`）。推理 32 线程零拷贝 `encode_batch_flat` 三域达 **606 / 326 / 649 MB/s**；完美采样单线程为 SP `0.2.3` 全路径采样的 **4.6～6.3 倍**，且跨线程数严格可复现。
+> **1 阶规模扩展与推理**：扩大至 300 MB（50k）/ 900 MB（100k）时，BytePiece `1.0.0 (order=1)` 仅需 **8.50 / 28.41 秒**、峰值内存 **1.18 / 2.50 GB**，混合压缩率达 **4.932 / 5.561**（均反超调优 `SP-BPE-Raw` 的 `4.904 / 5.544`），混合 `BPB-1` 降至 **2.7049 / 2.5386**；10 GB 一次训练导出 `200k / 150k / 100k / 50k` 四档仅需 **213.9 秒 / 6.19 GB**（每档与单训 100% 逐位一致，200k 达 `6.191 B/Tok`、`2.4268 BPB-1`）。推理 32 线程零拷贝 `encode_batch_flat` 三域达 **606 / 326 / 649 MB/s**；完美采样单线程为 SP `0.2.3` 全路径采样的 **4.6～6.3 倍**，且跨线程数严格可复现。
 
 ### 2. 高阶语言模型剪枝（`order=1` vs `order=6` vs `order='inf'`）
 
-传统分词器只优化压缩率或 1 阶 `BPB-1`（假设相邻 token 独立），容易将低频短语过度粘连为长词、割裂下游 LLM 的上下文泛化。为了模拟下游自回归语言模型，我们用分词器切分训练集并在 token 序列上拟合 [`any-gram`](https://github.com/bojone/any-gram)（`0.1.2`）任意阶统计语言模型，定义留出集每 UTF-8 字节的条件交叉熵为 **$`\text{BPB-}n`$**（$`n = \infty`$ 时为 **$`\text{BPB-}\infty`$**，利用文档内全部前文；详细定义见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md) 3.4 节）。BytePiece 提供 `Trainer(order=n | 'inf')`，复用 1 阶 Grow 阶段并在 Prune 阶段经 `any-gram` 文档级 LOO 删词一阶微扰直接最小化高阶条件交叉熵（留出集全量无抽样实测）：
+传统分词器只优化压缩率或 1 阶 `BPB-1`（假设相邻 token 独立），容易将低频短语过度粘连为长词、割裂下游 LLM 的上下文泛化。为了模拟下游自回归语言模型，我们用分词器切分训练集并在 token 序列上拟合 [`any-gram`](https://github.com/bojone/any-gram) 任意阶统计语言模型，定义留出集每 UTF-8 字节的条件交叉熵为 **$`\text{BPB-}n`$**（$`n = \infty`$ 时为 **$`\text{BPB-}\infty`$**，利用文档内全部前文；详细定义见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md) 3.4 节）。BytePiece 提供 `Trainer(order=n | 'inf')`，复用 1 阶 Grow 阶段并在 Prune 阶段经 `any-gram` 文档级 LOO 删词一阶微扰直接最小化高阶条件交叉熵（留出集全量无抽样实测）：
 
 | 规模（目标词表，线程） | `order` | 训练时间↓ | 峰值内存↓ | 混合 BPB-6↓ | 混合 BPB-$`\infty`$↓ | 代码 BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **300 MB**（32k，32T） | `1`（默认） | **5.98 秒** | **0.91 GB** | 1.8975 | 1.8880 | 1.5619 |
-| | `6` | 11.48 秒（1.92×） | 2.55 GB | 1.8311 | 1.8168 | 1.4955 |
-| | **`'inf'`** | 11.13 秒（**1.86×**） | 2.55 GB | **1.8263** | **1.8073（-4.27%）** | **1.4810（-5.18%）** |
-| **900 MB**（64k，32T） | `1`（默认） | **19.45 秒** | **2.07 GB** | 1.7203 | 1.7073 | 1.2910 |
-| | `6` | 38.57 秒（1.98×） | 7.09 GB | **1.6544** | 1.6373 | 1.2310 |
-| | **`'inf'`** | 38.43 秒（**1.98×**） | 7.13 GB | 1.6557 | **1.6311（-4.46%）** | **1.2173（-5.71%）** |
-| **10 GB**（50k，64T） | `1`（默认） | **148.7 秒** | **4.28 GB** | 1.1729 | 1.1459 | 0.5586 |
-| | **`'inf'`** | 372.2 秒（**2.50×**） | 65.62 GB | **1.1607** | **1.1213（-2.15%）** | **0.5417（-3.03%）** |
+| **300 MB**（$`\le 32\text{k}`$，32T） | `1`（默认） | **7.47 秒** | **1.08 GB** | 1.8978 | 1.8882 | 1.5623 |
+| | `6`（25.6k） | 24.00 秒 | 3.41 GB | 1.8269 | 1.8108 | 1.4842 |
+| | **`'inf'`（20.4k）** | 24.67 秒 | 3.65 GB | **1.8212** | **1.7930（-5.04%）** | **1.4647（-6.25%）** |
+| **900 MB**（$`\le 64\text{k}`$，32T） | `1`（默认） | **23.55 秒** | **2.30 GB** | 1.7203 | 1.7074 | 1.2909 |
+| | `6`（38.8k） | 76.91 秒 | 9.14 GB | **1.6423** | 1.6217 | 1.2154 |
+| | **`'inf'`（29.2k）** | 76.55 秒 | 9.99 GB | 1.6505 | **1.6082（-5.81%）** | **1.1950（-7.43%）** |
+| **900 MB**（`min_compression=4.0`，32T） | **`'inf'`（自动 45.0k）** | 67.47 秒 | 8.15 GB | **1.6464** | **1.6235** | **1.2112** |
 
-> 高阶训练总耗时在 300 MB / 900 MB 上已压入 1 阶的 **2× 以内**，中、英、代码三域高阶 BPB 同步显著下降；最终产物仍是标准 BytePiece Unigram 词表，推理速度、`.bpk` 格式与完美采样均保持零开销不变。完整全规模数据、单领域横评、速度归因与历史演进见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
+> 2 轮等分高阶剪枝自动清除所有有害粘连词，在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 较 `order=1` 降低 **5.04% / 5.81%**（中、英、代码三域同步显著改善）；配合 `min_compression=4.0` 可在保持 `3.875 B/Tok` 高压缩率的同时逼近全场最优高阶 BPB。最终产物仍是标准 BytePiece Unigram 词表，推理速度、`.bpk` 格式与完美采样均保持零开销不变。完整全规模数据（含 10 GB、跨库对比、单领域横评、速度归因与历史演进）见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
 
 ## 下载
 

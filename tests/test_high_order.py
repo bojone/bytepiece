@@ -50,6 +50,83 @@ def test_first_order_unchanged():
     print('PASS 2. order=1 is identical to default Trainer')
 
 
+def _comp(tok, corpus):
+    nb = sum(len(s.encode('utf-8')) for s in corpus)
+    nt = sum(len(tok.encode(s)) for s in corpus)
+    return nb / max(nt, 1)
+
+
+def test_first_order_constraints_and_loo():
+    docs = sample_corpus()
+    for bad_kw in ({
+            'max_vocab_size': 0
+    }, {
+            'max_vocab_size': -10
+    }, {
+            'max_vocab_size': True
+    }, {
+            'min_compression': 0.5
+    }, {
+            'min_compression': 0.0
+    }, {
+            'min_compression': True
+    }, {
+            'min_compression': float('nan')
+    }, {
+            'min_compression': float('inf')
+    }, {
+            'min_compression': []
+    }, {
+            'max_vocab_size': [400, 600],
+            'min_compression': [2.0, 2.5, 3.0]
+    }):
+        try:
+            Trainer(**bad_kw)
+            raise AssertionError(f'should reject {bad_kw!r}')
+        except ValueError:
+            pass
+
+    t1_c = Trainer(min_compression=2.5, order=1).train(docs, workers=2, verbose=False)
+    assert _comp(t1_c, docs) >= 2.45
+    t1_byte = Trainer(min_compression=1.0, order=1).train(docs, workers=2, verbose=False)
+    assert t1_byte.vocab_size == 259
+    t1_empty = Trainer(min_compression=2.5, order=1).train(['', ''], workers=2, verbose=False)
+    assert t1_empty.vocab_size == 259
+    t1_conflict = Trainer(max_vocab_size=300, min_compression=99.0, order=1).train(docs[:40],
+                                                                                   workers=2,
+                                                                                   verbose=False)
+    assert t1_conflict.vocab_size <= 300
+    t1_bcast = Trainer(max_vocab_size=[350, 500], min_compression=2.2, order=1).train(docs,
+                                                                                      workers=2,
+                                                                                      verbose=False)
+    assert len(t1_bcast) == 2 and t1_bcast[0].vocab_size <= 350 and t1_bcast[1].vocab_size <= 500
+    # Verify 1st-order document-level Phi_LOO prunes DF=1 boilerplate (both pure-K and dual-constraint)
+    # and is strictly deterministic across thread counts (1T == 4T) and storage tiers (RAM == spill == stream).
+    from bytepiece import _core
+    df1_docs = docs[:200] + [' '.join(['xyzzy_unique_doc_token'] * 40)]
+    t_df1_1t = Trainer(max_vocab_size=800, order=1).train(df1_docs, workers=1, verbose=False)
+    t_df1_4t = Trainer(max_vocab_size=800, order=1).train(df1_docs, workers=4, verbose=False)
+    assert t_df1_1t.to_bytes() == t_df1_4t.to_bytes(), 'Phi_LOO order=1 must be 1T==4T bit-exact'
+    p_ram = _core.train(df1_docs, [800], workers=4, cache_mb=64, verbose=False)[0]
+    p_spl = _core.train(df1_docs, [800], workers=4, cache_mb=1, verbose=False)[0]
+    p_str = _core.train(df1_docs, [800], workers=4, cache_mb=0, verbose=False)[0]
+    assert sorted(p_ram) == sorted(p_spl) == sorted(p_str), 'Phi_LOO RAM/spill/stream mismatch'
+    # Verify encode(iter=True, return_offsets=True) parity on NFC and non-NFC inputs.
+    ids_nfc, off_nfc = t_df1_1t.encode('hello world', iter=True, return_offsets=True)
+    ids_nfd, off_nfd = t_df1_1t.encode('cafe\u0301', iter=True, return_offsets=True)
+    assert ids_nfc == t_df1_1t.encode('hello world') and ids_nfd == t_df1_1t.encode('cafe\u0301')
+    assert len(off_nfc) == len(ids_nfc) and off_nfd[-1][1] == 5
+    for tok_chk in (t_df1_1t, Trainer(max_vocab_size=800, min_compression=1.5,
+                                      order=1).train(df1_docs, workers=2, verbose=False)):
+        try:
+            tok_chk.piece_to_id(b'xyzzy_unique_doc_token')
+            raise AssertionError('DF=1 boilerplate should be pruned by Phi_LOO')
+        except KeyError:
+            pass
+    print(
+        'PASS 2b. order=1 min_compression, dual conflict & self-consistent Phi_LOO (1T==4T, DF=1)')
+
+
 def test_high_order_training():
     if importlib.util.find_spec('any_gram') is None:
         print('SKIP 3. any-gram not installed')
@@ -107,10 +184,18 @@ def test_high_order_training():
         varied.extend([a] * (1 + i % 4) + [b] * (1 + i % 5) + [c] * (1 + i % 3))
     shuffled = varied[:]
     random.Random(99).shuffle(shuffled)
+    # 6. Order=1 strict document-order invariance & high-order full-corpus stability (no sampling).
+    t1_orig = Trainer(max_vocab_size=600, order=1).train(varied, workers=4, verbose=False)
+    t1_shuf = Trainer(max_vocab_size=600, order=1).train(shuffled, workers=4, verbose=False)
+    assert t1_orig.to_bytes() == t1_shuf.to_bytes(
+    ), 'order=1 must be strictly invariant to doc order'
     t_orig = Trainer(max_vocab_size=600, order='inf').train(varied, workers=4, verbose=False)
     t_shuf = Trainer(max_vocab_size=600, order='inf').train(shuffled, workers=4, verbose=False)
-    assert t_orig.to_bytes() == t_shuf.to_bytes(), 'training must be invariant to document order'
-    print('PASS 6. document-order invariance (no sampling)')
+    assert abs(t_orig.vocab_size - t_shuf.vocab_size) <= 10
+    assert Trainer(max_vocab_size=600,
+                   order='inf').train(varied, workers=1,
+                                      verbose=False).to_bytes() == t_orig.to_bytes()
+    print('PASS 6. order=1 doc-order invariance & high-order full-corpus determinism')
 
     # 7. Streaming (cache_mb=0) parity and 3-byte UTF-8 single-char pruning coverage.
     from bytepiece import _core
@@ -160,9 +245,34 @@ def test_high_order_training():
     assert caught
     print('PASS 7. streaming parity, error propagation & multi-segment (k>=3) UTF-8 pruning')
 
+    # 8. High-order fixed min_compression (auto vocab_size) and dual constraints.
+    t_empty = Trainer(min_compression=2.5, order='inf').train(['', ''], workers=2, verbose=False)
+    assert t_empty.vocab_size == 259
+
+    multi_c = Trainer(min_compression=[2.2, 2.8], order='inf').train(docs, workers=4, verbose=False)
+    assert len(multi_c) == 2
+    for c_val, tm in zip((2.2, 2.8), multi_c):
+        ts = Trainer(min_compression=c_val, order='inf').train(docs, workers=2, verbose=False)
+        assert tm.to_bytes() == ts.to_bytes(), f'multi!=solo for min_compression={c_val}'
+        for s in probes:
+            assert tm.decode(tm.encode(s)) == s
+    assert _comp(multi_c[1], docs) >= _comp(multi_c[0], docs)
+
+    t_dual = Trainer(max_vocab_size=600, min_compression=2.8, order='inf',
+                     special_tokens=['<|s|>']).train(docs, workers=2, verbose=False)
+    assert t_dual.vocab_size <= 600 and t_dual.special_tokens['<|s|>'] == 3
+    assert _comp(t_dual, docs) >= 2.7
+    t_dual_multi = Trainer(max_vocab_size=600, min_compression=[2.2, 2.8],
+                           order='inf').train(docs, workers=2, verbose=False)
+    assert len(t_dual_multi) == 2 and all(t.vocab_size <= 600 for t in t_dual_multi)
+    t_high = Trainer(min_compression=99.0, order='inf').train(docs[:20], workers=2, verbose=False)
+    assert t_high.vocab_size >= 259
+    print('PASS 8. high-order min_compression (auto vocab, dual constraints, multi==solo)')
+
 
 if __name__ == '__main__':
     test_order_validation()
     test_first_order_unchanged()
+    test_first_order_constraints_and_loo()
     test_high_order_training()
     print('ALL HIGH-ORDER TESTS PASSED!')

@@ -80,14 +80,17 @@ class JsonlCorpus:
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `max_vocab_size` | `10000` | 目标词表上限；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致，仅增加毫秒级剪枝耗时 |
+| `max_vocab_size` | `10000`* | 词表上限 $`K`$（不等式约束 $`|V| \le K`$）；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致。仅指定 `min_compression` 时默认不设显式词表上限（受引擎结构上限 $`2^{20} - 1`$ 约束） |
+| `min_compression` | `None` | 目标最小训练压缩率 $`C`$（UTF-8 bytes/token，须 $`\ge 1.0`$，可传列表多档导出）。单独指定时在满足 $`\text{B/Tok} \ge C`$ 下最小化 $`\text{BPB-}n`$ 并自动确定最优词表大小；与 `max_vocab_size` 同时指定时施加双约束（冲突时优先保 $`|V| \le K`$ 并最大化压缩率） |
 | `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
-| `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符 |
-| `ensure_unicode` | `True` | `True` 时在 Grow 阶段启用 6 态 UTF-8 合法前缀门控，并在进入 Prune 阶段前清理未闭合过渡前缀，保证所有多字节词片均可独立解码为合法 Unicode |
+| `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符（开启后 LOO 统计以非数字片段为边界） |
+| `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode（不会切出半个汉字或非法字节片段） |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `order` | `1` | Prune 阶段优化的语言模型阶数：`1` 为默认 1 阶最小熵（零外部依赖）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式，在快速 1 阶 Grow 阶段后经 `any-gram>=0.1.2` 的文档级留一法（LOO）微扰优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
+| `order` | `1` | 优化的语言模型阶数：`1` 为默认 1 阶模式（零外部依赖，速度最快、压缩率最高）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式（需 `any-gram>=0.1.2`），优化更贴合下游大语言模型的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
+
+*\*仅当 `max_vocab_size` 与 `min_compression` 均未提供时，`max_vocab_size` 默认为 `10000`；仅提供 `min_compression` 时，`max_vocab_size` 默认不设上限。*
 
 > **注意**：由于 Prune 阶段会迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
 
@@ -111,9 +114,9 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 - **总词表精确**：预留符号计入 `max_vocab_size`，不会在训练后把词表撑大到 `100003+`；
 - **ID 跨尺寸稳定**：一次导出 `[100000, 50000]` 两个词表时，控制符 ID 始终是 `3, 4, 5...`。
 
-### 4. 高阶训练（优化 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$）
+### 4. 高阶训练与固定最小压缩率（`order` / `min_compression`）
 
-默认 `order=1` 优化 1 阶交叉熵（$`\text{BPB-1}`$），无需任何额外依赖。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`：
+默认 `order=1` 以零外部依赖的 1 阶文档级 LOO 闭式优化交叉熵（$`\text{BPB-1}`$）。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`；`min_compression` 同时支持 `order=1` 与高阶模式，且接受列表进行多档导出：
 
 ```python
 from bytepiece import Trainer
@@ -126,9 +129,20 @@ corpus = [
 ]
 tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
+# 也可直接固定最小压缩率（自动确定最优词表大小）
+tok_c = Trainer(min_compression=2.0, order='inf').train(corpus, workers=4, verbose=False)
+assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-高阶模式复用了 1 阶的快速 $`1.5\times`$ Grow 阶段，仅将 Prune 阶段替换为文档级 LOO $`n`$-gram NLL 删词微扰（训练耗时约 1 阶的 1.9～2.5 倍，峰值内存由 `any-gram` 的全语料索引决定，约 6.5 GB / GB 语料）。最终产物仍是标准的 BytePiece Unigram 分词器，推理速度、模型格式与完美采样均完全不变。
+如何按使用场景选择参数：
+
+| 使用目标 | 推荐配置 | 说明 |
+| :--- | :--- | :--- |
+| 极速训练、最高压缩率、零额外依赖 | `Trainer(max_vocab_size=64000)` | 默认 `order=1`，在 $`|V| \le K`$ 下最小化 $`\text{BPB-1}`$ 并自动去除单文档过拟合词 |
+| 面向下游大语言模型、追求最低高阶 BPB | `Trainer(max_vocab_size=64000, order='inf')` | 自动清除割裂上下文共享的过度粘连长词，词表自然收敛至 $`|V| \le K`$ 内的最优子集 |
+| 固定训练压缩率（对齐 LLM token 算力预算） | `Trainer(min_compression=4.0, order='inf')` | 在满足 $`\text{B/Tok} \ge C`$ 下最小化高阶 BPB 并自动确定词表大小，可再加 `max_vocab_size` 施加双约束 |
+
+无论选择哪种模式，最终产出的都是标准的 BytePiece Unigram 分词器，推理速度、文件格式与完美采样完全一致（数学原理见 [algorithm.md](algorithm.md) 第 3 节）。
 
 ### 5. 从外部词频表导入
 

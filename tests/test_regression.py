@@ -30,14 +30,14 @@ EDGE_DOCS = [
 # Open 5,000-doc slice (9,535,948 UTF-8 bytes) -> 5,000 vocab; keys: (isolate_digits, ensure_unicode).
 # Locks bottom-up minimum-entropy merging, Grow-and-Prune & float64 scores.
 OPEN_TRAIN_ANCHORS = {
-    (False, True): ('3d038b0cf64023471ed7326f2e9708e9047ec0f00c127932057e0803026aa222',
-                    '7040f804f813cea4cc8c66de318e982f709621411cc171c752c6e3045fe9dcb5'),
-    (False, False): ('a693c7e6613f38a14f6516ee827cac9cbdd7024608453a62132ad32574737915',
-                     'a33c15699b3bbf1277cdd7d2973766ccdfb422ef270b5e36f634f30d98c18022'),
-    (True, True): ('e148d624033c966ccdde5b5a2bfc053688cc6241520e539930c1789da4748957',
-                   '8a37a2fc69c6d5be097aa78718d43e09067403633caca1f8faa10ffba98d5f0f'),
-    (True, False): ('d52c4874bb888dc380f35c139d909b1e17991385ed8050f257756d6b26af7df0',
-                    '35cecb2a5c4d1a88ee3522b40ae0bbc54bc06371a67a4118d5646a17c8984b4a'),
+    (False, True): ('72f71a53b2e48ade704ad53ff28a4749dba55714521924e494b9cbc2a3940a28',
+                    '6ea444da988b87d430a0ca0b1f0d4fe860282dc03c5e4aa5ecfa74772c61c329'),
+    (False, False): ('f0d41ff1c42c40eb4f4df825b6587409417d6ec02ac6c005a7c31d2467936916',
+                     'da47da318e1dcabdb03f9a3d114eaac878fcbdfa13b9cf1e82291c831ba36768'),
+    (True, True): ('89518a7794c28d483b0e18c72e8f55641845bcacb323921fa52693d26eb8b897',
+                   '6d23832665885cfaf017878209726cff6529e20e2835ba19933e8739e052cd41'),
+    (True, False): ('745b67fb885634a3838e9fac217880e36b272ff17b1fe8252a801830bf6519cb',
+                    '840afdedc4ad286785d47f668a78662fbd10fefc07149389ceb5d874791faf02'),
 }
 
 

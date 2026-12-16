@@ -1,7 +1,8 @@
 """Unsupervised bottom-up Grow-and-Prune minimum-entropy trainer for BytePiece.
 Starts from the 256 raw bytes and grows the vocabulary via multi-round streaming
 Viterbi decoding and 1st-order NLL-reduction pair merging (Grow), followed by
-1st-order deletion-loss or high-order LOO deletion pruning (Prune) to produce Tokenizer objects.
+unified document-level LOO deletion pruning (Prune, 1st-order or high-order via any-gram)
+to produce Tokenizer objects.
 
 Blogs:
 - https://kexue.fm/archives/9752
@@ -22,25 +23,55 @@ from .pipeline import AddedToken, _added_entries, _assign_ids
 class Trainer:
     """Unsupervised minimum-entropy trainer producing BytePiece Tokenizer objects.
 
-    ``order=1`` (default) runs bottom-up Grow-and-Prune with 1st-order deletion-loss
-    pruning. ``order=n`` (integer >= 2 or ``'inf'``) keeps the fast 1st-order Grow phase and
-    prunes the vocabulary by first-order perturbation of document-level leave-one-out
-    n-gram NLL (requires ``any-gram``).
+    Supports constraining vocabulary size (``max_vocab_size``), minimum training compression
+    ratio in UTF-8 bytes/token (``min_compression``, automatically determining vocabulary size),
+    or both simultaneously. ``order=1`` (default) minimizes 1st-order document-level LOO NLL
+    with zero extra dependencies; ``order=n`` (integer >= 2 or ``'inf'``) minimizes higher-order
+    document-level LOO n-gram NLL via ``any-gram``.
     """
 
     def __init__(self,
-                 max_vocab_size: int | list[int] = 10000,
+                 max_vocab_size: int | list[int] | None = None,
                  max_piece_length: int | float | None = 36,
                  isolate_digits: bool = False,
                  ensure_unicode: bool = True,
                  special_tokens: str | AddedToken | list | dict | None = None,
-                 order: int | str = 1):
+                 order: int | str = 1,
+                 min_compression: float | list[float] | None = None):
         mpl = max_piece_length
         if mpl is not None and not (mpl >= 1 or mpl == math.inf):
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
         is_int_order = isinstance(order, int) and not isinstance(order, bool) and order >= 1
         if not (order == 'inf' or is_int_order):
             raise ValueError("order must be an integer >= 1 or 'inf'")
+        if max_vocab_size is None and min_compression is None:
+            max_vocab_size = 10000
+        multi_k = isinstance(max_vocab_size, (list, tuple))
+        multi_c = isinstance(min_compression, (list, tuple))
+        if multi_k and not max_vocab_size:
+            raise ValueError('max_vocab_size list must not be empty')
+        if multi_c and not min_compression:
+            raise ValueError('min_compression list must not be empty')
+        ks = list(max_vocab_size) if multi_k else (
+            [] if max_vocab_size is None else [max_vocab_size])
+        cs = list(min_compression) if multi_c else (
+            [] if min_compression is None else [min_compression])
+        for k in ks:
+            if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+                raise ValueError(f'max_vocab_size must be a positive int, got {k!r}')
+        for c in cs:
+            if isinstance(
+                    c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 1.0:
+                raise ValueError(f'min_compression must be a finite number >= 1.0, got {c!r}')
+        if ks and cs and len(ks) != len(cs):
+            if len(ks) == 1:
+                ks = ks * len(cs)
+            elif len(cs) == 1:
+                cs = cs * len(ks)
+            else:
+                raise ValueError(
+                    'max_vocab_size and min_compression lists must have the same length')
+        n_tiers = max(len(ks), len(cs))
         self.order = order
         self._order_code = 0 if order == 'inf' else order
         self.max_piece_length = max_piece_length
@@ -48,10 +79,9 @@ class Trainer:
         self.ensure_unicode = ensure_unicode
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved = [tuple(e) for e in _assign_ids(entries, overwrite=False)[0]]
-        self._multi = isinstance(max_vocab_size, (list, tuple))
-        if self._multi and not max_vocab_size:
-            raise ValueError('max_vocab_size list must not be empty')
-        self.max_vocab_size = list(max_vocab_size) if self._multi else [max_vocab_size]
+        self._multi = multi_k or multi_c
+        self.max_vocab_size = ks if ks else [None] * n_tiers
+        self.min_compression = [float(c) for c in cs] if cs else None
 
     def train(self, texts, workers: int = 1, verbose: bool = True) -> Tokenizer | list[Tokenizer]:
         """Train on a re-iterable corpus and return the trained Tokenizer(s)."""
@@ -61,7 +91,10 @@ class Trainer:
         workers = workers if workers and workers > 0 else (os.cpu_count() or 1)
         mpl = self.max_piece_length
         limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
-        sizes = [max(FIRST_PIECE_ID, s - len(self._reserved)) for s in self.max_vocab_size]
+        sizes = [
+            0 if s is None else max(FIRST_PIECE_ID, s - len(self._reserved))
+            for s in self.max_vocab_size
+        ]
         anygram_config = self._build_anygram_config() if self._order_code != 1 else None
         trained = _core.train(texts,
                               sizes,
@@ -70,7 +103,8 @@ class Trainer:
                               ensure_unicode=self.ensure_unicode,
                               workers=workers,
                               verbose=verbose,
-                              anygram_config=anygram_config)
+                              anygram_config=anygram_config,
+                              min_compressions=self.min_compression)
         self.tokenizers = []
         for pieces in trained:
             entries = [(k, None, v) for k, v in sorted(pieces, key=lambda t: (len(t[0]), t[0]))]
