@@ -28,6 +28,10 @@ def check_tex(tex, loc, errors):
             f'{loc}: GitHub swallows one backslash in "\\\\["; use bare "\\\\" (or "\\\\ [6pt]")')
     if r'\!' in tex:
         errors.append(f'{loc}: GitHub renders "\\!" as a literal "!" in math; omit "\\!"')
+    if re.search(r'(?<!\\)%', tex):
+        errors.append(f'{loc}: unescaped "%" in math (use \\%)')
+    if re.search(r'(?:^|[^\s])[<>]|[<>](?:$|[^\s])', tex):
+        errors.append(f'{loc}: "<"/">" in math must have spaces on both sides (or use \\lt/\\gt)')
     if re.search(r'&(lt|gt|amp|quot);', tex):
         errors.append(f'{loc}: HTML entity in math')
     plain = TEXT_RE.sub('', tex)
@@ -56,10 +60,23 @@ def check_tex(tex, loc, errors):
         errors.append(f'{loc}: repeated sub/superscript requires braces')
 
 
+ALLOWED_HTML = {'a', 'sub', 'sup', 'br', 'details', 'summary', 'img', 'kbd', 'code', 'strong', 'em'}
+
+
+def _gh_slug(title):
+    s = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', title)
+    s = re.sub(r'\$`([^`]+)`\$', r'\1', s)
+    s = s.replace('`', '').replace('**', '').replace('*', '').strip().lower()
+    return ''.join('-' if ch == ' ' else ch for ch in s
+                   if ch.isalnum() or ch in (' ', '-', '_') or '\u4e00' <= ch <= '\u9fff')
+
+
 def lint_markdown(text, name='<memory>'):
-    errors, blocks = [], []
+    errors, blocks, headings, tables, links = [], [], [], [], []
     lines = text.splitlines()
     in_code = False
+    cur_table = None
+    heading_counts = {}
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -72,6 +89,33 @@ def lint_markdown(text, name='<memory>'):
             i += 1
             continue
         s = line.strip()
+        is_table = s.startswith('|') and s.endswith('|')
+        if is_table:
+            cells = re.split(r'(?<!\\)\|', s)[1:-1]
+            if cur_table is None:
+                cur_table = {'start': i + 1, 'cols': len(cells), 'rows': 1, 'has_sep': False}
+                if i > 0 and lines[i - 1].strip():
+                    errors.append(f'{loc}: missing blank line before table')
+            else:
+                cur_table['rows'] += 1
+                if cur_table['rows'] == 2:
+                    if all(re.match(r'^:?-+:?$', c.strip()) for c in cells):
+                        cur_table['has_sep'] = True
+                    else:
+                        errors.append(f'{loc}: invalid table separator row')
+                if len(cells) != cur_table['cols']:
+                    errors.append(f'{loc}: table row has {len(cells)} cols != {cur_table["cols"]}')
+        elif cur_table is not None:
+            if not cur_table['has_sep']:
+                errors.append(f'{name}:{cur_table["start"]}: table missing separator row')
+            tables.append((cur_table['rows'], cur_table['cols']))
+            cur_table = None
+        hm = re.match(r'^(#{1,6})\s+(.+?)\s*$', line)
+        if hm:
+            slug = _gh_slug(hm.group(2))
+            idx = heading_counts.get(slug, 0)
+            heading_counts[slug] = idx + 1
+            headings.append(slug if idx == 0 else f'{slug}-{idx}')
         if s.startswith('$$'):
             start_loc = loc
             if i > 0 and lines[i - 1].strip():
@@ -104,7 +148,6 @@ def lint_markdown(text, name='<memory>'):
             if i + 1 < len(lines) and lines[i + 1].strip():
                 errors.append(f'{name}:{i + 1}: missing blank line after $$ block')
         else:
-            is_table = s.startswith('|') and s.endswith('|')
             pos = 0
             for m in SPAN_RE.finditer(line):
                 if '$' in line[pos:m.start()]:
@@ -122,10 +165,21 @@ def lint_markdown(text, name='<memory>'):
                 pos = m.end()
             if '$' in line[pos:]:
                 errors.append(f'{loc}: bare "$" outside $`...`$ math or `...` code')
+            stripped = SPAN_RE.sub('', line)
+            for bm in re.finditer(r'<(/?)([A-Za-z][A-Za-z0-9_-]*|[^>\s][^>]*)>', stripped):
+                tag = bm.group(2).split()[0].lower()
+                if tag not in ALLOWED_HTML and not tag.startswith('http'):
+                    errors.append(f'{loc}: bare HTML-like tag {bm.group(0)!r} outside code/math')
+            for lm in re.finditer(r'\[([^\]]+)\]\(([^)]+)\)', stripped):
+                links.append((loc, lm.group(2).strip()))
         i += 1
+    if cur_table is not None:
+        if not cur_table['has_sep']:
+            errors.append(f'{name}:{cur_table["start"]}: table missing separator row')
+        tables.append((cur_table['rows'], cur_table['cols']))
     if in_code:
         errors.append(f'{name}: unclosed fenced code block')
-    return errors, blocks
+    return errors, blocks, {'headings': headings, 'tables': tables, 'links': links}
 
 
 def self_test():
@@ -141,7 +195,7 @@ def self_test():
         'print("$not_math$", a * b)',
         '```',
     ])
-    good_errs, _ = lint_markdown(good)
+    good_errs, _, _ = lint_markdown(good)
     assert good_errs == [], good_errs
     bad_cases = [
         'Bare $\\mathrm{BOW}$ inline',
@@ -168,10 +222,14 @@ def self_test():
         '$$f\\!\\left(x\\right)$$',
         '| col | $`|V| \\le K`$ |',
         '| col | `a | b` |',
+        '| a | b |\n| :--- | :--- |\n| 1 |',
+        'Inline $`> 1`$',
+        'Inline $`50%`$',
+        'Bare <unk> token outside backticks',
         '```python\nprint(1)',
     ]
     for snippet in bad_cases:
-        errs, _ = lint_markdown(snippet)
+        errs, _, _ = lint_markdown(snippet)
         assert errs, f'linter missed bad snippet: {snippet!r}'
     with tempfile.TemporaryDirectory() as tmp:
         docs_dir = Path(tmp, 'docs')
@@ -184,14 +242,37 @@ def self_test():
 
 def check_repo(root=REPO):
     errors = []
-    parsed = {}
+    parsed, meta_map = {}, {}
     for md in sorted(root.rglob('*.md')):
         if '.git' in md.parts:
             continue
         rel = md.relative_to(root).as_posix()
-        errs, blocks = lint_markdown(md.read_text(encoding='utf-8'), rel)
+        errs, blocks, meta = lint_markdown(md.read_text(encoding='utf-8'), rel)
         errors.extend(errs)
         parsed[rel] = blocks
+        meta_map[rel] = meta
+    for rel, meta in sorted(meta_map.items()):
+        md_dir = (root / rel).parent
+        for loc, url in meta['links']:
+            if url.startswith('https://github.com/bojone/bytepiece/'):
+                m = re.match(r'https://github\.com/bojone/bytepiece/(?:blob|tree)/main/([^)#\s]+)',
+                             url)
+                if m and not (root / m.group(1)).exists():
+                    errors.append(f'{loc}: dead GitHub repo link {url!r}')
+                continue
+            if url.startswith(('http://', 'https://', 'mailto:')):
+                continue
+            fpath, frag = url.split('#', 1) if '#' in url else (url, None)
+            if fpath:
+                target = (md_dir / fpath).resolve()
+                if not target.exists():
+                    errors.append(f'{loc}: dead relative link {url!r}')
+                    continue
+                t_rel = target.relative_to(root.resolve()).as_posix()
+            else:
+                t_rel = rel
+            if frag is not None and t_rel in meta_map and frag not in meta_map[t_rel]['headings']:
+                errors.append(f'{loc}: broken anchor #{frag} in {t_rel}')
     for rel, blocks in sorted(parsed.items()):
         parts = Path(rel).parts
         if len(parts) > 1 and parts[0] not in ('docs', 'models', 'tests'):
@@ -203,9 +284,17 @@ def check_repo(root=REPO):
         en_rel = rel[:-3] + '_en.md'
         if en_rel not in parsed:
             errors.append(f'{rel}: missing English counterpart {en_rel}')
-        elif blocks != parsed[en_rel]:
-            errors.append(f'{rel} <-> {en_rel}: display math blocks differ '
-                          f'({len(blocks)} vs {len(parsed[en_rel])})')
+        else:
+            if blocks != parsed[en_rel]:
+                errors.append(f'{rel} <-> {en_rel}: display math blocks differ '
+                              f'({len(blocks)} vs {len(parsed[en_rel])})')
+            if meta_map[rel]['tables'] != meta_map[en_rel]['tables']:
+                errors.append(f'{rel} <-> {en_rel}: table shapes differ '
+                              f'({meta_map[rel]["tables"]} vs {meta_map[en_rel]["tables"]})')
+            if len(meta_map[rel]['headings']) != len(meta_map[en_rel]['headings']):
+                errors.append(
+                    f'{rel} <-> {en_rel}: heading count differs '
+                    f'({len(meta_map[rel]["headings"])} vs {len(meta_map[en_rel]["headings"])})')
     return errors, len(parsed)
 
 

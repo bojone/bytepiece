@@ -43,7 +43,7 @@ $$\boldsymbol{w}^{\ast} = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymb
 
 From an information-theoretic perspective, $`-\log P(\boldsymbol{w}) = \sum_i [-\log p(w_i)]`$ is the code length (minimum description length) of the sequence under this segmentation. Maximizing joint probability is therefore equivalent to **minimizing cross-entropy code length (BPB)**, aligning naturally with the maximum-likelihood objective of large language models.
 
-**Closed byte alphabet**: Because all 256 single bytes always remain in $`V`$ and share the same normalization ($`\sum_{w \in V} p(w) = 1`$), every byte string is segmentable without `<unk>`. BytePiece thus defines a **strictly normalized, complete probability model** over all byte strings. By contrast, open-character-set Unigram models must approximate unseen characters via $`P(\langle\text{unk}\rangle) \cdot Q(w \mid \langle\text{unk}\rangle)`$; treating the aggregate `<unk>` event probability as the probability of each individual unseen character would leak total probability mass ($`> 1`$).
+**Closed byte alphabet**: Because all 256 single bytes always remain in $`V`$ and share the same normalization ($`\sum_{w \in V} p(w) = 1`$), every byte string is segmentable without `<unk>`. BytePiece thus defines a **strictly normalized, complete probability model** over all byte strings. By contrast, open-character-set Unigram models must approximate unseen characters via $`P(\langle\text{unk}\rangle) \cdot Q(w \mid \langle\text{unk}\rangle)`$; treating the aggregate `<unk>` event probability as the probability of each individual unseen character would leak total probability mass ($`\gt 1`$).
 
 ### 2.2 Dynamic Programming
 
@@ -201,7 +201,7 @@ $$\Delta(S_1) + \lambda_1 T(S_1) \le \Delta(S_2) + \lambda_1 T(S_2), \qquad \Del
 
 $$\widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\, C_w$$
 
-   Checking $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$ inside bisection with equally split remaining targets $`(D_r, B_r) = (\lceil D / m \rceil,\, B_{\text{tok}} / m)`$ ($`m = 2 - r`$) hits target compression $`C`$ safely from above (typically within $`< 0.1\%`$).
+   Checking $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$ inside bisection with equally split remaining targets $`(D_r, B_r) = (\lceil D / m \rceil,\, B_{\text{tok}} / m)`$ ($`m = 2 - r`$) hits target compression $`C`$ safely from above (typically within $`\lt 0.1\%`$).
 
 ### 3.6 Fundamental Differences from Classic BPE
 
