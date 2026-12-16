@@ -22,7 +22,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | `run_guide_examples.py` | 自动提取并执行 `docs/guide.md`（17 个）与 `docs/guide_en.md`（17 个）中全部 34 个 Python 示例块 |
 | `test_high_order.py` | **高阶训练（`Trainer(order=...)`）7 组专项测试**（`order` 参数校验、`order=1` 逐位一致、有限阶/`'inf'` 训练、跨线程确定性、多档导出、文档排序不变性、流式与多字节 UTF-8 $`k \ge 3`$ 拆分） |
 | `test_all_params.py` | **69 组全参数矩阵**（所有公开类/方法的每一个参数、`drop_dead` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
-| `test_full_api.py` | **33 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、批量/Offset/截断/Padding/张量、生态导出） |
+| `test_full_api.py` | **35 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、NumPy 零拷贝解码与 C++ 字符偏移快速通道、批量/Offset/截断/Padding/张量、生态导出） |
 | `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、6 态 UTF-8 合法前缀合并门控与原始字节无损往返 |
 | `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |
 | `test_audit_round2.py` | 生成器临时输入的批量生命周期（ASCII / Unicode / bytes、Flat、采样、多线程）、批量错误状态跨调用重置、特殊符号移除清理、空/混合词片与 list 输入拒绝、**Grow-and-Prune 最小熵训练（含 6 态 UTF-8 门控、整段精确解码、单/多档逐位一致及 1 阶删除熵损剪枝）与纯 Python 数学参考实现逐位对照**、RAM / `pread` 溢盘 / 流式三路逐位一致 |

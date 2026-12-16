@@ -466,8 +466,22 @@ class Tokenizer(_core.CoreTokenizer):
         return enc, overflowing
 
     def encode(self, text, add_bos=False, add_eos=False, alpha=-1, iter=False, **kwargs):
-        if not kwargs and self.post_processor is None:
-            return _c_encode(self, text, add_bos, add_eos, alpha, iter)
+        if self.post_processor is None:
+            if not kwargs:
+                return _c_encode(self, text, add_bos, add_eos, alpha, iter)
+            if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
+                ot = kwargs.get('offset_type', 'char')
+                if ot in ('char', 'byte'):
+                    raw = _c_encode(self,
+                                    text,
+                                    add_bos,
+                                    add_eos,
+                                    alpha,
+                                    iter,
+                                    return_offsets=True,
+                                    char_offsets=(ot == 'char'))
+                    if raw is not NotImplemented:
+                        return raw
         return self._encode_with_options(text,
                                          add_bos=add_bos,
                                          add_eos=add_eos,
@@ -490,8 +504,23 @@ class Tokenizer(_core.CoreTokenizer):
         return _pack_output(enc, overflowing, opts, iter=as_iter)
 
     def encode_batch(self, texts, add_bos=False, add_eos=False, alpha=-1, num_threads=-1, **kwargs):
-        if not kwargs and self.post_processor is None:
-            return _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads)
+        if self.post_processor is None:
+            if not kwargs:
+                return _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads)
+            if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
+                ot = kwargs.get('offset_type', 'char')
+                if ot in ('char', 'byte'):
+                    texts = list(texts)
+                    raw = _c_encode_batch(self,
+                                          texts,
+                                          add_bos,
+                                          add_eos,
+                                          alpha,
+                                          num_threads,
+                                          return_offsets=True,
+                                          char_offsets=(ot == 'char'))
+                    if raw is not NotImplemented:
+                        return raw
         opts = _Options.pop_from(kwargs)
         texts = list(texts)
         c_max = self._early_truncate_length(opts, add_bos, add_eos, False)

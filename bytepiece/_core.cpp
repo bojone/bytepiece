@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -460,6 +461,8 @@ struct Utf8Text {
     const char* data = nullptr;
     size_t len = 0;
     PyRef owner;
+    bool nfc_same = true;
+    bool need_char_map = false;
 
     bool init(PyObject* obj) {
         Py_INCREF(obj);
@@ -478,6 +481,8 @@ struct Utf8Text {
             owner = PyRef(PyObject_CallFunctionObjArgs(g_nfc_func, g_nfc_name, obj, nullptr));
 #endif
             if (!owner) return false;
+            nfc_same = (owner.p == obj);
+            need_char_map = true;
             obj = owner.p;
         }
         Py_ssize_t n = 0;
@@ -512,7 +517,7 @@ constexpr uint8_t kFlagSpecial = 2;
 
 struct EncodeParams {
     double alpha = -1.0;
-    bool add_bos = false, add_eos = false, want_offsets = false, split_special = false;
+    bool add_bos = false, add_eos = false, want_offsets = false, split_special = false, char_offsets = false;
     int64_t max_length = -1;
     const uint8_t* allowed_mask = nullptr;
     const uint8_t* disallowed_mask = nullptr;
@@ -1198,6 +1203,7 @@ struct ParsedEncodeArgs {
                 {"alpha", &params.alpha, 'd'},
                 is_batch ? Arg{"num_threads", &num_threads, 'i'} : Arg{"iter", &iter, 'b'},
                 {"return_offsets", &params.want_offsets, 'b', true},
+                {"char_offsets", &params.char_offsets, 'b', true},
                 {"split_special_tokens", &params.split_special, 'b', true},
                 {"max_length", &maxlen, 'O', true},
                 {"allowed_special", &allow, 'O', true},
@@ -1240,6 +1246,28 @@ static PyObject* make_encode_error(const TokenizerCore* core, const EncodeError&
     return py_err(PyExc_ValueError, msg.c_str());
 }
 
+static void to_char_offsets(const char* data, size_t len, Offsets& offs) {
+    size_t i = 0;
+    int64_t lead = -1;
+    auto cp_at = [&](size_t b) {
+        while (i <= b && i < len) {
+            if ((static_cast<uint8_t>(data[i]) & 0xC0) != 0x80) ++lead;
+            ++i;
+        }
+        return lead;
+    };
+    for (auto& [s, e] : offs) {
+        if (e > s && s >= 0 && size_t(e) <= len) {
+            int64_t cs = cp_at(size_t(s));
+            int64_t ce = cp_at(size_t(e) - 1) + 1;
+            s = cs;
+            e = ce;
+        } else {
+            s = e = 0;
+        }
+    }
+}
+
 enum EncodeMode { kTokenize = 1, kBatch = 2, kFlat = 4 };
 
 template <int Mode>
@@ -1260,6 +1288,7 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
     if constexpr (!is_batch) {
         Utf8Text text;
         if (!text.init(args[0])) return nullptr;
+        if (pa.params.char_offsets && !text.nfc_same) Py_RETURN_NOTIMPLEMENTED;
         thread_local Ids ids;
         thread_local Offsets offsets;
         EncodeError err;
@@ -1269,7 +1298,10 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
             return make_encode_error(core, err);
         }
         PyRef res(to_py(ids));
-        if (pa.params.want_offsets) return pack_pair(res.release(), offsets_to_pylist(offsets));
+        if (pa.params.want_offsets) {
+            if (pa.params.char_offsets && text.need_char_map) to_char_offsets(text.data, text.len, offsets);
+            return pack_pair(res.release(), offsets_to_pylist(offsets));
+        }
         if (res && pa.iter) return PyObject_GetIter(res.p);
         return res.release();
     } else {
@@ -1289,6 +1321,7 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
         size_t total_bytes = 0;
         for (size_t i = 0; i < n; ++i) {
             if (!texts[i].init(PySequence_Fast_GET_ITEM(seq.p, i))) return nullptr;
+            if (pa.params.char_offsets && !texts[i].nfc_same) Py_RETURN_NOTIMPLEMENTED;
             total_bytes += texts[i].len;
         }
         Py_CLEAR(seq.p);
@@ -1307,6 +1340,8 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
                 if (rc != kOk) {
                     err_ptr[i].status = rc;
                     status.store(rc, std::memory_order_relaxed);
+                } else if (pa.params.char_offsets && pa.params.want_offsets && texts[i].need_char_map) {
+                    to_char_offsets(texts[i].data, texts[i].len, off_ptr[i]);
                 }
             });
         }
@@ -1343,7 +1378,51 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
     }
 }
 
+template <typename IntT>
+static PyObject* decode_typed(const TokenizerCore* core, const char* raw, size_t n, bool skip_special,
+                              const char* errors) {
+    std::string buf;
+    buf.reserve(n * 3);
+    for (size_t i = 0; i < n; ++i) {
+        IntT x;
+        std::memcpy(&x, raw + i * sizeof(IntT), sizeof(IntT));
+        if constexpr (std::is_signed_v<IntT>) {
+            if (x < 0) return py_err(PyExc_IndexError, "token id out of range");
+        }
+        const uint64_t id = static_cast<uint64_t>(x);
+        if (id >= core->pieces.size())
+            return py_err(PyExc_IndexError, "token id out of range");
+        if (!skip_special || (id >= kNumMetaTokens && !core->is_special_id[id]))
+            buf.append(core->pieces[id].ptr, core->pieces[id].len);
+    }
+    return PyUnicode_DecodeUTF8(buf.data(), buf.size(), errors);
+}
+
 static PyObject* decode_ids_impl(TokenizerCore* core, PyObject* ids_obj, bool skip_special, const char* errors) {
+    if (!PyList_Check(ids_obj) && !PyTuple_Check(ids_obj)) {
+        Py_buffer v{};
+        if (PyObject_GetBuffer(ids_obj, &v, PyBUF_CONTIG_RO | PyBUF_FORMAT) == 0) {
+            const char* f = v.format ? v.format : "";
+            if (*f == '@' || *f == '=') ++f;
+            const char c = f[0];
+            const size_t sz = size_t(v.itemsize);
+            const char* raw = static_cast<const char*>(v.buf);
+            const size_t n = sz ? size_t(v.len) / sz : 0;
+            PyObject* out = nullptr;
+            if (v.ndim == 1 && !f[1]) {
+                if (sz == 4 && c == 'i') out = decode_typed<int32_t>(core, raw, n, skip_special, errors);
+                else if (sz == 4 && c == 'I') out = decode_typed<uint32_t>(core, raw, n, skip_special, errors);
+                else if (sz == sizeof(long) && c == 'l') out = decode_typed<long>(core, raw, n, skip_special, errors);
+                else if (sz == sizeof(unsigned long) && c == 'L') out = decode_typed<unsigned long>(core, raw, n, skip_special, errors);
+                else if (sz == 8 && c == 'q') out = decode_typed<int64_t>(core, raw, n, skip_special, errors);
+                else if (sz == 8 && c == 'Q') out = decode_typed<uint64_t>(core, raw, n, skip_special, errors);
+            }
+            PyBuffer_Release(&v);
+            if (out || PyErr_Occurred()) return out;
+        } else {
+            PyErr_Clear();
+        }
+    }
     PyRef seq(PySequence_Fast(ids_obj, "ids must be an iterable of token ids"));
     if (!seq) return nullptr;
     const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq.p);
@@ -2065,7 +2144,7 @@ static inline bool utf8_merge_ok(uint8_t ku, uint8_t kv) {
 
 // Compact 8-byte-per-slot hash map for (u, v) token pairs when V < 2^20:
 // packs (key40 << 24) | cnt24 into one uint64_t (cnt24 == 0xFFFFFF sentinel spills to overflow).
-struct PackedPairMap {
+struct alignas(64) PackedPairMap {
     static constexpr uint64_t kCntMask = 0xFFFFFFULL;
     std::vector<uint64_t> table;
     std::unordered_map<uint64_t, uint64_t> overflow;
@@ -2154,8 +2233,11 @@ struct PackedPairMap {
 };
 
 struct ShardedPackedPairs {
-    PackedPairMap shards[kNumShards];
-    std::mutex locks[kNumShards];
+    struct alignas(64) Shard {
+        PackedPairMap map;
+        std::mutex lock;
+    };
+    Shard shards[kNumShards];
 
     struct FlushScratch {
         std::vector<uint64_t> packed[kNumShards];
@@ -2180,8 +2262,8 @@ struct ShardedPackedPairs {
             auto& bv = scratch.big[s];
             if (pv.empty() && bv.empty()) continue;
             {
-                std::lock_guard<std::mutex> lock(locks[s]);
-                auto& sh = shards[s];
+                std::lock_guard<std::mutex> lock(shards[s].lock);
+                auto& sh = shards[s].map;
                 if (sh.empty()) sh.init(1024);
                 for (uint64_t e : pv) sh.add(e >> 24, e & PackedPairMap::kCntMask, true);
                 for (const auto& kv : bv) sh.add(kv.first, kv.second, true);
@@ -2953,7 +3035,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         }
         const size_t V = keep.size();
         if (V >= (1u << 20)) return py_err(PyExc_ValueError, "vocab size exceeds 2^20 packed limit");
-        constexpr size_t local_cap = 1u << 17;
+        constexpr size_t local_cap = 1u << 18;
 
         std::vector<uint32_t> pmeta;  // (plen << 3) | ukind
         {
@@ -3134,7 +3216,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             const size_t shard_cap = std::max(need * 3 + 512, size_t(4096));
             std::vector<std::vector<ScoredPair>> shard_out(kNumShards);
             parallel_for(kNumShards, n_workers, [&](size_t s, int) {
-                auto& sh = pair_table.shards[s];
+                auto& sh = pair_table.shards[s].map;
                 if (sh.empty()) return;
                 auto& dst = shard_out[s];
                 dst.reserve(std::min(sh.count, shard_cap));

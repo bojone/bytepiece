@@ -116,7 +116,7 @@ if __name__ == '__main__':
         print('[skip] open anchor cache missing (run docs/run_benchmark.py to regenerate)')
 
     if not ran:
-        tok = Trainer(max_vocab_size=500, min_count=2).train(SAMPLE_DOCS, workers=2, verbose=False)
+        tok = Trainer(max_vocab_size=500).train(SAMPLE_DOCS, workers=2, verbose=False)
         for d in SAMPLE_DOCS:
             assert tok.decode(tok.encode(d)) == unicodedata.normalize('NFC', d)
     print('ALL REGRESSION CHECKS PASSED!')

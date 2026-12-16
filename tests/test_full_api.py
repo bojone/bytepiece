@@ -197,6 +197,23 @@ def test_tokenizer_encode_and_batch(tok, text):
     assert tok.decode_batch([[1] + batch[0]], skip_special_tokens=False)[0].startswith("<bos>")
     ok("decode / decode_batch (skip_special_tokens=True/False)")
 
+    s0 = tok.decode(first_ids, skip_special_tokens=False)
+    assert tok.decode(flat_ids[flat_offs[0]:flat_offs[1]], skip_special_tokens=False) == s0
+    for dt in (np.int32, np.int64, np.uint32, np.uint64):
+        arr = np.asarray(first_ids, dtype=dt)
+        assert tok.decode(arr, skip_special_tokens=False) == s0
+        assert tok.decode(arr[::2],
+                          skip_special_tokens=False) == tok.decode(first_ids[::2],
+                                                                   skip_special_tokens=False)
+    assert tok.decode_batch([np.asarray(x, dtype=np.int32) for x in batch]) == dec_b
+    for bad_arr in (np.array([-1], dtype=np.int32), np.array([1 << 63], dtype=np.uint64)):
+        try:
+            tok.decode(bad_arr)
+            raise AssertionError(f"invalid id {bad_arr} should raise IndexError")
+        except IndexError:
+            pass
+    ok("decode buffer fast path (NumPy int32/int64/uint32/uint64, slices, errors)")
+
     ids_c, _ = tok.encode("今天abc😀", return_offsets=True)
     ids_b, _ = tok.encode("今天abc😀", return_offsets=True, offset_type="byte")
     assert ids_c == ids_b
@@ -204,6 +221,18 @@ def test_tokenizer_encode_and_batch(tok, text):
     assert b_ids[0] == tok.encode("今天abc")
     assert len(b_offs[0]) == len(b_ids[0])
     ok("encode / encode_batch return_offsets (char & byte)")
+
+    mixed_off = ['今天abc😀', 'café é', 'ascii only', '', '今天'.encode('utf-8'), b'a\x80\x81\xffb']
+    for ot in ('char', 'byte'):
+        for sample in mixed_off:
+            ref = tok._encode_with_options(sample, return_offsets=True, offset_type=ot)
+            assert tok.encode(sample, return_offsets=True, offset_type=ot) == ref
+        exp = [tok.encode(x, return_offsets=True, offset_type=ot) for x in mixed_off]
+        got_ids, got_offs = tok.encode_batch((x for x in mixed_off),
+                                             return_offsets=True,
+                                             offset_type=ot)
+        assert got_ids == [e[0] for e in exp] and got_offs == [e[1] for e in exp]
+    ok("offsets fast path & non-NFC/bytes generator fallback parity")
 
     long_s = "今天天气真不错呀我们一起去公园散步聊天吧"
     full = tok.encode(long_s)
