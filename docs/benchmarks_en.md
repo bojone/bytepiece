@@ -132,8 +132,9 @@ Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitor
 | | `min_compression=4.0, order=3` | 45.7 s | 154,006 | 5.490 | 4.760 | 2.7756 | **1.9322** | 1.8918 | 1.8846 |
 | | `min_compression=4.0, order=6` | 30.7 s | 31,281 | **4.053** | 3.707 | 3.0866 | 1.9443 | 1.8278 | 1.8150 |
 | | `min_compression=4.0, order='inf'` | **30.0 s** | 31,956 | **4.051** | 3.686 | 3.0829 | 1.9467 | **1.8265** | **1.8119** |
-| **900 MB** | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
-| | `min_compression=4.4, order='inf'` | **94.4 s** | 69,378 | **4.453** | **4.217** | **2.8771** | **1.7859** | 1.6530 | 1.6348 |
+| **900 MB** | `min_compression=4.0, order=1` | **66.5 s** | 920,902 | 7.964 | **7.116** | **2.3133** | 1.8616 | 1.8432 | 1.8348 |
+| | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
+| | `min_compression=4.4, order='inf'` | 94.4 s | 69,378 | **4.453** | 4.217 | 2.8771 | **1.7859** | 1.6530 | 1.6348 |
 
 - **Strict diagonal objective alignment**: Under unbounded $`K`$ at 300 MB $`C=4.0`$, `order=1 / 3 / 6 / 'inf'` each achieve the lowest BPB at their own target order (**`BPB-1 = 2.3635`**, **`BPB-3 = 1.9322`**, **`BPB-6 = 1.8278`**, **`BPB-inf = 1.8119`**)—lower orders naturally expand to larger vocabularies while higher orders converge tightly right above $`C = 4.0`$ at `31k–32k` pieces.
 - **Smaller vocabularies beat larger baselines**: On 900 MB, `min_compression=4.0, order='inf'` needs just **`35,467`** pieces to beat 200k `tiktoken o200k` on held-out compression (`3.878` vs. `3.773`) while sweeping all third-party 64k libraries on $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ (**`1.6472 / 1.6257`**). Pass `max_vocab_size=K` whenever an explicit vocabulary cap is desired.
