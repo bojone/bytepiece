@@ -140,7 +140,7 @@ Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed 
 
 $$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) + \big[T + (k - 1) C_w\big]\ln\left(1 + \frac{(k - 1) C_w}{\tilde{T}}\right) - \sum_{u} \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]$$
 
-All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| > K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributes counts, removes dead pieces, and finally clears any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$.
+All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| > K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributes counts, removes dead pieces, and runs up to 2 equally split constrained cleanup rounds to clear any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$.
 
 ### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & High-Order LOO Perturbation
 

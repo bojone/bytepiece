@@ -140,7 +140,7 @@ $$\Phi_{\text{LOO}}(w) = \sum_{d:\, C_{d,w} > 0} C_{d,w}\, \ln\big(C_w - C_{d,w}
 
 $$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) + \big[T + (k - 1) C_w\big]\ln\left(1 + \frac{(k - 1) C_w}{\tilde{T}}\right) - \sum_{u} \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]$$
 
-所有 256 个单字节恒取 $`+\infty`$ 保底保留。当 $`|V| > K`$ 时，每轮按上式（并结合 3.5 节约束求解器）逐轮减半至 $`\max(K, \lfloor |V| / 2 \rfloor)`$、回流频次并消除死词，到达 $`|V| \le K`$ 后再清光剩余 $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$ 的过拟合词。
+所有 256 个单字节恒取 $`+\infty`$ 保底保留。当 $`|V| > K`$ 时，每轮按上式（并结合 3.5 节约束求解器）逐轮减半至 $`\max(K, \lfloor |V| / 2 \rfloor)`$、回流频次并消除死词，到达 $`|V| \le K`$ 后再执行至多 2 轮等分约束清理，清除剩余 $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$ 的过拟合词。
 
 ### 3.4 Prune 阶段（高阶）：$`\text{BPB-}n`$ 与高阶 LOO 删词微扰
 

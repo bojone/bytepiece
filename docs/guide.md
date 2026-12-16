@@ -92,7 +92,7 @@ class JsonlCorpus:
 
 *\*仅当 `max_vocab_size` 与 `min_compression` 均未提供时，`max_vocab_size` 默认为 `10000`；仅提供 `min_compression` 时，`max_vocab_size` 默认不设上限。*
 
-> **注意**：由于 Prune 阶段会迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
+> **注意**：由于 Prune 阶段的文档级 LOO 剪枝会自动清除删后降熵的过拟合/有害词，并迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
 
 ### 3. 训练期预留特殊符号 ID
 
@@ -111,7 +111,7 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 ```
 
 这样做有两个好处：
-- **总词表精确**：预留符号计入 `max_vocab_size`，不会在训练后把词表撑大到 `100003+`；
+- **严格守住词表上限**：预留符号计入 `max_vocab_size`（$`\lvert V \rvert \le K`$），不会在训练后把词表撑大到 `100003+`；
 - **ID 跨尺寸稳定**：一次导出 `[100000, 50000]` 两个词表时，控制符 ID 始终是 `3, 4, 5...`。
 
 ### 4. 高阶训练与固定最小压缩率（`order` / `min_compression`）
