@@ -46,4 +46,5 @@ bash tests/sanitizers/run_sanitizers.sh
 ## 4. 性能基准与外部大文件工作区
 
 - 开源可复现训练/分词对比：见 [`docs/benchmarks.md`](../docs/benchmarks.md)（`python docs/run_benchmark.py`）。
+- 高阶 BPB-$`n`$ 谱系、词表不动点审计与切分边界稳定性诊断（需 `any-gram>=0.1.2` 与外部 JSONL 语料，不纳入 `run_all.py`）：`python tests/eval_high_order.py --model model.bpk --train train.jsonl --eval-dir eval/ --audit --stability-docs 200`。
 - 如需在仓库外部目录缓存大体积测试语料或预训练模型，可通过环境变量 `BYTEPIECE_WORK` 指定工作区路径（默认自动探测仓库同级 `../tmp/`；不存在时自动跳过外部语料检查，不影响测试套件运行）。

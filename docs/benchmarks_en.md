@@ -119,6 +119,7 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 
 - **Sharp rank inversion between 1st-order and high-order BPB**: Un-pretokenized high-compression models that lead `B/Tok` and $`\text{BPB-1}`$ (`BytePiece (order=1)` and tuned `SP-BPE-Raw`) rank near the bottom on $`\text{BPB-6}`$ and $`\text{BPB-}\infty`$, whereas heavily pre-tokenized models that lag on $`\text{BPB-1}`$ (`HF BPE`, default `SP-Unigram`, default `SP-BPE`, `HF Unigram`) move ahead on $`\text{BPB-}\infty`$ because regex, whitespace, and script boundaries prevent low-frequency cross-word gluing. All three within-library pairs show the exact same inversion: relaxing split flags lowers $`\text{BPB-1}`$ for `SP-Unigram` / `SP-BPE` / `SP-BPE-Raw` (`3.1172 / 3.2025 / 3.0716 → 2.8900 / 2.9792 / 2.8712`) while worsening $`\text{BPB-}\infty`$ (`1.6522 / 1.6575 / 1.6828 → 1.6817 / 1.6901 / 1.7204`).
 - **Best high-order BPB across every domain without regex pre-tokenization**: Without any hand-crafted regex or whitespace splitting, `BytePiece (order='inf')` achieves the lowest $`\text{BPB-}\infty`$ overall (**`1.6311`**) and on every single domain—ZH (**`2.0383`**), EN (**`1.6376`**), and Code (**`1.2173`**)—while delivering **23.8% higher** compression (`3.819`) than the runner-up `HF Unigram` (`3.084`). `BytePiece (order=6)` achieves the lowest $`\text{BPB-6}`$ overall (**`1.6544`**) while keeping high compression (**`4.070 B/Tok`**, above `HF BPE`'s `3.939`).
+- **Transferable across corpora**: Applying 32k vocabularies trained only on 300 MB to a disjoint 900 MB corpus, `order='inf'` lowers $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ / Code $`\text{BPB-}\infty`$ by **2.33%** (`1.6912 → 1.6518`) / **3.41%** (`1.6756 → 1.6185`) / **4.64%** (`1.2641 → 1.2055`) over `order=1`—even beating the 64k vocabulary trained directly on 900 MB (`1.6311`); the reverse transfer (64k trained on 900 MB → 300 MB corpus) yields symmetric gains of **4.60% / 4.94% / 6.13%**, confirming that high-order pruning learns transferable word boundaries rather than memorizing local $`n`$-grams.
 
 ### 2.2 Multi-Scale Same-Corpus Comparison (96 MB / 300 MB / 900 MB / 10 GB)
 
@@ -192,6 +193,17 @@ Across all six login-free 32 MB single-domain datasets, BytePiece `1.0.0 (order=
 
 - **Backtracking, vectorcall & multi-scale throughput**: `0.9.4` upgrades `unigram_decode` to O(1) `best_node` backtracking on standard-length texts ($`n \le 65536`$) (reaching **61.2 MB/s** ZH 1T, **80.4 MB/s** ZH Long, and **660.9 / 343.6 / 674.5 MB/s** Flat on the same-vocabulary 96 MB 50k baseline; the `1.0.0` vocabulary above scores **56.2 MB/s** due to longer pieces and denser prefixes); `1.0.0` upgrades non-ASCII NFC normalization to `PyObject_Vectorcall` (Python 3.9+), adding another **+4.6%** on 64k ZH single-thread (`52.7 → 55.1 MB/s`) and **+3.0%** on 32-thread `Flat` (`578.3 → 595.8 MB/s`). Same-size open models reach **62.0 / 26.6 / 34.2 MB/s** 1T (**622 / 338 / 666 MB/s** Flat) at 300 MB / 50k and **53.4 / 23.3 / 30.0 MB/s** 1T (**607 / 328 / 617 MB/s** Flat) at 900 MB / 100k.
 - **Ultra-long newline-free stress test**: On a **64 MB single string with zero newlines** (~67.1M tokens), the 512 B score ring buffer + 1-byte length backpointers require only **64 MB** of DP workspace (**12× less** than naive unbounded decoding's **768 MB**), reaching **126.4 MB/s** single-threaded (~**30% faster** than small-window chunking, with zero boundary approximation).
+
+#### Batch decoding (`decode_batch`) throughput
+
+`decode` / `decode_batch` include a zero-copy fast path for contiguous 1D native integer buffers (such as the `np.int32` arrays returned directly by `encode_batch_flat`), measured on 5,000 mixed ZH/EN/Code documents (16k vocabulary exported to SP):
+
+| Library / API | Threads | Batch Decode Throughput↑ |
+| :--- | ---: | ---: |
+| **BytePiece `1.0.0` `decode_batch(np.int32)`** | 1 | **271.1 MB/s** |
+| BytePiece `1.0.0` `decode_batch(list)` | 1 | 221.0 MB/s |
+| SP-Unigram `0.2.3` `decode` | 1 | 88.2 MB/s |
+| tiktoken `o200k_base` `decode_batch` | 32 | 78.6 MB/s |
 
 #### Randomized tokenization (Subword Regularization) throughput & exactness
 
