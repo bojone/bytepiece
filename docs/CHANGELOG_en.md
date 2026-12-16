@@ -6,7 +6,7 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 
 ---
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-16
 
 ### Algorithm & Training Engine
 - **Unified any-order document-level LOO pruning & minimum-compression constraint (`Trainer(order=..., min_compression=...)`)**: Unifies vocabulary capping (`max_vocab_size`, $`|V| \le K`$) and minimum training compression (`min_compression`, $`\text{B/Tok} \ge C`$) under one pure-inequality objective $`\min_V \text{BPB-}n(V)`$, sharing the single KKT 1D dual solver `solve_prune` and trie nested-split conservative upper bound `eval_nested_inc` across all orders $`1 \le n \le \infty`$ (zero heuristic overshoot constants; unified $`2^{20} - 1`$ structural ceiling; see [algorithm_en.md](algorithm_en.md) Sections 3.4–3.5):

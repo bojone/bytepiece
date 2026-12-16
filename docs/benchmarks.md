@@ -372,7 +372,7 @@ SP 默认开启 `split_by_unicode_script=True`、`split_by_number=True`、`allow
 6. **`0.9.2` 自适应 BNLM 阈值与去硬截断剪枝**：`min_count='auto'` 按无参数平方根律 $`\mathrm{round}(\max(2, \sqrt{N_0/K}))`$ 自动定阈值，并取消 $`4K`$ 后硬频次截断。
 7. **`0.9.3` 双向 BNLM 预分词与全延迟融合**：新增 `direction='r2l' | 'bi-am' | 'bi-gm'` 消除单向扫描偏好。
 8. **`0.9.4` 自下而上 Grow-and-Prune 最小熵训练**：正式移除历史 BNLM，从 256 单字节经十几轮整段精确单遍 Viterbi 沿 $`1.5\times`$ 几何步长生长，单多档严格逐位一致，四维全面反超 `0.9.3`。
-9. **`1.0.0`（开发中）全阶统一文档级 LOO 剪枝与最小压缩率约束（`Trainer(order=..., min_compression=...)`）**：默认 `order=1` 零外部依赖升级为精确全局文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$），自动清理单文档过拟合词；高阶复用 1 阶生长，以 2 轮等分 `any-gram` 文档级 LOO 删词微扰（`anygram_prune`）直接最小化高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，并统一支持固定最小压缩率自动定词表与双约束（高阶实测见 2.1 节）。
+9. **`1.0.0` 全阶统一文档级 LOO 剪枝与最小压缩率约束（`Trainer(order=..., min_compression=...)`）**：默认 `order=1` 零外部依赖升级为精确全局文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$），自动清理单文档过拟合词；高阶复用 1 阶生长，以 2 轮等分 `any-gram` 文档级 LOO 删词微扰（`anygram_prune`）直接最小化高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，并统一支持固定最小压缩率自动定词表与双约束（高阶实测见 2.1 节）。
 
 在相同开源语料与超参（`ensure_unicode=True`，32 线程；`0.9.1` 及更早固定 `min_count=16/32`，`0.9.2`/`0.9.3` 默认 `'auto'`，`0.9.4`/`1.0.0` 默认 `order=1`）下的跨版本对比：
 

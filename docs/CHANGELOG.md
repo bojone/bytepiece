@@ -6,7 +6,7 @@
 
 ---
 
-## [1.0.0] - 开发中
+## [1.0.0] - 2026-12-16
 
 ### 算法与训练引擎
 - **新增全阶统一文档级 LOO 剪枝与固定最小压缩率约束（`Trainer(order=..., min_compression=...)`）**：将词表上限 `max_vocab_size`（$`|V| \le K`$）与训练最小压缩率 `min_compression`（$`\text{B/Tok} \ge C`$）统一为同一条纯不等式优化目标 $`\min_V \text{BPB-}n(V)`$，全阶（$`1 \le n \le \infty`$）共用唯一 KKT 一维对偶求解器 `solve_prune` 与现成 Trie 嵌套裂变保守上界 `eval_nested_inc`（零启发式过冲魔数，统一引擎硬件上限 $`2^{20} - 1`$；原理见 [algorithm.md](algorithm.md) 3.4～3.5 节）：

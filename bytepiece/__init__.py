@@ -11,7 +11,7 @@ from .trainer import Trainer
 from .tokenizer import Tokenizer
 from .pipeline import AddedToken, TemplateProcessor, FIMProcessor, IncrementalDecoder
 
-__version__ = '0.9.4'
+__version__ = '1.0.0'
 __all__ = [
     'Trainer', 'Tokenizer', 'AddedToken', 'TemplateProcessor', 'FIMProcessor', 'IncrementalDecoder',
     '__version__'
