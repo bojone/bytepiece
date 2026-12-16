@@ -124,18 +124,19 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 
 #### Fixed Minimum Compression with Automatic Vocabulary Size (`min_compression`, 300 MB / 900 MB)
 
-Passing `Trainer(min_compression=C, order=...)` fixes the training token budget directly while automatically determining the optimal vocabulary size $`V^\ast`$ (and can be combined with `max_vocab_size` for dual constraints):
+Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ once $`\text{B/Tok} \ge C`$ is crossed, grows 2 extra rounds after the inflection point, and prunes via the branchless KKT solver to solve $`\min_V \text{BPB-}n(V) \;\text{s.t.}\; B/\text{tok}(V) \ge C`$ directly across all orders (or combine with `max_vocab_size` for dual constraints):
 
 | Scale (32T) | Configuration | Train Time | Auto Vocab $`V^\ast`$ | Train B/Tok | Held-out B/Tok↑ | BPB-1↓ | BPB-3↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **300 MB** | `min_compression=4.0, order=1` | **5.72 s** | 17,585 | **4.006** | 3.661 | 3.1596 | 2.0009 | 1.8678 | 1.8547 |
-| | `min_compression=4.0, order='inf'` | 21.1 s | 41,029 | **4.052** | 3.669 | **3.0744** | **1.9452** | **1.8260** | **1.8109** |
-| | Dual `K=32k, min_compression=4.0, order='inf'` | 20.3 s | 31,784 | **4.050** | **3.686** | 3.0834 | 1.9467 | 1.8264 | 1.8119 |
-| **900 MB** | `min_compression=4.0, order=1` | **16.06 s** | 18,537 | **4.002** | 3.845 | 3.1323 | 1.8461 | 1.6773 | 1.6582 |
-| | **`min_compression=4.0, order='inf'`** | 65.6 s | **45,000** | **4.051** | **3.875** | **2.9966** | 1.8090 | **1.6464** | **1.6235** |
-| | `min_compression=4.4, order='inf'` | 66.1 s | 69,386 | **4.454** | **4.217** | **2.8771** | **1.7859** | 1.6530 | 1.6348 |
+| **300 MB** | `min_compression=4.0, order=1` | 31.0 s | 832,122 | 8.641 | **6.889** | **2.3635** | 2.0702 | 2.0601 | 2.0552 |
+| | `min_compression=4.0, order=3` | 45.7 s | 154,006 | 5.490 | 4.760 | 2.7756 | **1.9322** | 1.8918 | 1.8846 |
+| | `min_compression=4.0, order=6` | 30.7 s | 31,281 | **4.053** | 3.707 | 3.0866 | 1.9443 | 1.8278 | 1.8150 |
+| | `min_compression=4.0, order='inf'` | **30.0 s** | 31,956 | **4.051** | 3.686 | 3.0829 | 1.9467 | **1.8265** | **1.8119** |
+| **900 MB** | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
+| | `min_compression=4.4, order='inf'` | **94.4 s** | 69,378 | **4.453** | **4.217** | **2.8771** | **1.7859** | 1.6530 | 1.6348 |
 
-At matched compression (900 MB held-out `3.875` vs `3.845`), `min_compression=4.0, order='inf'` beats `order=1` not only on BPB-6 (`-1.84%`) and BPB-$`\infty`$ (`-2.09%`), but also by **4.33%** on BPB-1 (`2.9966` vs `3.1323`), outperforming every third-party 64k library and 200k `tiktoken` with just `45,000` pieces.
+- **Strict diagonal objective alignment**: Under unbounded $`K`$ at 300 MB $`C=4.0`$, `order=1 / 3 / 6 / 'inf'` each achieve the lowest BPB at their own target order (**`BPB-1 = 2.3635`**, **`BPB-3 = 1.9322`**, **`BPB-6 = 1.8278`**, **`BPB-inf = 1.8119`**)—lower orders naturally expand to larger vocabularies while higher orders converge tightly right above $`C = 4.0`$ at `31k–32k` pieces.
+- **Smaller vocabularies beat larger baselines**: On 900 MB, `min_compression=4.0, order='inf'` needs just **`35,467`** pieces to beat 200k `tiktoken o200k` on held-out compression (`3.878` vs. `3.773`) while sweeping all third-party 64k libraries on $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ (**`1.6472 / 1.6257`**). Pass `max_vocab_size=K` whenever an explicit vocabulary cap is desired.
 
 ### 2.2 Multi-Scale Same-Corpus Comparison (96 MB / 300 MB / 900 MB / 10 GB)
 

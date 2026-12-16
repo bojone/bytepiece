@@ -3,7 +3,7 @@
 # BytePiece
 BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字节为基本单元，不做空格、标点或换行等预切分，通过自下而上的 **Grow-and-Prune** 最小熵算法无监督训练出高压缩率、低交叉熵词表，并原生支持线性复杂度的**完美随机分词（Perfect Sampling）**。
 
-**最新动态（`1.0.0`）**：全面升级为**全阶文档级留一法（LOO）训练**并新增**固定最小压缩率自动定词表（`min_compression`）**：① 默认 `order=1` 仍零外部依赖，自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`；② 配合可选依赖 `any-gram>=0.1.2` 启用高阶模式（`order=6` / `'inf'`），在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）；③ 传入 `min_compression` 可直接按目标压缩率自动确定最优词表大小（900 MB `min_compression=4.0, order='inf'` 自动收敛至 `45,000` 词，同压缩率下连 `BPB-1` 也比 `order=1` 低 **4.33%**）。同步带来 NumPy 零拷贝解码（4.2×）与 C++ 字符偏移加速（2.7×）（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+**最新动态（`1.0.0`）**：全面升级为**全阶文档级留一法（LOO）训练**并新增**固定最小压缩率自动定词表（`min_compression`）**：① 默认 `order=1` 仍零外部依赖，自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`；② 配合可选依赖 `any-gram>=0.1.2` 启用高阶模式（`order=6` / `'inf'`），在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）；③ 传入 `min_compression` 可全阶统一按留一目标拐点自动确定最优词表大小（900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表领先所有第三方 64k 库与 200k `tiktoken`）。同步带来 NumPy 零拷贝解码（4.2×）与 C++ 字符偏移加速（2.7×）（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 文档
 
@@ -127,9 +127,9 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 | **900 MB**（$`\le 64\text{k}`$，32T） | `1`（默认） | 63,999 | **23.55 秒** | **2.30 GB** | 1.7203 | 1.7074 |
 | | `6` | 38,776 | 76.91 秒 | 9.14 GB | **1.6423** | 1.6217 |
 | | **`'inf'`** | 29,188 | 76.55 秒 | 9.99 GB | 1.6505 | **1.6082（-5.81%）** |
-| **900 MB**（`min_compression=4.0`，32T） | **`'inf'`** | 45,000 | 67.47 秒 | 8.15 GB | **1.6464** | **1.6235** |
+| **900 MB**（`min_compression=4.0`，32T） | **`'inf'`** | 35,467 | 100.05 秒 | 9.18 GB | **1.6472** | **1.6257** |
 
-> 2 轮等分高阶剪枝自动清除所有有害粘连词，在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 较 `order=1` 降低 **5.04% / 5.81%**（中、英、代码三域同步显著改善）；配合 `min_compression=4.0` 可在保持 `3.875 B/Tok` 高压缩率的同时逼近全场最优高阶 BPB。最终产物仍是标准 BytePiece Unigram 词表，推理速度、`.bpk` 格式与完美采样均保持零开销不变。完整全规模数据（含 10 GB、跨库对比、单领域横评、速度归因与历史演进）见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
+> 2 轮等分高阶剪枝自动清除所有有害粘连词，在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 较 `order=1` 降低 **5.04% / 5.81%**（中、英、代码三域同步显著改善）；配合 `min_compression=4.0` 可自动收敛至 `35.5k` 词，在保持 `3.878 B/Tok` 高压缩率的同时逼近全场最优高阶 BPB。最终产物仍是标准 BytePiece Unigram 词表，推理速度、`.bpk` 格式与完美采样均保持零开销不变。完整全规模数据（含 10 GB、跨库对比、单领域横评、速度归因与历史演进）见 [性能对比与可复现基准](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md)。
 
 ## 下载
 

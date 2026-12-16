@@ -2002,41 +2002,19 @@ static double eval_nested_inc(DoubleArrayTrie& trie, const std::vector<int32_t>&
 // least `need_del` items by ascending (dnll[i] + lambda * dtok[i]). By KKT optimality, the token
 // increase is non-increasing in lambda, covering pure-K (budget=+inf), pure-C (need_del=0),
 // dual constraints, and infeasible conflicts (lambda -> +inf) in one branchless primitive.
-// When `trim_pos` is true (1st-order pure-compression step interpolation), sorts by dnll/dtok
-// ascending and bisects the largest prefix fitting `budget_tok`.
 static std::vector<size_t> solve_prune(DoubleArrayTrie& trie, const std::vector<int32_t>& word_node,
                                        const PieceCounts& vocab, const std::vector<uint32_t>& cand_ids,
                                        const std::vector<double>& dnll, const std::vector<double>& dtok,
-                                       size_t need_del, double budget_tok, bool trim_pos, int n_workers) {
+                                       size_t need_del, double budget_tok, int n_workers) {
     const size_t n = dnll.size();
     if (n == 0) return {};
     auto tie_less = [&](size_t a, size_t b) {
         const auto &pa = vocab[cand_ids[a]].first, &pb = vocab[cand_ids[b]].first;
         return pa.size() != pb.size() ? pa.size() < pb.size() : pa < pb;
     };
-    auto eval_inc = [&](const std::vector<size_t>& sel, size_t cnt) {
-        return eval_nested_inc(trie, word_node, vocab, cand_ids, sel, cnt, n_workers);
+    auto eval_inc = [&](const std::vector<size_t>& sel) {
+        return eval_nested_inc(trie, word_node, vocab, cand_ids, sel, sel.size(), n_workers);
     };
-    if (trim_pos) {
-        if (budget_tok <= 0.0) return {};
-        std::vector<size_t> cands;
-        cands.reserve(n);
-        for (size_t i = 0; i < n; ++i)
-            if (dtok[i] > 0.0 && std::isfinite(dnll[i])) cands.push_back(i);
-        if (cands.empty()) return {};
-        std::sort(cands.begin(), cands.end(), [&](size_t a, size_t b) {
-            int64_t ra = q1e6(dnll[a] / dtok[a]), rb = q1e6(dnll[b] / dtok[b]);
-            return ra != rb ? ra < rb : tie_less(a, b);
-        });
-        size_t lo = 0, hi = cands.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo + 1) / 2;
-            if (eval_inc(cands, mid) <= budget_tok) lo = mid;
-            else hi = mid - 1;
-        }
-        cands.resize(lo);
-        return cands;
-    }
 
     const size_t kmin = std::min(need_del, n);
     std::vector<size_t> ord(n);
@@ -2058,16 +2036,16 @@ static std::vector<size_t> solve_prune(DoubleArrayTrie& trie, const std::vector<
     };
 
     auto sel0 = select_at(0.0, false);
-    if (!std::isfinite(budget_tok) || eval_inc(sel0, sel0.size()) <= budget_tok) return sel0;
+    if (!std::isfinite(budget_tok) || eval_inc(sel0) <= budget_tok) return sel0;
     if (kmin == 0 && budget_tok <= 0.0) return {};
     auto sel_inf = select_at(0.0, true);
-    if (kmin > 0 && eval_inc(sel_inf, sel_inf.size()) >= budget_tok) return sel_inf;
+    if (kmin > 0 && eval_inc(sel_inf) >= budget_tok) return sel_inf;
 
     double lo = 0.0, hi = 1.0;
     std::vector<size_t> best = std::move(sel_inf);
     while (hi < 1e12) {
         auto sh = select_at(hi, false);
-        if (eval_inc(sh, sh.size()) <= budget_tok) {
+        if (eval_inc(sh) <= budget_tok) {
             best = std::move(sh);
             break;
         }
@@ -2077,7 +2055,7 @@ static std::vector<size_t> solve_prune(DoubleArrayTrie& trie, const std::vector<
     for (int it = 0; it < 16; ++it) {
         double mid = 0.5 * (lo + hi);
         auto sm = select_at(mid, false);
-        if (eval_inc(sm, sm.size()) <= budget_tok) {
+        if (eval_inc(sm) <= budget_tok) {
             hi = mid;
             best = std::move(sm);
         } else {
@@ -2323,7 +2301,7 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
         drop_dead();
     };
 
-    auto refine_unified = [&](size_t need_del, double bud, bool trim_pos) -> bool {
+    auto refine_unified = [&](size_t need_del, double bud) -> bool {
         std::vector<double> dtok_all;
         auto costs = deletion_costs(&dtok_all);
         std::vector<uint32_t> multi;
@@ -2336,7 +2314,7 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
             }
         }
         if (multi.empty()) return false;
-        auto sel = solve_prune(trie, id_node, keep, multi, dnll, dtok, need_del, bud, trim_pos, n_threads);
+        auto sel = solve_prune(trie, id_node, keep, multi, dnll, dtok, need_del, bud, n_threads);
         if (sel.empty()) return false;
         std::vector<uint8_t> is_drop(keep.size(), 0);
         for (size_t s : sel) is_drop[multi[s]] = 1;
@@ -2346,7 +2324,7 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
 
     auto refine_to = [&](size_t step) {
         if (use_loo || (min_compression > 0.0 && corpus_bytes > 0)) {
-            refine_unified(keep.size() > step ? (keep.size() - step) : 0, tok_budget(), false);
+            refine_unified(keep.size() > step ? (keep.size() - step) : 0, tok_budget());
             return;
         }
         auto costs = deletion_costs();
@@ -2363,21 +2341,18 @@ static std::vector<PieceCounts> unigram_prune(PieceCounts pieces, const std::vec
 
     std::vector<PieceCounts> finals;
     for (int64_t mvs : max_vocab_sizes) {
-        if (mvs == std::numeric_limits<int64_t>::max() && min_compression > 0.0 && corpus_bytes > 0) {
-            for (int rnd = 0; rnd < 2; ++rnd) {
-                const double bud = tok_budget();
-                if (bud <= 0.0 || !refine_unified(0, bud / double(2 - rnd), true)) break;
-                if (prog) prog->step(keep.size());
-            }
-            finals.push_back(keep);
-            continue;
-        }
         const size_t target = size_t(std::max<int64_t>(int64_t(kNumBytes), mvs - int64_t(kNumMetaTokens)));
         while (keep.size() > target) {
             refine_to(std::max(target, keep.size() / 2));
             if (prog) prog->step(keep.size());
         }
-        if (use_loo) refine_unified(0, tok_budget(), false);
+        if (use_loo) {
+            for (int rnd = 0; rnd < 2; ++rnd) {
+                const double bud = tok_budget();
+                if (!refine_unified(0, bud / double(2 - rnd))) break;
+                if (prog) prog->step(keep.size());
+            }
+        }
         finals.push_back(keep);
     }
     return finals;
@@ -2654,10 +2629,12 @@ struct AnyGramConfig {
     using DeleteFn = int (*)(void*, const uint32_t*, const uint32_t*, size_t, const uint32_t*,
                              const uint32_t*, const uint32_t*, size_t, int32_t, double, int,
                              double*, double*, uint64_t*);
+    using ScoreLooFn = double (*)(void*, const uint32_t*, const uint32_t*, size_t, int32_t, double, int, double*);
     using FreeFn = void (*)(void*);
 
     FitFn fit = nullptr;
     DeleteFn del = nullptr;
+    ScoreLooFn score_loo = nullptr;
     FreeFn free_fn = nullptr;
     int order = 0;  // 0 = inf, >= 2 = finite n-gram order
 
@@ -2702,14 +2679,15 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                      {"anygram_config", &ag_obj, 'O'}, {"min_compressions", &mc_obj, 'O'}}, 2)) return nullptr;
     AnyGramConfig ag;
     if (ag_obj && ag_obj != Py_None) {
-        unsigned long long fp = 0, dp = 0, xp = 0;
-        if (!PyArg_ParseTuple(ag_obj, "KKK|i:anygram_config", &fp, &dp, &xp, &ag.order))
+        unsigned long long fp = 0, dp = 0, xp = 0, sp = 0;
+        if (!PyArg_ParseTuple(ag_obj, "KKK|iK:anygram_config", &fp, &dp, &xp, &ag.order, &sp))
             return nullptr;
         if (ag.order < 0 || ag.order == 1)
             return py_err(PyExc_ValueError, "anygram_config order must be 0 ('inf') or >= 2");
         ag.fit = reinterpret_cast<AnyGramConfig::FitFn>(uintptr_t(fp));
         ag.del = reinterpret_cast<AnyGramConfig::DeleteFn>(uintptr_t(dp));
         ag.free_fn = reinterpret_cast<AnyGramConfig::FreeFn>(uintptr_t(xp));
+        ag.score_loo = reinterpret_cast<AnyGramConfig::ScoreLooFn>(uintptr_t(sp));
         if (!ag.enabled())
             return py_err(PyExc_ValueError, "anygram_config function pointers must be non-null");
     }
@@ -2735,6 +2713,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     const int n_workers = std::clamp(int(workers), 1, 64);
     std::vector<size_t> grow_targets(sizes.size());
     std::vector<uint8_t> comp_crossed(sizes.size(), 1);
+    std::vector<double> tier_prev_loo(sizes.size(), std::numeric_limits<double>::infinity());
     size_t grow_target = kNumBytes;
     for (size_t i = 0; i < sizes.size(); ++i) {
         if (sizes[i] <= 0 && min_comps[i] > 0.0) {
@@ -2800,8 +2779,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     std::vector<uint8_t> exported(sizes.size(), 0);
     size_t remaining = sizes.size();
     for (size_t i = 0; i < sizes.size(); ++i) {
-        bool trivial_comp = (!ag.enabled() && sizes[i] <= 0 && min_comps[i] > 0.0 && min_comps[i] <= 1.0);
-        if (grow_targets[i] <= kNumBytes || max_len < 2 || corpus_bytes == 0 || trivial_comp) {
+        if (grow_targets[i] <= kNumBytes || max_len < 2 || corpus_bytes == 0) {
             results[i] = keep;
             exported[i] = 1;
             --remaining;
@@ -3296,7 +3274,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                                    ? std::max(0.0, double(corpus_bytes) / min_comp - double(cur_tok))
                                    : std::numeric_limits<double>::infinity();
             const double rbud = bud / double(rem);
-            auto sel = solve_prune(enc_trie, word_node, vocab, sw, dnll, dtok, step_need, rbud, false, n_workers);
+            auto sel = solve_prune(enc_trie, word_node, vocab, sw, dnll, dtok, step_need, rbud, n_workers);
             enc_trie.reset();
             for (size_t s : sel)
                 if (uint32_t w = sw[s]; !dead[w]) { dead[w] = 1; ++ndel; }
@@ -3502,15 +3480,6 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             }
         }
         const double cur_comp = total_tok ? double(corpus_bytes) / double(total_tok) : 1.0;
-        for (size_t i = 0; i < sizes.size(); ++i) {
-            if (!exported[i] && !comp_crossed[i] && cur_comp >= min_comps[i]) {
-                comp_crossed[i] = 1;
-                grow_targets[i] = ag.enabled()
-                                      ? std::min(kMaxPackedVocab,
-                                                 std::max<size_t>(16384, size_t(std::ceil(double(V) * kGrowth * kGrowth * kGrowth))))
-                                      : V;
-            }
-        }
 
         auto finish_export = [&](PieceCounts&& final_vocab, const std::vector<size_t>& due) -> bool {
             keep.clear();
@@ -3586,6 +3555,56 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         next_keep.reserve(alive_now + new_pieces.size());
         for (size_t id = 0; id < V; ++id) {
             if (keep[id].first.size() == 1 || keep[id].second > 0) next_keep.push_back(std::move(keep[id]));
+        }
+
+        // For compression-only tiers (K = unbounded), probe document-level LOO NLL once cur_comp >= C
+        // (after pair_table is freed) and stop growing 2 rounds after LOO NLL first worsens.
+        bool need_loo_probe = false;
+        if (!new_pieces.empty()) {
+            for (size_t i = 0; i < sizes.size(); ++i)
+                if (!exported[i] && !comp_crossed[i] && cur_comp >= min_comps[i]) need_loo_probe = true;
+        }
+        if (need_loo_probe) {
+            PieceCounts probe = next_keep;
+            strip_incomplete_utf8(probe);
+            double cur_loo = std::numeric_limits<double>::infinity();
+            if (!ag.enabled()) {
+                std::vector<uint64_t> c1;
+                std::vector<double> phi1;
+                if (!encode_stream(probe, nullptr, c1, nullptr, &phi1)) return nullptr;
+                double t_tot = 0.0, sum_phi = 0.0;
+                for (size_t id = 0; id < probe.size(); ++id) {
+                    t_tot += double(c1[id]);
+                    sum_phi += phi1[id];
+                }
+                cur_loo = t_tot > 0.0 ? (t_tot * std::log(t_tot + kLooEps * double(probe.size())) - sum_phi) : 0.0;
+            } else if (ag.score_loo) {
+                TokenStream st;
+                std::vector<uint64_t> c2;
+                if (!encode_stream(probe, &st, c2)) return nullptr;
+                if (!st.lens.empty()) {
+                    AllowThreads gil;
+                    void* h = ag.fit(st.tokens.data(), st.lens.data(), st.lens.size(),
+                                     uint32_t(probe.size()), 0, 1e5, kLooEps, n_workers, 0);
+                    if (h) {
+                        double bits = ag.score_loo(h, st.tokens.data(), st.lens.data(), st.lens.size(),
+                                                   ag.order, 1.0, n_workers, nullptr);
+                        ag.free_fn(h);
+                        if (bits >= 0.0) cur_loo = bits;
+                    }
+                }
+            }
+            for (size_t i = 0; i < sizes.size(); ++i) {
+                if (!exported[i] && !comp_crossed[i] && cur_comp >= min_comps[i]) {
+                    if (cur_loo > tier_prev_loo[i]) {
+                        comp_crossed[i] = 1;
+                        grow_targets[i] = std::min(kMaxPackedVocab,
+                                                   size_t(std::ceil(double(V) * kGrowth * kGrowth)));
+                    } else {
+                        tier_prev_loo[i] = cur_loo;
+                    }
+                }
+            }
         }
 
         // Export any target whose growth threshold is first crossed at this round's V (or all if saturated/capped).

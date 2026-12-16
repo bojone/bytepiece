@@ -122,8 +122,9 @@ class Trainer:
         except ImportError as e:
             raise ImportError(msg) from e
         lib = get_lib()
-        if not hasattr(lib, 'ag_fit_trainer') or not hasattr(lib, 'ag_score_delete_words'):
+        if not hasattr(lib, 'ag_fit_trainer') or not hasattr(
+                lib, 'ag_score_delete_words') or not hasattr(lib, 'ag_score_loo'):
             raise RuntimeError(msg)
         ptr = lambda fn: ctypes.cast(fn, ctypes.c_void_p).value
         return (ptr(lib.ag_fit_trainer), ptr(lib.ag_score_delete_words), ptr(lib.ag_free),
-                self._order_code)
+                self._order_code, ptr(lib.ag_score_loo))

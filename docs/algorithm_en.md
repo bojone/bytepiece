@@ -189,11 +189,10 @@ $$\Delta(S_1) + \lambda_1 T(S_1) \le \Delta(S_2) + \lambda_1 T(S_2), \qquad \Del
 
    Adding both inequalities cancels $`\Delta(S_1)`$ and $`\Delta(S_2)`$ immediately, leaving $`(\lambda_2 - \lambda_1)\big(T(S_2) - T(S_1)\big) \le 0`$, so $`T(S_2) \le T(S_1)`$.
 
-   By monotonicity, one 1D bisection over $`\lambda \ge 0`$ handles all four regimes cleanly:
-   - **Vocabulary cap $`K`$ only**: $`B_{\text{tok}} = +\infty \Rightarrow \lambda^\ast = 0`$, removing all harmful pieces and padding to at least $`D`$;
-   - **High-order compression $`C`$ only**: $`D = 0`$, raising $`\lambda`$ until harmful deletions just fill the token budget and automatically determining the optimal vocabulary size $`V^\ast`$;
-   - **Dual constraints ($`K`$ and $`C`$)**: finds the best trade-off within $`|V| \le K`$; if the constraints are physically infeasible, $`\lambda^\ast \to +\infty`$ automatically maximizes compression within $`|V| \le K`$;
-   - **1st-order compression $`C`$ only**: under `order=1`, cross-document pieces nearly all have $`\Delta_i > 0`$ (so the unconstrained optimum tends to $`|V| \to \infty`$). Once Grow first crosses $`C`$, step interpolation sorts ascending by per-token loss $`\Delta_i / \delta_i`$ to converge to the most compact low-entropy vocabulary satisfying $`\text{B/Tok} \ge C`$.
+   By monotonicity, one branchless 1D bisection over $`\lambda \ge 0`$ handles all three constraint combinations uniformly across every order $`1 \le n \le \infty`$:
+   - **Vocabulary cap $`K`$ only**: Grow to $`\lceil 1.5 K \rceil`$ then prune with $`B_{\text{tok}} = +\infty \Rightarrow \lambda^\ast = 0`$, removing all harmful pieces and padding to at least $`D`$;
+   - **Minimum compression $`C`$ only (unbounded $`K`$)**: Once Grow crosses $`\text{B/Tok} \ge C`$, each round monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$; once the objective first worsens, Grow continues 2 extra rounds ($`1.5^3`$ headroom past the optimum) and prunes with $`D = 0`$, raising $`\lambda`$ until harmful deletions just fit the compression budget (or stopping at the unconstrained interior optimum $`V^\ast`$ at $`\lambda^\ast = 0`$ if removing all harmful pieces still keeps $`\text{B/Tok} \ge C`$);
+   - **Dual constraints ($`K`$ and $`C`$)**: Finds the best trade-off within $`|V| \le K`$; if the constraints are physically infeasible, $`\lambda^\ast \to +\infty`$ automatically maximizes compression within $`|V| \le K`$.
 
 2. **Nested-split conservative upper bound & 2-round equally split loop**: Simple 1st-order summation $`\sum_{w \in S} (k_w - 1) C_w`$ assumes deletions act independently and underestimates **cascading splits**—for instance, deleting `machine learning` may split into `machine + learning` (+1 token), but if `machine` is deleted in the same batch it further splits into `mach + ine + learning` (+2 tokens).
 
