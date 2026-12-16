@@ -119,7 +119,7 @@ ids, offsets = tokenizer.encode_batch_flat(texts, num_threads=8)
 
 传统分词器只优化压缩率或 1 阶 `BPB-1`（假设相邻 token 独立），容易将低频短语过度粘连为长词、割裂下游 LLM 的上下文泛化。为了模拟下游自回归语言模型，我们用分词器切分训练集并在 token 序列上拟合 [`any-gram`](https://github.com/bojone/any-gram) 任意阶统计语言模型，定义留出集每 UTF-8 字节的条件交叉熵为 **$`\text{BPB-}n`$**（$`n = \infty`$ 时为 **$`\text{BPB-}\infty`$**，利用文档内全部前文；详细定义见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md) 3.4 节）。BytePiece 提供 `Trainer(order=n | 'inf')`，复用 1 阶 Grow 阶段并在 Prune 阶段经 `any-gram` 文档级 LOO 删词一阶微扰直接最小化高阶条件交叉熵（留出集全量无抽样实测）：
 
-| 规模（约束，线程） | `order` | 所得词表大小 | 训练时间↓ | 峰值内存↓ | 混合 BPB-6↓ | 混合 BPB-$`\infty`$↓ |
+| 规模（约束，线程） | `order` | 所得词表大小 | 训练时间↓ | 峰值内存↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
 | **300 MB**（$`\le 32\text{k}`$，32T） | `1`（默认） | 31,998 | **7.47 秒** | **1.08 GB** | 1.8978 | 1.8882 |
 | | `6` | 25,561 | 24.00 秒 | 3.41 GB | 1.8269 | 1.8108 |

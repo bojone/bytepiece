@@ -119,7 +119,7 @@ Measured on open datasets (Xeon 8575C, 32 MB each of Chinese Wikipedia, English 
 
 Conventional tokenizers optimize only uniform compression or 1st-order `BPB-1` (assuming token independence), often over-gluing low-frequency phrases and hurting downstream LLM context sharing. To probe downstream autoregressive modeling, we tokenize the training corpus, fit an any-order statistical language model via [`any-gram`](https://github.com/bojone/any-gram), and measure held-out conditional cross-entropy per raw UTF-8 byte as **$`\text{BPB-}n`$** (**$`\text{BPB-}\infty`$** when $`n = \infty`$ uses all in-document context; see [Algorithm & Mathematical Principles](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) Section 3.4). BytePiece provides `Trainer(order=n | 'inf')`, reusing the fast 1st-order Grow phase and pruning via `any-gram` document-level LOO deletion perturbation to minimize higher-order conditional cross-entropy directly (unsampled held-out evaluation):
 
-| Scale (Constraint, Threads) | `order` | Actual Vocab | Train Time↓ | Peak Memory↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ |
+| Scale (Constraint, Threads) | `order` | Actual Vocab | Train Time↓ | Peak Memory↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
 | **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | 31,998 | **7.47 s** | **1.08 GB** | 1.8978 | 1.8882 |
 | | `6` | 25,561 | 24.00 s | 3.41 GB | 1.8269 | 1.8108 |
