@@ -83,6 +83,12 @@ class JsonlCorpus:
 
 ### 2. 核心参数
 
+`Trainer` 的训练目标可以统一写成一个约束优化问题：
+
+$$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C$$
+
+其中 $`V`$ 是待学习的词表；目标 $`\text{BPB-}n(V)`$ 是训练语料在该词表下的文档级留一（LOO）每字节交叉熵，阶数 $`n`$ 由 `order` 指定（默认 $`n = 1`$，传 `'inf'` 即 $`n = \infty`$）；$`B`$ 是训练语料的总 UTF-8 字节数，$`\text{tok}(V)`$ 是切分后的总 token 数。三个核心参数与公式一一对应：`order` 决定优化几阶目标，`max_vocab_size` 对应词表上限 $`K`$（控制词表与 Embedding 规模），`min_compression` 对应压缩率下限 $`C`$（控制切出的 token 总量，即下游训练算力开销）；不传 `min_compression` 即不约束压缩率，仅传 `min_compression` 而不传 `max_vocab_size` 即不约束词表大小，两者同时传入则施加双约束。完整推导见 [algorithm.md](algorithm.md) 3.4～3.5 节。
+
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `max_vocab_size` | `10000`* | 词表上限 $`K`$（不等式约束 $`\lvert V \rvert \le K`$）；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致。仅指定 `min_compression` 时默认不设显式词表上限（受引擎结构上限 $`2^{20} - 1`$ 约束） |

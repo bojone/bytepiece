@@ -83,6 +83,12 @@ class JsonlCorpus:
 
 ### 2. Core Parameters
 
+`Trainer` unifies training as a single constrained optimization problem:
+
+$$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C$$
+
+Here $`V`$ is the vocabulary to learn, and the objective $`\text{BPB-}n(V)`$ is the document-level leave-one-out (LOO) cross-entropy per byte on the training corpus at order $`n`$ set by `order` ($`n = 1`$ by default; `'inf'` gives $`n = \infty`$). $`B`$ is the total UTF-8 byte count of the training corpus and $`\text{tok}(V)`$ is the total token count after segmentation. The three core parameters map directly to the formula: `order` chooses which order to optimize, `max_vocab_size` sets the vocabulary cap $`K`$ (controlling vocabulary and embedding size), and `min_compression` sets the compression floor $`C`$ (controlling the total token count, i.e., downstream training compute). Omitting `min_compression` leaves compression unconstrained; passing `min_compression` without `max_vocab_size` leaves vocabulary size unbounded; passing both applies dual constraints. See Sections 3.4–3.5 of [algorithm_en.md](algorithm_en.md) for the full derivation.
+
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `max_vocab_size` | `10000`* | Vocabulary upper bound $`K`$ ($`\lvert V \rvert \le K`$); pass a list (e.g. `[50000, 100000]`) to export multiple sizes in one run—each bit-identical to standalone training. When only `min_compression` is passed, defaults to unbounded (up to the engine's $`2^{20} - 1`$ structural cap) |
