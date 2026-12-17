@@ -31,13 +31,13 @@ EDGE_DOCS = [
 # Locks bottom-up minimum-entropy merging, Grow-and-Prune & float64 scores.
 OPEN_TRAIN_ANCHORS = {
     (False, True): ('72f71a53b2e48ade704ad53ff28a4749dba55714521924e494b9cbc2a3940a28',
-                    '6ea444da988b87d430a0ca0b1f0d4fe860282dc03c5e4aa5ecfa74772c61c329'),
+                    '32900151a12995cf3db93b4230d55d25f8ee0fa64aa0b1aa2f863830bb9dd04f'),
     (False, False): ('f0d41ff1c42c40eb4f4df825b6587409417d6ec02ac6c005a7c31d2467936916',
-                     'da47da318e1dcabdb03f9a3d114eaac878fcbdfa13b9cf1e82291c831ba36768'),
+                     '8fa9fa303e2698ef0cd32e6f8c8fe55b75ce645753f41fd44ee18a65def7c7cf'),
     (True, True): ('89518a7794c28d483b0e18c72e8f55641845bcacb323921fa52693d26eb8b897',
-                   '6d23832665885cfaf017878209726cff6529e20e2835ba19933e8739e052cd41'),
+                   'e347fd6c476f544250066644895256ab00471833baf1d4dfd9380d6c690abaa0'),
     (True, False): ('745b67fb885634a3838e9fac217880e36b272ff17b1fe8252a801830bf6519cb',
-                    '840afdedc4ad286785d47f668a78662fbd10fefc07149389ceb5d874791faf02'),
+                    '43e67a2dfbce104212ab891f1f82004725c508fafe0c3cfc46305c4189fe26e2'),
 }
 
 

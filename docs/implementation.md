@@ -34,7 +34,7 @@ Unigram Viterbi 需要在每个起点快速枚举所有词表前缀匹配，引�
   - `check[next]`：记录 `next` 的父节点编号，未使用槽位为 `-1`；
   - `val[node]`：`TrieVal { double score; int32_t id; uint32_t len; }`（16 字节），非终结节点的 `id = -1`。
 - **单步转移（`trie.step<Checked>(node, byte)`）**：`next = base[node] ^ byte`，若 `check[next] == node` 则转移成功。由于异或只翻转低 8 位，`next <= (max_base | 0xFF)` 恒成立。自有 Trie 在构建时保证 `(max_base | 0xFF) < size`；加载 mmap 模型时由 `build_accelerators()` 扫描实际最大非负 `base` 做同一判定，满足即走 `Checked=false` 的零边界检查快路径，否则（如人为构造的极端/损坏模型）自动回退到 `Checked=true` 的带边界检查安全路径，兼顾性能与内存安全。
-- **紧凑构建算法（`build`）**：接收无序的 `(piece, TrieVal)` 列表，内部按 `(piece, id)` 排序去重后用显式栈做 DFS。分配偏移时从**全局最低空闲槽位 `first_free`** 开始搜索（`pos` 与 `pos ^ delta` 必落在同一 256 槽块内，可充分回填前序空洞），并在末尾按 `keep = (max_base | 0xFF) + 1` 裁掉冗余空槽。80k 与 240k 词表的 Trie 槽位数分别减少约 50% 与 37%，`.bpk` 文件体积相应缩小约 30%，同时降低训练重切分时的内存占用。训练剪枝期同样直接复用 `DoubleArrayTrie`：每次剪枝只调用一次上述 `build()` 构建拓扑，并用局部 `id_node` 记录词片 ID 到节点的映射；后续词表均为其子集，仅停用旧终结节点、重编号幸存 ID 并更新 `max_len` 与根缓存，词频变化时以 $`O(|V|)`$ 原地刷新 `fwd_score` 与根分数。保留的无效分支不会被命中，解码结果与重新构建的 Trie 一致。
+- **紧凑构建算法（`build`）**：接收无序的 `(piece, TrieVal)` 列表，内部按 `(piece, id)` 排序去重后用显式栈做 DFS。分配偏移采用**双游标策略**：单孩子节点从全局最低空闲槽位 `first_free` 开始搜索（`pos` 与 `pos ^ delta` 必落在同一 256 槽块内，可充分回填前序空洞），多孩子节点从独立游标 `multi_free` 起步并在连续探查失败 $`\ge 16`$ 次后推进，彻底消除大词表半满密集区的线性扫描退化（50 万词表建 Trie 由 48.3 秒降至 0.98 秒，提速 49×，`.bpk` 体积仅增加 0.03%），并在末尾按 `keep = (max_base | 0xFF) + 1` 裁掉冗余空槽。80k 与 240k 词表的 Trie 槽位数分别减少约 50% 与 37%，`.bpk` 文件体积相应缩小约 30%，同时降低训练重切分时的内存占用。训练剪枝期同样直接复用 `DoubleArrayTrie`：每次剪枝只调用一次上述 `build()` 构建拓扑，并用局部 `id_node` 记录词片 ID 到节点的映射；后续词表均为其子集，仅停用旧终结节点、重编号幸存 ID 并更新 `max_len` 与根缓存，词频变化时以 $`O(|V|)`$ 原地刷新 `fwd_score` 与根分数。保留的无效分支不会被命中，解码结果与重新构建的 Trie 一致。
 - **L1 根节点直连表与前向分数表**：`alignas(32) RootEntry root[256]`（32 字节 2 的幂对齐，移位即可寻址）缓存首字节对应的 `score / node / id / base / has_long`；`fwd_score[size]`（8 字节 `double`，非终结节点为 `NEG_INF`）替代前向扫描中对 16 字节 `TrieVal` 的读取，减半取值带宽。二者均在 `init_root()` 中一次性构建，编码期只读无锁。
 - **双模式存储**：`base_vec/check_vec/val_vec` 用于自有内存；`set_view()` 可将指针直接绑定到二进制缓冲区或 `mmap` 区域，实现零拷贝加载。
 
@@ -111,7 +111,7 @@ std::reverse(out.begin() + old_size, out.end());
 - **单生产者-多消费者流水线**：主线程（持有 GIL）从 Python 迭代器读取文本并执行 NFC 归一化；`isolate_digits=True` 时由 `split_training_chunks` 按 `Py_UNICODE_ISDECIMAL` 切出独立数字块（此时后续 LOO 统计以非数字片段为边界），每 1,000 条或 4 MiB 推入有界队列 `BatchQueue`；工作线程（无 GIL）并发消费。
 - **零 Viterbi、零哈希首轮**：第 0 轮词表为 256 单字节，无需调用 Viterbi 与哈希表。每个工作线程直接用 512 KiB 稠密数组 `uint64_t[65536]`（常驻 L2 缓存）统计全部 $`256 \times 256`$ 相邻字节对（含同字节不重叠配对），同时累加 `byte_cnt[256]`，首轮结束后直接按 $`\Delta\mathrm{NLL}_{\text{merge}}`$ 选出前 512 个词片。
 - **双轨零开销语料缓存（`CorpusCache`：16 MiB RAM Slab / 匿名 `SpillFile` `pread` 溢盘）**：
-  - 当归一化字节总量 $`\le \text{cache\_mb}`$（默认 4,096 MiB）时，按 16 MiB 定长内存块（`slabs`）紧凑存储原始字节与块偏移（彻底消除单一 `std::vector` 2× 扩容的瞬时峰值翻倍），并按文档长度降序（LPT）排好调度序列，使后续轮次全程脱离 Python GIL、在纯 C++ 内存上飞速并行；
+  - 当归一化字节总量 $`\le \text{cache\_mb}`$（默认 4,096 MiB）时，按 16 MiB 定长内存块（`slabs`，经 `BigAlloc` 直接由 `mmap` / `VirtualAlloc` 分配并启用 Linux 透明大页，释放即归还内核、零 `malloc` arena 滞留）紧凑存储原始字节与块偏移（彻底消除单一 `std::vector` 2× 扩容的瞬时峰值翻倍），并按文档长度降序（LPT）排好调度序列，使后续轮次全程脱离 Python GIL、在纯 C++ 内存上飞速并行；
   - 当总量超过 `cache_mb`（如 10 GB～30 GB 超大语料）时，POSIX 平台通过 `SpillFile`（`mkstemp` 后立即 `unlink` 的匿名临时文件，进程异常退出亦零残留）自动落盘（写出每个 slab 后立即释放内存）；后续轮次预先按约 **1 MiB 连续字节批**划分区间，由工作线程通过 `::pread` 读入线程局部缓冲——**既完全避开每轮重跑 Python JSON 解析与 NFC 归一化，又消除 `mmap(MAP_SHARED)` 将整份文件页计入进程 `VmHWM` 的内存虚高**（Windows 或 `cache_mb=0` 时自动退回零盘 `feed_texts_pipeline` 流式重读）。
 
 ### 2. Grow 阶段（第 1+ 轮）：单遍整段精确 Viterbi 与 6 态 UTF-8 门控（`process_span`）
