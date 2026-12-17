@@ -1,4 +1,4 @@
-"""Markdown documentation linter for GitHub/KaTeX math and bilingual parity.
+"""Markdown documentation linter for GitHub/MathJax math and bilingual parity.
 Enforces $`...`$ inline math, blank-line-delimited $$...$$ blocks, unindented multiline
 blocks, balanced LaTeX groups/environments/scripts, and CN/EN display-math parity.
 Ships with positive and negative self-tests so regressions in the linter itself fail CI.
@@ -24,14 +24,15 @@ def check_tex(tex, loc, errors):
     if r'\operatorname' in tex:
         errors.append(f'{loc}: disallowed macro \\operatorname (use \\mathrm)')
     if r'\\[' in tex:
-        errors.append(
-            f'{loc}: GitHub swallows one backslash in "\\\\["; use bare "\\\\" (or "\\\\ [6pt]")')
+        errors.append(f'{loc}: GitHub swallows one backslash in "\\\\["; end the line with "\\\\"')
     if r'\!' in tex:
         errors.append(f'{loc}: GitHub renders "\\!" as a literal "!" in math; omit "\\!"')
     if re.search(r'(?<!\\)%', tex):
         errors.append(f'{loc}: unescaped "%" in math (use \\%)')
-    if re.search(r'(?:^|[^\s])[<>]|[<>](?:$|[^\s])', tex):
-        errors.append(f'{loc}: "<"/">" in math must have spaces on both sides (or use \\lt/\\gt)')
+    if '<' in tex or '>' in tex:
+        errors.append(f'{loc}: use \\lt or \\gt in math to avoid HTML escaping')
+    if r'\thickspace' in tex:
+        errors.append(f'{loc}: use \\thinspace or \\quad for MathJax spacing')
     if re.search(r'&(lt|gt|amp|quot);', tex):
         errors.append(f'{loc}: HTML entity in math')
     plain = TEXT_RE.sub('', tex)
@@ -60,7 +61,9 @@ def check_tex(tex, loc, errors):
         errors.append(f'{loc}: repeated sub/superscript requires braces')
 
 
-ALLOWED_HTML = {'a', 'sub', 'sup', 'br', 'details', 'summary', 'img', 'kbd', 'code', 'strong', 'em', 'div', 'p'}
+ALLOWED_HTML = {
+    'a', 'sub', 'sup', 'br', 'details', 'summary', 'img', 'kbd', 'code', 'strong', 'em', 'div', 'p'
+}
 
 
 def _gh_slug(title):
@@ -143,6 +146,9 @@ def lint_markdown(text, name='<memory>'):
                 body = '\n'.join(parts)
             if '$$' in body:
                 errors.append(f'{start_loc}: unexpected $$ inside display math')
+            if re.search(r'\\[,;{}]|\\\\(?!\n)', body):
+                errors.append(f'{start_loc}: Markdown escape in display math; use named commands '
+                              'and put line breaks at the end of a line')
             check_tex(body, start_loc, errors)
             blocks.append(re.sub(r'\s+', '', TEXT_RE.sub('', body)))
             if i + 1 < len(lines) and lines[i + 1].strip():
@@ -217,8 +223,13 @@ def self_test():
         '$`x_`$',
         '$`x_i_j`$',
         '$`a &lt; b`$',
-        '$$\\begin{cases} x, & a > 0 \\\\ 0, & a = 0 \\end{cases}$$',
-        '$$\nx = \\begin{cases}\n1, & a > 0 \\\\[6pt]\n0, & a = 0\n\\end{cases}\n$$',
+        '$`a < b`$',
+        '$$a\\thickspace b$$',
+        '$$a\\,b$$',
+        '$$\\{x\\}$$',
+        '$$\na \\\\ b\n$$',
+        '$$\\begin{cases} x, & a \\gt 0 \\\\ 0, & a = 0 \\end{cases}$$',
+        '$$\nx = \\begin{cases}\n1, & a \\gt 0 \\\\[6pt]\n0, & a = 0\n\\end{cases}\n$$',
         '$$f\\!\\left(x\\right)$$',
         '| col | $`|V| \\le K`$ |',
         '| col | `a | b` |',

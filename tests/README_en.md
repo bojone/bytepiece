@@ -1,25 +1,60 @@
-[[中文](README.md)|English]
+[Home](../README_en.md) · [Guide](../docs/guide_en.md) · [Algorithm](../docs/algorithm_en.md) · [Code](../docs/implementation_en.md) · [Benchmarks](../docs/benchmarks_en.md) · [Models](../models/README_en.md) · [Changelog](../docs/CHANGELOG_en.md) · **Tests** &nbsp;|&nbsp; [中文](README.md)
 
 # BytePiece Test Suite
 
-This directory contains only the lightweight test scripts shipped with the source distribution (sdist)—no large corpora or model files. Every suite runs in an isolated subprocess and does not depend on the system `/tmp` directory.
+Run the test runner from the repository root. Each suite runs in a separate process using a temporary working directory and the installed BytePiece package.
 
 ## 1. Running the Tests
 
 Install the current package and optional test dependencies, then run from the **repository root**:
 
 ```bash
-pip install . any-gram sentencepiece protobuf tokenizers transformers jinja2
+pip install . "any-gram>=0.1.3" sentencepiece protobuf tokenizers transformers jinja2
 python tests/run_all.py                  # run all 12 test suites
 python tests/run_all.py test_full_api.py # run a specific suite
 ```
 
+To check only the docs, run `python tests/run_all.py test_docs.py run_guide_examples.py`.
+
 ## 2. Test Inventory
+
+### Docs and examples
 
 | Script | Coverage |
 | :--- | :--- |
-| `test_docs.py` | Repository-wide Markdown lint (inline `$`...`$` spans, blank lines around `$$` blocks, no indented/quoted multiline `$$`, balanced LaTeX braces/environments/scripts, CN/EN display-math parity, plus positive/negative self-tests) |
-| `run_guide_examples.py` | Automatically extracts and executes all 34 Python example blocks across `docs/guide.md` (17) and `docs/guide_en.md` (17) |
+| [`test_docs.py`](test_docs.py) | Check math, links, tables, and bilingual parity. |
+| [`run_guide_examples.py`](run_guide_examples.py) | Run every Python example from both user guides independently. |
+
+### Training and tokenization
+
+| Script | Coverage |
+| :--- | :--- |
+| [`test_high_order.py`](test_high_order.py) | Check pruning orders, compression, multiple outputs, and determinism. |
+| [`test_audit_round2.py`](test_audit_round2.py) | Compare Grow-and-Prune against Python and check batch boundaries. |
+| [`test_sampling.py`](test_sampling.py) | Check sampling distributions, seeds, and extreme parameters. |
+
+### API and integration
+
+| Script | Coverage |
+| :--- | :--- |
+| [`test_all_params.py`](test_all_params.py) | Exercise parameter combinations, validation, and storage paths. |
+| [`test_full_api.py`](test_full_api.py) | Cover training, loading, encoding, offsets, and export. |
+| [`test_innovations.py`](test_innovations.py) | Check added tokens, template masks, UTF-8 merges, and byte round trips. |
+| [`test_roadmap.py`](test_roadmap.py) | Test mmap, pickle, templates, streaming, and HF export. |
+| [`test_special_fix.py`](test_special_fix.py) | Test matching rules, allowlists, and blocklists. |
+
+### Stress and regression
+
+| Script | Coverage |
+| :--- | :--- |
+| [`stress_fuzz.py`](stress_fuzz.py) | Fuzz bytes, sampling, truncation, padding, and damaged files. |
+| [`test_regression.py`](test_regression.py) | Compare model and token hashes and check multiprocessing serialization. |
+
+<details>
+<summary>Detailed test coverage</summary>
+
+| Script | Coverage |
+| :--- | :--- |
 | `test_high_order.py` | **8 high-order & compression-constraint suites (`Trainer(order=..., min_compression=...)`)** (`order` validation, bit-exact `order=1` parity, finite/`'inf'` training, cross-thread determinism, multi-tier export, document-order invariance, streaming parity & multi-segment $`k \ge 3`$ UTF-8 splits, fixed `min_compression` auto-vocab & dual constraints) |
 | `test_all_params.py` | **69-group full parameter matrix** (every parameter, `drop_dead` switches, RAM/`pread`/streaming parity, boundary values, and invalid-input checks on all public classes/methods) |
 | `test_full_api.py` | **35 API test groups** (Trainer returning Tokenizer directly, Tokenizer loading/saving/serialization, NumPy zero-copy decode & C++ char-offset fast paths, batching/offsets/truncation/padding/tensors, ecosystem export) |
@@ -31,11 +66,11 @@ python tests/run_all.py test_full_api.py # run a specific suite
 | `stress_fuzz.py` | **13,000 fuzz iterations** (random bytes/sampling/HF parity, special-token injection, truncation/padding, corrupted binary headers, `isolate_digits × ensure_unicode` training determinism) |
 | `test_regression.py` | **Regression anchors** (SHA256 over 1,500 open ZH/EN/Code `.bpk` samples and `spawn` multiprocessing pickling; legacy 80k JSON model inference SHA256 on open docs; pure-C++ piece-count and `.bpk` SHA256 for 4 training configurations on an open 5,000-doc slice—`isolate_digits` × `ensure_unicode`—plus byte-identical `Trainer` wrapping); all hashes are bit-exact across Python and NumPy versions |
 
-> Tests automatically detect a sibling `../tmp/` workspace (override with the `BYTEPIECE_WORK` environment variable) and reuse cached models/corpora when available. In a fresh external checkout without caches, tests fall back to tiny built-in corpus training or skip external-corpus checks gracefully.
+</details>
 
 ## 3. Sanitizer Stress Tests (Linux + GCC)
 
-Run from any directory (requires `pip install .` plus the test dependencies above):
+After installing the test dependencies, run from the repository root:
 
 ```bash
 bash tests/sanitizers/run_sanitizers.sh
@@ -46,5 +81,12 @@ The script builds the C++ extension with `-fsanitize=address,undefined` in a tem
 ## 4. Benchmarks & External Large-File Workspace
 
 - Reproducible open-corpus training/tokenization benchmarks: see [`docs/benchmarks_en.md`](../docs/benchmarks_en.md) (`python docs/run_benchmark.py`).
-- High-order BPB-$`n`$ spectrum, vocabulary fixed-point audit, and segmentation boundary-stability diagnostics (requires `any-gram>=0.1.3` and external JSONL corpora; not part of `run_all.py`): `python tests/eval_high_order.py --model model.bpk --train train.jsonl --eval-dir eval/ --audit --stability-docs 200`.
-- To cache large test corpora or pretrained models outside the repository, point the `BYTEPIECE_WORK` environment variable to a local workspace (defaults to a sibling `../tmp/` directory; external-corpus checks are skipped automatically when absent).
+
+Higher-order evaluation requires external JSONL data and is not in the default suite. This command also checks vocabulary and segmentation stability.
+
+```bash
+python tests/eval_high_order.py --model model.bpk \
+    --train train.jsonl --eval-dir eval/ --audit --stability-docs 200
+```
+
+Set `BYTEPIECE_WORK` to use a different data directory. Without cached data, tests use built-in samples or skip checks that require external corpora.

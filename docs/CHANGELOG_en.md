@@ -1,29 +1,52 @@
-[Home](../README_en.md) · [User Guide](guide_en.md) · [Algorithm](algorithm_en.md) · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · **Changelog** &nbsp;|&nbsp; [中文](CHANGELOG.md) / **English**
+[Home](../README_en.md) · [Guide](guide_en.md) · [Algorithm](algorithm_en.md) · [Code](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Models](../models/README_en.md) · **Changelog** · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](CHANGELOG.md)
 
 # Changelog
 
-This file records BytePiece releases starting from **`0.8.0`** (newest first). All future releases will be logged here; for `0.6.3` and earlier, please refer to the Git commit history.
-
----
-
 ## [1.0.0] - 2026-12-17
 
-### Algorithm & Training Engine
+**Train the same Unigram tokenizer for different prediction orders.** Version 1.0.0 introduces document-level leave-one-out pruning and a minimum training compression ratio to control token counts.
+
+| Goal | Configuration |
+| :--- | :--- |
+| First-order pruning with a vocabulary cap | `Trainer(max_vocab_size=64000)` |
+| Higher-order pruning with a vocabulary cap | `Trainer(max_vocab_size=64000, order='inf')` |
+| Compression floor only | `Trainer(min_compression=4.0, order='inf')` |
+
+### Upgrading from 0.9.x
+
+- Existing models need no conversion. `order` now selects the language model for pruning. Higher-order training requires `any-gram>=0.1.3`.
+- Remove `batch_size` from `Trainer.train()`. Batching is automatic.
+- Replace `Tokenizer(..., prune=True)` with `Tokenizer(..., drop_dead=True)`.
+
+[Guide](guide_en.md) · [Training algorithm](algorithm_en.md#3-grow-and-prune) · [Results](benchmarks_en.md#21-higher-order-pruning)
+
+<details>
+<summary>Algorithm & Training Engine</summary>
+
 - **Unified any-order document-level LOO pruning & minimum-compression constraint (`Trainer(order=..., min_compression=...)`)**: Unifies vocabulary capping (`max_vocab_size`, $`|V| \leq K`$) and minimum training compression (`min_compression`, $`B/\text{tok}(V) \geq C`$) under one pure-inequality objective $`\min_V \text{BPB-}n(V)`$, sharing the single KKT 1D dual solver `solve_prune` and trie nested-split conservative upper bound `eval_nested_inc` across all orders $`1 \le n \le \infty`$ (zero heuristic overshoot constants; unified $`2^{20} - 1`$ structural ceiling; see [algorithm_en.md](algorithm_en.md) Sections 3.4–3.5):
   - **1st-order document-level LOO closed form ($`\Phi_{\text{LOO}}`$, zero external dependencies)**: Adds a single-pass self-consistent histogram document-level LOO correction $`\delta\Phi(w) = \min(0,\, \Phi_{\text{LOO}}(w) - f_0\ln f_0)`$ into the exact global 1st-order formula, pruning single-document overfit pieces and simultaneously improving held-out `B/Tok` and $`\text{BPB-1}`$ across 96 MB / 300 MB / 900 MB (`4.985 B/Tok` and `2.7346 BPB-1` on 900 MB / 64k);
   - **Unified 2-round high-order pruning (optional `any-gram>=0.1.3`, version and C API verified at startup)**: Reuses the fast 1st-order Grow phase and runs an equally split 2-round `any-gram` document-level LOO deletion loop that clears all harmful over-glued pieces; lowers held-out mixed $`\text{BPB-}\infty`$ by **5.04% / 5.81%** vs. `order=1` on 300 MB ($`\le 32\text{k}`$) / 900 MB ($`\le 64\text{k}`$) (**`1.6082`** overall and **`1.1950` / -7.43%** on 900 MB Code), while `order=6` sets a new low on 900 MB $`\text{BPB-6}`$ (**`1.6423`**);
-  - **Fixed minimum compression with automatic vocabulary sizing & dual constraints**: Passing `min_compression=C` alone monitors each order's document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ inflection point once $`B/\text{tok}(V) \geq C`$ is crossed, grows 2 extra rounds, and runs the branchless 2-round KKT pruner to auto-determine optimal vocabulary size $`V^\ast`$ uniformly across all orders (on 300 MB at $`C=4.0`$, `order=1/3/6/'inf'` each achieve the lowest BPB at their own target order; on 900 MB, `min_compression=4.0, order='inf'` converges to **`35,467` pieces** at `4.048` train / `3.878` held-out B/Tok, achieving **`1.6472` BPB-6 / `1.6257` BPB-$`\infty`$** and outperforming every third-party 64k library and 200k `tiktoken` on high-order BPB with ~half the vocabulary); combine with `max_vocab_size` for dual constraints (preserving $`|V| \leq K`$ and maximizing compression if infeasible). Multi-tier export remains bit-identical to standalone training, outputting standard BytePiece Unigram models with unchanged inference speed, file format, and perfect sampling.
+  - **Fixed minimum compression with automatic vocabulary sizing & dual constraints**: Passing `min_compression=C` alone monitors each order's document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ inflection point once $`B/\text{tok}(V) \geq C`$ is crossed, grows 2 extra rounds, and runs the branchless 2-round KKT pruner to auto-determine optimal vocabulary size $`V^\ast`$ uniformly across all orders (on 300 MB at $`C=4.0`$, orders 1, 3, and infinity each have the lowest BPB at their own order, and unbounded pruning also has a slightly lower BPB-6 than order 6; on 900 MB, `min_compression=4.0, order='inf'` converges to **`35,467` pieces** at `4.048` train / `3.878` held-out B/Tok, achieving **`1.6472` BPB-6 / `1.6257` BPB-$`\infty`$** and outperforming every third-party 64k library and 200k `tiktoken` on high-order BPB with ~half the vocabulary); combine with `max_vocab_size` for dual constraints (preserving $`|V| \leq K`$ and maximizing compression if infeasible). Multi-tier export remains bit-identical to standalone training, outputting standard BytePiece Unigram models with unchanged inference speed, file format, and perfect sampling.
 
-### Correctness Hardening, Performance & Engineering Polish
+</details>
+
+<details>
+<summary>Correctness Hardening, Performance & Engineering Polish</summary>
+
 - **Edge-case bug fixes**: Fixes positional argument offset bug in `CoreTokenizer.decode` / `decode_batch`; skips unreachable states and guards non-final window backtracking in `unigram_decode`; orders streaming `encode_stream` batches by monotonic `batch_idx` for thread-independent determinism while propagating iterator exceptions and `pread` I/O errors cleanly; validates `anygram_config` bounds in `_core.train`; rejects `bool` as integer piece counts in `Tokenizer`; removes the stale `min_count` argument from the cache-less fallback in `tests/test_regression.py`.
 - **Lossless training, decoding & offset-mapping speedups (bit-identical output)**: ① 64-byte cache-line alignment on `PackedPairMap` and the 256 pair-count shard structs eliminates cross-thread false sharing and doubling thread-local maps to 2 MiB speeds up both 1st-order and high-order Grow phases by **6%–14.6%**; ② `decode` / `decode_batch` add a zero-copy 1D contiguous integer buffer fast path (NumPy `int32`/`int64`/`uint32`/`uint64`, `array.array`, `memoryview`), speeding up `int32` decoding by **4.2×** (19.7 → **82.0 M tok/s**, **271.1 MB/s** single-thread batch); ③ plain `return_offsets=True` calls compute character offsets directly in C++ for NFC-unchanged inputs (falling back automatically on NFC changes), speeding up 32-thread `encode_batch(return_offsets=True)` by **2.7×** (15.2 → **40.8 MB/s**); ④ an OS-backed `BigAlloc` allocator (`mmap` / `VirtualAlloc` + Linux Transparent Huge Pages, returning freed pages directly to the kernel) eliminates multi-thread `malloc` arena retention, cutting peak RSS by **5%–20%** at standard vocabulary sizes (900 MB 64k `order=1`: 2.30 → 1.96 GB; 96 MB 50k: 0.75 → 0.62 GB); ⑤ a dedicated multi-child cursor `multi_free` in `DoubleArrayTrie::build` removes quadratic probing in dense large-vocabulary regions, cutting 500k-piece Trie construction from **48.3 s to 0.98 s (49×)**; ⑥ `encode_stream` parallelizes count and $`\Phi_{\text{LOO}}`$ shard reductions, and `solve_prune` pre-filters the harmful-piece subset on compression-only steps to speed up Lagrangian bisection.
 - **Symmetric naming & streamlined C++ engine**: Standardizes terminology to **Grow-and-Prune** and **`drop_dead`** with symmetric `unigram_prune` / `anygram_prune` pruners (`[Prune (K=..., C>=...)]` logs); unifies all three `encode_stream` storage tiers (RAM / `pread` / streaming) onto per-batch `FlatBatch` buffers with eager `release_grow_state` memory release; switches `Utf8Text::init` to `PyObject_Vectorcall` (Python 3.9+) for ~3%–4.6% faster non-ASCII inference; consolidates duplicated C++ boilerplate into `run_threads`, `for_each_spill_batch`, `build_vocab_trie`, and `finish_export`.
 - **Remove redundant `batch_size` from `Trainer.train()` & unify `drop_dead` API**: Internal pipeline chunking is handled automatically by fixed `kBatchDocs = 1000` and `kBatchBytes = 4 MiB`, simplifying the signature to `train(texts, workers=1, verbose=True)`; renames `Tokenizer(..., prune=...)` to `drop_dead` (folding duplicate `_prune_counts` into `_build_items`) and aligns the C++ export to `_core.unigram_prune(pieces, max_vocab_sizes=None, ...)`.
 - **Tests & docs**: Adds `tests/test_high_order.py` (12 suites total, 69 parameter matrix groups, all covered by ASan+UBSan / LSan / TSan) and updates all bilingual docs with high-order math, implementation details, guide examples, and multi-scale benchmarks.
 
----
+</details>
 
 ## [0.9.4] - 2026-12-14
+
+Replaced BNLM with Grow-and-Prune and retired legacy training options.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Training Engine (Major Upgrade)
 - **Retire BNLM in favor of bottom-up Grow-and-Prune minimum-entropy training**: Removes the legacy 6-gram BNLM hash model, pre-segmentation, boundary calibration, and bidirectional fusion code in favor of a fully engineered local minimum-entropy merging engine—starting from the 256 single bytes, running full-core single-pass streaming Viterbi rounds with 1st-order merge entropy loss $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ along an unclamped $`1.5\times`$ geometric schedule, and pruning transitional pieces via deletion entropy loss (`cpp_prune`) at the first milestone with $`|V| \ge 1.5 K`$ (see [algorithm_en.md](algorithm_en.md) Section 3):
@@ -36,9 +59,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 ### API Simplification (Breaking Changes)
 - **Streamlined `Trainer.__init__`**: Removes the retired BNLM-specific parameters (`order`, `min_count`, `direction`, `boundary_calibration`) and internal `_core.auto_min_count`, leaving five clean orthogonal parameters (`max_vocab_size`, `max_piece_length=36`, `isolate_digits=False`, `ensure_unicode=True`, `special_tokens=None`) with zero directional bias or threshold tuning; `Tokenizer` inference, serialization, and `.bpk` / `.json` formats remain 100% backward-compatible.
 
----
+</details>
 
 ## [0.9.3] - 2026-12-07
+
+Added bidirectional pre-tokenization and deferred fusion; updated model storage.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Training
 - **Bidirectional BNLM pre-segmentation with deferred fusion (`Trainer(direction=...)`, new feature)**: Adds four `direction` modes—`'l2r'` (L2R, left-to-right, default and bit-identical to `0.9.2`), `'r2l'` (R2L, mirrored right-to-left), `'bi-am'` (BI-AM, bidirectional arithmetic fusion), and `'bi-gm'` (BI-GM, bidirectional Laplace-smoothed geometric fusion). Designed to **eliminate the directional bias of unidirectional pre-segmentation**, bidirectional modes share a single substring count table (L2R divides by prefix counts, R2L by suffix counts, keeping the `min_count='auto'` law unchanged), independently coarse-prune and deduplicate each direction to $`4K_{\max}`$ before symmetrically fusing counts into $`\Delta\mathrm{NLL}`$ refinement (5 passes total, or 3 without calibration, with zero new hyperparameters; archived in [benchmarks_en.md](benchmarks_en.md) Section 6.3):
@@ -52,9 +80,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - **Require a `dict` for in-memory `Tokenizer` vocabularies**: Both `Tokenizer(pieces)` and `Tokenizer(pieces, prune=True)` now accept only `{piece: count}` dicts for in-memory vocabularies (including JSON entry dicts; counts of `str` and `bytes` keys mapping to the same bytes are summed), dropping `[(piece, count)]` list support; loading from file paths, file objects, and binary buffers is unchanged.
 - **JSON and `.bpk` both preserve exact raw integer counts for strictly lossless bidirectional conversion**: The third column of `Tokenizer.save('x.json')` once again stores the **exact raw integer counts** from training/pruning (matching the `0.6.3`–`0.9.1` `.model` format for easy human inspection). The `.bpk` binary layout advances to `version 3`, placing a `uint64_t` raw-count array right after the log-score array (~0.64 MB extra for an 80k vocabulary, while the loader retains compatibility with legacy `version 2` `.bpk` files). Exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and `JSON ↔ BPK` round-trips keep pieces, IDs, counts, and log-scores **strictly bit-identical** (normalized on load via `math.log(c) - math.log(sum(c))`, eliminating `exp → log` round-trip error). Adds `Tokenizer.piece_count(piece)` to query raw counts (`0` when unavailable). Only when built from float weights or legacy count-free `.bpk` files does the third column fall back to normalized probabilities; both legacy count-based and probability-based `.model` / `.json` files load seamlessly.
 
----
+</details>
 
 ## [0.9.2] - 2026-12-07
+
+Selected frequency thresholds from corpus statistics.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Training
 - **Adaptive BNLM count threshold (`Trainer(min_count='auto')`, new default)**: Grounded in the signal-to-noise tradeoff of BNLM candidate generation, N-gram survival scaling $`D(N_0, m) \propto N_0^a / m^b`$, and Heaps' vocabulary law $`K \propto D^c`$, the engine derives the parameter-free threshold $`m = \mathrm{round}\big(\max(2, \sqrt{N_0 / K})\big)`$ right after Pass 1 with zero extra corpus scans (see the [blog post](https://kexue.fm/archives/12042) and archived ablations in [benchmarks_en.md](benchmarks_en.md) Section 6.3):
@@ -62,12 +95,17 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
   - **Faster, leaner, and tuning-free**: On same-harness open benchmarks (96 / 300 / 900 MB), training speeds up by **33% / 35% / 28%** over `0.9.1` (**5.65 / 12.72 / 39.99 s**) with **11% / 24% / 15%** lower peak RSS, while Mixed `B/Tok` improves at all three scales (**4.661 / 4.659 / 5.276**). Tiny corpora fall back to `2`.
 - **Remove `min_count` cutoff from candidate pruning**: Once coarse count-halving redistribution reaches $`4K_{\max}`$, pruning no longer applies a `min_count` floor; it directly runs wasted-piece elimination and switches to exact deletion-$`\Delta\mathrm{NLL}`$ selection. `min_count` is thus clarified to control **only the BNLM N-gram minimum count**, and `_core.prune` drops its `min_count` parameter. Regression anchors now use open-corpus slices exclusively (no longer relying on the non-public WuDao 10k set).
 
----
+</details>
 
 ## [0.9.1] - 2026-12-05
 
+Unified progressive pruning and improved edge-case handling.
+
+<details>
+<summary>Full release notes</summary>
+
 ### Algorithm & Training
-- **Unified halving pruning (replaces single `min_count` cutoff + 4-round geometric NLL pruning)**: Unifies count pre-filtering and exact deletion-NLL truncation into a single trajectory that halves the candidate count $`n`$ each round—starting from count $`\ge 2`$ with one redistribution; while $`n > \max(256, 4K_{\max})`$, each round keeps the top half by current count and redistributes dropped counts (the effective count quantile adapts to corpus scale and budget; wasted pieces absorb no mass, skipping intermediate deduplication). Upon first reaching $`4K_{\max}`$, the `min_count` floor and full deduplication run once, followed by halving via exact deletion $`\Delta\mathrm{NLL}(w)`$ with redistribution and deduplication down to $`K`$. With boundary calibration, this applies to both $`V_0`$ and the final pool; trained vocabularies are no longer bit-identical to `0.9.0`:
+- **Unified halving pruning (replaces single `min_count` cutoff + 4-round geometric NLL pruning)**: Unifies count pre-filtering and exact deletion-NLL truncation into a single trajectory that halves the candidate count $`n`$ each round—starting from count $`\ge 2`$ with one redistribution; while $`n \gt \max(256, 4K_{\max})`$, each round keeps the top half by current count and redistributes dropped counts (the effective count quantile adapts to corpus scale and budget; wasted pieces absorb no mass, skipping intermediate deduplication). Upon first reaching $`4K_{\max}`$, the `min_count` floor and full deduplication run once, followed by halving via exact deletion $`\Delta\mathrm{NLL}(w)`$ with redistribution and deduplication down to $`K`$. With boundary calibration, this applies to both $`V_0`$ and the final pool; trained vocabularies are no longer bit-identical to `0.9.0`:
   - **Lower BPB across open mixed benchmarks**: On 96 MB (50k) / 300 MB (50k) / 900 MB (100k), Mixed `BPB` drops from `2.7987 / 2.7657 / 2.6254` to **`2.7493 / 2.7270 / 2.5634`** (**-1.77% / -1.40% / -2.36%**). At 900 MB, `B/Tok` also rises to **5.276 (+0.48%)**; at 96 MB / 300 MB, a 0.35%–0.69% shift in uniform `B/Tok` buys a better probability distribution. Exporting `[200k, 100k, 50k]` from a single calibration on 96 MB yields a 50k model with **4.6815** `B/Tok` and **2.7486** `BPB`, beating standalone 50k training on both metrics;
   - **Single-domain & 10 GB validation**: On 300 MB non-Wikipedia single-domain corpora (ZH/EN/JA/RU/Math), `BPB` drops by **1.02%–6.55%** across all five domains (four improve both `B/Tok` and `BPB`); on 10 GB, all four exported tiers `[50k, 100k, 150k, 200k]` improve both metrics (`BPB` down **0.56%–1.90%**);
   - **Ablation without boundary calibration**: In classic two-pass mode, `0.9.1` improves `B/Tok` by **4.70% / 3.02% / 6.61%** and lowers `BPB` by **5.95% / 4.67% / 6.96%** on 96 / 300 / 900 MB over `0.9.0` (`0.8.3`), achieving lower two-pass BPB than calibrated three-pass `0.9.0`; single-domain gains reach **+24.4%** `B/Tok` and **-13.0%** `BPB` (see `benchmarks` §6.3);
@@ -79,9 +117,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - **Cache Chat template compilation**: Cache up to 32 compiled templates by content instead of repeatedly parsing the same Jinja2 source. Messages, dynamic parameters, and rendered output are not cached; sandboxing, assistant masks, and serialization behavior are preserved.
 - **Closed byte-alphabet floor for tiny vocabularies**: When `max_vocab_size` is below `259 + reserved special tokens`, the learned-piece budget is floored at all 256 single bytes, preventing extreme vocab caps from dropping high-numbered fallback bytes and breaking lossless UTF-8 encoding.
 
----
+</details>
 
 ## [0.9.0] - 2026-12-04
+
+Added word-boundary calibration and simplified training APIs.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Training
 - **Explicit boundary calibration for BNLM (BOW/EOW Calibration, `boundary_calibration=True` by default)**: Classic BNLM fixes legal transitions at $`T_{u,v}=0`$ and scores token starts with the unconditional byte frequency $`\log p(c_i)`$, which glues cross-word phrases and leaves vocabularies under-filled on single-domain corpora. Inspired by the end-of-word generative model (Eq. 4) and hierarchical backoff in Goldwater et al. (2006):
@@ -103,9 +146,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - **Tests & documentation**: `test_regression.py` locks SHA256 anchors for both classic two-pass (`0.8.3`) and calibrated three-pass modes; `test_audit_round2.py` cross-checks classic and calibrated BNLM (incl. >8 KB windows) bit-for-bit against a pure-Python mathematical reference; `test_all_params.py` and the pure-C++ LeakSanitizer harness cover boundary calibration; bilingual docs (`algorithm`, `implementation`, `guide`, `benchmarks`, `README`) document the derivations and open-corpus results.
 - **Benchmark script robustness**: `docs/run_benchmark.py`'s `TreeRssMonitor` falls back to kernel `resource.getrusage` peak RSS when `/proc` or `psutil` is unavailable; SP-Unigram's underflow retry now bounds streaming chunks to at most 32 lines and 2 KB (split at safe UTF-8 boundaries), preventing pathological single-thread lattices on multi-KB single-line Wikitables/code.
 
----
+</details>
 
 ## [0.8.3] - 2026-11-30
+
+Pruned by deletion loss and expanded evaluation.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Training
 - **Vocabulary truncation upgraded to the exact deletion-NLL criterion ($`\Delta\mathrm{NLL}`$)**: Truncation beyond `max_vocab_size` no longer cuts by raw frequency in one shot. For each candidate piece, the best alternative segmentation is found with its whole-piece edge forbidden, and the exact total NLL increase $`\Delta\mathrm{NLL}(w)`$ from deleting it (including subword count transfer and global renormalization) is evaluated. Pieces are kept in descending $`\Delta\mathrm{NLL}`$ over 4 geometric rounds with per-round count redistribution:
@@ -124,9 +172,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
   - **BPE models** (`sp_bpe`, `sp_bpe_raw`, `hf_bpe`): Fit empirical token frequencies on the training split outside the training timer (first-order empirical entropy), charging zero-count shadowed "ghost tokens" `min_logprob - 10` and reporting fit diagnostics;
 - Updated Chinese & English `benchmarks` and `README` docs with dual-metric comparisons (including BPE vs. Unigram compression/BPB divergence and the English rank inversion), 50k–200k vocabulary scaling on a 10 GB open corpus, fair newline-preserving SP BPB at 900 MB, and an open-vocabulary `<unk>` & renormalization sensitivity audit (`algorithm` docs now also note BytePiece's closed byte-level normalization).
 
----
+</details>
 
 ## [0.8.2] - 2026-11-29
+
+Allowed pieces to span line breaks and decoded whole segments at inference.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Algorithm & Compression
 - **Removed hard newline boundaries: coalescing training windows + exact full-segment inference**:
@@ -139,9 +192,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - **Unified the missing N-gram penalty to `-1000.0`**: Removed the conditional split between `-1000.0` and $`-\infty`$ based on `ensure_unicode`; missing N-gram lookups now uniformly return `-1000.0`. With `ensure_unicode=False`, starting a single-byte token always dominates crossing a missing N-gram (even accounting for higher-order context loss at any realistic corpus scale), so training results are bit-for-bit identical to `0.8.1`. Simplifies `ShardedNGramModel::lookup` and `bnlm_count_chunk` via the named constant `MISSING_NGRAM_PENALTY`.
 - **Pipeline & export simplifications**: Added a 4 MB batch byte cap (`kBatchBytes`) to bound queue memory on large-document corpora; removed the unused legacy `normalize` helper; HF export (`to_hf_tokenizer`) drops `\n+` pre-tokenization in favor of plain regex-free `ByteLevel`.
 
----
+</details>
 
 ## [0.8.1] - 2026-11-28
+
+Fixed segmentation of rare UTF-8 characters.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Fixed (Algorithm)
 - **Fixed BNLM rare-character DP dead paths when `ensure_unicode=True`**:
@@ -165,9 +223,14 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - Focused Windows prebuilt wheels on `AMD64` (dropped experimental `win_arm64` cross-compilation that failed in `delvewheel repair`).
 - Enabled automatic PyPI publishing on `v*` tag pushes with `skip-existing: true` for safe re-runs.
 
----
+</details>
 
 ## [0.8.0] - 2026-11-28
+
+Moved to C++17 and removed Cython and pyahocorasick.
+
+<details>
+<summary>Full release notes</summary>
 
 ### Core Engine & Dependencies
 - **Migrated to a built-in C++17 engine**, **completely removing `pyahocorasick` and `Cython`**. Runtime dependencies are only `numpy` and `tqdm`; building from source requires only a C++17 compiler (supports Python 3.8–3.14).
@@ -190,3 +253,5 @@ This file records BytePiece releases starting from **`0.8.0`** (newest first). A
 - Added a one-command reproducible benchmark script (`docs/run_benchmark.py`) on HuggingFace Chinese/English Wikipedia and GitHub Python.
 - Established 10 test suites (51-group parameter matrix, 13,000 fuzz iterations, perfect-sampling statistical exactness, SHA256 regression anchors) plus ASan + UBSan / LSan / TSan stress runners.
 - Bilingual Chinese & English documentation across `README`, `guide`, `algorithm`, `implementation`, `benchmarks`, and `tests/README`; `cibuildwheel` cross-platform wheel CI with PyPI OIDC publishing.
+
+</details>

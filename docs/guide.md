@@ -1,21 +1,8 @@
-[首页](../README.md) · **使用指南** · [算法原理](algorithm.md) · [代码实现](implementation.md) · [性能基准](benchmarks.md) · [更新日志](CHANGELOG.md) &nbsp;|&nbsp; **中文** / [English](guide_en.md)
+[首页](../README.md) · **指南** · [原理](algorithm.md) · [实现](implementation.md) · [基准](benchmarks.md) · [模型](../models/README.md) · [日志](CHANGELOG.md) · [测试](../tests/README.md) &nbsp;|&nbsp; [English](guide_en.md)
 
 # BytePiece 使用指南
 
-本文档面向日常使用，按任务场景介绍 BytePiece 的训练、分词、特殊符号、下游训练管线与生态导出。
-数学原理见 [algorithm.md](algorithm.md)，源码解析见 [implementation.md](implementation.md)，性能对比见 [benchmarks.md](benchmarks.md)。
-
-## 目录
-
-1. [安装与快速上手](#一安装与快速上手)
-2. [训练指南](#二训练指南trainer)
-3. [分词与批处理](#三分词与批处理tokenizer)
-4. [特殊符号完全指南](#四特殊符号完全指南)
-5. [下游训练管线](#五下游训练管线)
-6. [模型保存与生态对接](#六模型保存与生态对接)
-7. [公开 API 速查](#七公开-api-速查)
-
----
+[安装](#一安装与快速上手) · [训练](#二训练指南trainer) · [分词](#三分词与批处理tokenizer) · [特殊符号](#四特殊符号完全指南) · [下游管线](#五下游训练管线) · [保存与导出](#六模型保存与生态对接) · [API](#七公开-api-速查)
 
 ## 一、安装与快速上手
 
@@ -25,7 +12,20 @@
 pip install -U bytepiece
 ```
 
-可选依赖：高阶训练（`order >= 2` 或 `'inf'`）需 `any-gram>=0.1.3`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace `tokenizer.json` 需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`（`pip install sentencepiece protobuf`，SP 官方包未自动声明 `protobuf` 依赖）。
+<details>
+<summary>可选依赖与源码安装</summary>
+
+| 用途 | 安装命令 |
+| :--- | :--- |
+| 高阶剪枝 | `pip install "any-gram>=0.1.3"` |
+| Jinja 对话模板 | `pip install jinja2` |
+| Hugging Face JSON | `pip install tokenizers` |
+| Transformers 适配器 | `pip install transformers` |
+| SentencePiece 导出 | `pip install sentencepiece protobuf` |
+
+从源码安装：在仓库根目录执行 `pip install .`。使用 Python 函数作为对话模板时不需要 Jinja2。
+
+</details>
 
 最小训练与分词闭环：
 
@@ -42,7 +42,7 @@ tokenizer = Trainer(max_vocab_size=1000).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 print(ids)
 print(tokenizer.decode(ids))
-print(tokenizer.ids_to_pieces(ids))
+print([p.decode() for p in tokenizer.ids_to_pieces(ids)])
 ```
 
 输出（即便只有 4 句话，也能切出 `['今天', '天气', '不错']` 三个完整的词）：
@@ -50,23 +50,25 @@ print(tokenizer.ids_to_pieces(ids))
 ```text
 [264, 265, 263]
 今天天气不错
-[b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
+['今天', '天气', '不错']
 ```
 
-> **注意**：训练词表的质量取决于语料的**多样性与规模**，切勿用 `* 50` 等方式把少量相同句子重复多遍来“凑数据”——重复不会带来新上下文，反而会让模型把整句粘成超长碎片，切不出通用词。实际训练请使用足量的真实语料（如几 MB 以上文本）。
+> 请用不同文档训练。重复同一批句子不会增加上下文的多样性，反而可能让模型把整句当成一个词。已有模型也可以[直接加载](../models/README.md)。
 
-> **从 `0.9.x` 升级到 `1.0.0`**：
-> - **模型文件完全兼容**：`1.0.0` 可直接加载 `0.6.3`～`0.9.4` 的全部 `.model` / `.json` / `.bpk` 模型；`1.0.0` 保存的 `.bpk` / `.json` 亦可在 `0.9.4` 上加载并逐 token 一致，推理 API 无破坏性变更。
-> - **两处参数调整**：`Trainer.train()` 移除了 `batch_size`（内部自动分块）；`Tokenizer(..., prune=True)` 更名为 `Tokenizer(..., drop_dead=True)`。
-> - **`order` 语义**：`Trainer(order=...)` 表示 Prune 阶段优化的语言模型阶数（默认 `1` 为 1 阶 LOO，`>= 2` / `'inf'` 需 `any-gram>=0.1.3`），与 `0.9.3` 及更早版本已移除的 BNLM `order` 无关；`0.9.4` 起的默认 `order=1` 训练结果因引入文档级 LOO 而与 `0.9.4` 不同（留出集压缩率与 `BPB-1` 均更优）。
+<details>
+<summary>从 0.9.x 升级到 1.0.0</summary>
 
----
+- **模型文件完全兼容**：`1.0.0` 可直接加载 `0.6.3`～`0.9.4` 的全部 `.model` / `.json` / `.bpk` 模型；`1.0.0` 保存的 `.bpk` / `.json` 亦可在 `0.9.4` 上加载并逐 token 一致，推理 API 无破坏性变更。
+- **两处参数调整**：`Trainer.train()` 移除了 `batch_size`（内部自动分块）；`Tokenizer(..., prune=True)` 更名为 `Tokenizer(..., drop_dead=True)`。
+- `order` 现在指剪枝时的语言模型阶数，与旧版 BNLM 的同名参数无关。1.0.0 默认使用文档级留一法，重新训练的结果可能与 0.9.4 不同。
+
+</details>
 
 ## 二、训练指南（`Trainer`）
 
 ### 1. 语料格式：必须可重复迭代
 
-BytePiece 采用自下而上的 **Grow-and-Prune** 最小熵训练算法，需要支持多轮读取语料：对于 4 GB 以内的语料，第 0 轮完成读取与 NFC 归一化后会自动缓存在紧凑的内存块中，后续轮次全程在内存中高速运行；超过 4 GB 的超大语料会自动溢盘至匿名临时文件顺序流式读取，保持内存平稳可控。为了保证接口一致且兼容超限流式回退，**`texts` 不能是一次性 Generator**，请传入 `list` 或实现了 `__iter__` 的流式读取类：
+每轮 Grow 都要读取整份语料。请传入列表，或像下面这样实现 `__iter__`，不要传一次性生成器。引擎会缓存归一化后的文本，超过 4 GB 时自动转用临时文件。
 
 ```python
 import json
@@ -83,28 +85,38 @@ class JsonlCorpus:
 
 ### 2. 核心参数
 
-`Trainer` 的训练目标可以统一写成一个约束优化问题：
+先决定要限制什么，再选择剪枝的语言模型。训练目标可以写成：
 
-$$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C$$
+$$
+\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
+$$
 
-其中 $`V`$ 是待学习的词表；目标 $`\text{BPB-}n(V)`$ 是训练语料在该词表下的文档级留一（LOO）每字节交叉熵，阶数 $`n`$ 由 `order` 指定（默认 $`n = 1`$，传 `'inf'` 即 $`n = \infty`$）；$`B`$ 是训练语料的总 UTF-8 字节数，$`\text{tok}(V)`$ 是切分后的总 token 数。三个核心参数与公式一一对应：`order` 决定优化几阶目标，`max_vocab_size` 对应词表上限 $`K`$（控制词表与 Embedding 规模），`min_compression` 对应压缩率下限 $`C`$（控制切出的 token 总量，即下游训练算力开销）；不传 `min_compression` 即不约束压缩率，仅传 `min_compression` 而不传 `max_vocab_size` 即不约束词表大小，两者同时传入则施加双约束。完整推导见 [algorithm.md](algorithm.md) 3.4～3.5 节。
+$`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ 是切出的 token 总数。训练时用文档级留一法（LOO）估计每字节交叉熵。
+
+| 参数 | 对应量 | 作用 |
+| :--- | :--- | :--- |
+| `order` | $`n`$ | 默认 `1`。可指定更大的正整数或 `'inf'`，改变剪枝时衡量预测难度的方式。 |
+| `max_vocab_size` | $`K`$ | 词表上限，包含内置和预留符号。实际词表可以更小。 |
+| `min_compression` | $`C`$ | 训练集上 B/Tok 的下限，须为不小于 1 的有限数。留出集不受此约束。 |
+
+- **都不指定**：默认词表上限为 10,000。仅设 `min_compression` 时不套用这个默认值，仍受引擎上限 $`2^{20}-1`$ 约束。
+- **同时指定**：若无法兼顾两者，优先满足词表上限，再尽可能提高压缩率。词表至少需要 256 个单字节、3 个内置符号和全部预留符号。
+- **一次导出多档**：两个列表按位置配对，不做笛卡尔积。标量或单元素列表可与多档配合；否则两个列表必须等长。只要传入列表，返回值就是按输入顺序排列的 `list[Tokenizer]`。
+
+例如，`max_vocab_size=[32000, 64000]` 配合 `min_compression=[3.5, 4.0]` 得到两档，分别是 `(32000, 3.5)` 和 `(64000, 4.0)`。详见[算法原理](algorithm.md)第 3 节。
+
+#### 其他训练参数
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `max_vocab_size` | `10000`* | 词表上限 $`K`$（不等式约束 $`\lvert V \rvert \le K`$）；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致。仅指定 `min_compression` 时默认不设显式词表上限（受引擎结构上限 $`2^{20} - 1`$ 约束） |
-| `min_compression` | `None` | 目标最小训练压缩率 $`C`$（UTF-8 bytes/token，须 $`\ge 1.0`$，可传列表多档导出）。单独指定时在满足 $`B/\text{tok}(V) \geq C`$ 下最小化 $`\text{BPB-}n`$ 并自动确定最优词表大小；与 `max_vocab_size` 同时指定时施加双约束（冲突时优先保 $`\lvert V \rvert \le K`$ 并最大化压缩率） |
 | `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符（开启后 LOO 统计以非数字片段为边界） |
-| `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode（不会切出半个汉字或非法字节片段） |
+| `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `order` | `1` | 优化的语言模型阶数：`1` 为默认 1 阶模式（零外部依赖，速度最快、压缩率最高）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式（需 `any-gram>=0.1.3`），优化更贴合下游大语言模型的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
-*\*仅当 `max_vocab_size` 与 `min_compression` 均未提供时，`max_vocab_size` 默认为 `10000`；仅提供 `min_compression` 时，`max_vocab_size` 默认不设上限。*
-
-> [!NOTE]
-> 由于 Prune 阶段的文档级 LOO 剪枝会自动清除删后降熵的过拟合/有害词，并迭代消除“重切分后频次为 0”的死词（`drop_dead`），最终词表可能小于 `max_vocab_size`；同时 `Trainer` 始终保底保留全部 256 个单字节（实际词表下限为 `259 + 预留特殊符号数`），保证任意文本均可无 `<unk>` 无损编码。若直接向 `Tokenizer` 传入缺少单字节的自定义词表，遇到无法切分的文本时（含批量模式）会抛出带样本下标的 `ValueError`，不会静默丢弃文本。
+`workers` 与 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。
 
 ### 3. 训练期预留特殊符号 ID
 
@@ -126,9 +138,9 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 - **严格守住词表上限**：预留符号计入 `max_vocab_size`（$`\lvert V \rvert \le K`$），不会在训练后把词表撑大到 `100003+`；
 - **ID 跨尺寸稳定**：一次导出 `[100000, 50000]` 两个词表时，控制符 ID 始终是 `3, 4, 5...`。
 
-### 4. 高阶训练与固定最小压缩率（`order` / `min_compression`）
+### 4. 选择剪枝阶数与训练预算
 
-默认 `order=1` 以零外部依赖的 1 阶文档级 LOO 闭式优化交叉熵（$`\text{BPB-1}`$）。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.3"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`；`min_compression` 同时支持 `order=1` 与高阶模式，且接受列表进行多档导出：
+高阶训练需安装 `any-gram>=0.1.3`。以下两种配置都以无穷阶预测为目标，区别在于限制词表大小还是限制训练集的 token 数。
 
 ```python
 from bytepiece import Trainer
@@ -139,22 +151,16 @@ corpus = [
     '这是一家不错的餐厅，推荐给大家。',
     '这个主意不错，大家都觉得很可行。',
 ]
-tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
+trainer = Trainer(max_vocab_size=300, order='inf')
+tokenizer = trainer.train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
-# 也可直接固定最小压缩率（自动确定最优词表大小）
-tok_c = Trainer(min_compression=2.0, order='inf').train(corpus, workers=4, verbose=False)
+# 只指定训练压缩率下限，让训练器选择词表大小。
+trainer = Trainer(min_compression=2.0, order='inf')
+tok_c = trainer.train(corpus, workers=4, verbose=False)
 assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-如何按使用场景选择参数：
-
-| 使用目标 | 推荐配置 | 说明 |
-| :--- | :--- | :--- |
-| 极速训练、最高压缩率、零额外依赖 | `Trainer(max_vocab_size=64000)` | 默认 `order=1`，在 $`\lvert V \rvert \le K`$ 下最小化 $`\text{BPB-1}`$ 并自动去除单文档过拟合词 |
-| 面向下游大语言模型、追求最低高阶 BPB | `Trainer(max_vocab_size=64000, order='inf')` | 自动清除割裂上下文共享的过度粘连长词，词表自然收敛至 $`\lvert V \rvert \le K`$ 内的最优子集 |
-| 固定训练压缩率（对齐 LLM token 算力预算） | `Trainer(min_compression=4.0, order='inf')` | 在满足 $`B/\text{tok}(V) \geq C`$ 下最小化高阶 BPB 并自动确定词表大小，可再加 `max_vocab_size` 施加双约束 |
-
-无论选择哪种模式，最终产出的都是标准的 BytePiece Unigram 分词器，推理速度、文件格式与完美采样完全一致（数学原理见 [algorithm.md](algorithm.md) 第 3 节）。
+两个模型都返回标准的 `Tokenizer`。分词和采样不依赖 `any-gram`。
 
 ### 5. 从外部词频表导入
 
@@ -173,8 +179,6 @@ with tempfile.TemporaryDirectory() as d:
     assert Tokenizer(path).encode('你好世界') == tok.encode('你好世界')
 ```
 
----
-
 ## 三、分词与批处理（`Tokenizer`）
 
 ### 1. 基础接口
@@ -185,7 +189,7 @@ from bytepiece import Tokenizer
 tok = Tokenizer()  # 不传参数时得到一个包含全部 256 单字节的分词器
 text = '今天天气不错'
 
-pieces = tok.tokenize(text)          # 普通词片为 bytes，已注册 AddedToken 为其原始 str
+pieces = tok.tokenize(text)  # 普通词片为 bytes，注册符号为 str
 ids = tok.encode(text)               # list[int]
 ids_iter = tok.encode(text, iter=True)  # 惰性迭代器
 assert tok.decode(ids) == text
@@ -202,8 +206,15 @@ print(tok.piece_score(pieces[0]))    # 该词片的对数概率 log(p)
 
 ### 2. 确定性 Viterbi 与随机采样（`alpha`）
 
-- `alpha=-1`（默认，或任意负数）：走标准 Viterbi 最大概率路径，结果完全确定；
-- `alpha>=0`：走**完美采样（Subword Regularization）**，严格按各切分路径的后验玻尔兹曼分布 $`P(w) \propto \exp(\alpha S(w))`$ 采样。`alpha=0` 在所有合法切分上均匀采样；`alpha` 越大分布越集中于最优切分（但 token 数更少、切分更长），可用于训练数据增强。`alpha` 必须为有限数值，传入 `NaN` 或 `±inf` 会抛出 `ValueError`。
+`alpha` 是逆温度。采样时，路径 $`w`$ 的概率正比于 $`\exp(\alpha S(w))`$，其中 $`S(w)`$ 是路径的对数得分。
+
+| `alpha` | 行为 |
+| :--- | :--- |
+| 负数（默认 `-1`） | 确定性 Viterbi 分词，选择得分最高的路径。 |
+| `0` | 在所有合法切分中均匀采样。 |
+| 正数 | 按路径得分采样。值越大，分布越集中于高分路径。 |
+
+`alpha` 必须是有限数；`NaN` 和 `±inf` 会触发 `ValueError`。
 
 ```python
 from bytepiece import Tokenizer
@@ -236,8 +247,6 @@ assert first_doc_ids.tolist() == batch_ids[0]
 
 `num_threads <= 0`（默认 `-1`）时按机器核心数自动并行，并根据批次总字节数收敛实际线程数（小批量不产生空转线程开销）。采样模式下，每条文本按下标派生独立随机种子，**批处理结果与线程数无关**。
 
----
-
 ## 四、特殊符号完全指南
 
 ### 1. 内置元符号与正交双属性
@@ -250,12 +259,14 @@ BytePiece 固定保留 `0=<pad>`、`1=<bos>`、`2=<eos>`。它们**默认不会�
 
 `AddedToken` 中的 `content`、`lstrip`、`rstrip`、`atomic`、`special` 控制实际行为；`single_word` 与 `normalized` 仅为兼容 HuggingFace `AddedToken` 构造签名而保留，不改变字节级匹配行为（输入文本统一先做 NFC）。
 
-| `atomic` | `special` | 语义 | 注册方式 |
-| :--- | :--- | :--- | :--- |
-| `True` | `True` | **控制符**：原文原子匹配，解码跳过 | `add_special_tokens(['<\|im_start\|>'])` |
-| `True` | `False` | **原子词**：原文原子匹配，解码保留 | `add_tokens(['OpenAI o3'])` |
-| `False` | `True` | **纯结构符**：绝不在原文匹配（零开销防注入），仅按 ID 插入，解码跳过 | `add_special_tokens(['<\|eot\|>'], atomic=False)` |
-| `False` | `False` | 普通 Unigram 词片 | 训练得到 |
+| `atomic` | `special` | 在原文中整体匹配 | 默认解码 | 用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `True` | `True` | 是 | 跳过 | 控制符 |
+| `True` | `False` | 是 | 保留 | 原子词 |
+| `False` | `True` | 否 | 跳过 | 仅由 ID 插入的结构符 |
+| `False` | `False` | 否 | 保留 | 普通词片，由模型切分 |
+
+例如，若结束标记只能由模板插入，将它注册为 `atomic=False, special=True`。即使用户输入了相同的字面量，也不会命中这个控制符 ID。
 
 ```python
 from bytepiece import Tokenizer, AddedToken
@@ -272,7 +283,8 @@ e_id = tok.piece_to_id('<|eot|>')
 ids = tok.encode('<|im_start|>OpenAI o3<|eot|>')
 assert c_id in ids and w_id in ids and e_id not in ids
 assert tok.decode([c_id, w_id, e_id]) == 'OpenAI o3'
-assert tok.decode([c_id, w_id, e_id], skip_special_tokens=False) == '<|im_start|>OpenAI o3<|eot|>'
+literal = tok.decode([c_id, w_id, e_id], skip_special_tokens=False)
+assert literal == '<|im_start|>OpenAI o3<|eot|>'
 ```
 
 ### 2. 新增与修改规则
@@ -298,7 +310,7 @@ assert a_id not in tok.encode('x<a>y', split_special_tokens=True)
 ids = tok.encode('x<a>y<b>z', allowed_special={'<a>'})
 assert a_id in ids
 
-# 3. 黑名单：遇到 <b> 抛出 ValueError，报错会指出符号名、字节偏移（批量时含样本下标）：
+# 3. 命中 <b> 时，异常会指出符号名、字节偏移与批次内下标。
 try:
     tok.encode('x<b>y', disallowed_special={'<b>'})
 except ValueError as e:
@@ -313,13 +325,12 @@ except ValueError:
 
 ### 4. 与主流库的默认行为差异
 
-| 行为 | BytePiece | tiktoken | HF `tokenizers` | SentencePiece |
-| :--- | :--- | :--- | :--- | :--- |
-| 原文命中已注册控制符 | 默认切为原子 token | **默认抛错** | 切为原子 token | `USER_DEFINED` 匹配，`CONTROL` 不匹配 |
-| 关闭原子匹配 | `split_special_tokens=True` | `encode_ordinary()` | `add_special_tokens=False` **关不掉** | 无运行时开关 |
-| 默认解码 | 跳过控制符 | 保留全部字面量 | 跳过控制符 | 丢 `CONTROL`，留 `USER_DEFINED` |
-
----
+| 库 | 命中控制符 | 如何关闭原子匹配 | 默认解码 |
+| :--- | :--- | :--- | :--- |
+| BytePiece | 默认切为原子 token | `split_special_tokens=True` | 跳过控制符 |
+| tiktoken | **默认抛错** | `encode_ordinary()` | 保留全部字面量 |
+| HF `tokenizers` | 切为原子 token | `add_special_tokens=False` **关不掉** | 跳过控制符 |
+| SentencePiece | `USER_DEFINED` 匹配，`CONTROL` 不匹配 | 无运行时开关 | 丢 `CONTROL`，留 `USER_DEFINED` |
 
 ## 五、下游训练管线
 
@@ -358,8 +369,8 @@ batch = tok(
     return_tensors='np',  # 可选 'np' / 'pt'
 )
 print(batch['input_ids'].shape)      # (2, 16)
-print(batch['attention_mask'][0])    # 单字节词表下'你好'占 6 个 token，前 6 个为 1，其余 padding 为 0
-print(batch['offset_mapping'][0][0]) # [0 1]，即第一个字符的区间 (0, 1)，默认字符级（自动对齐 NFC）
+print(batch['attention_mask'][0])     # 6 个 1，随后是填充用的 0
+print(batch['offset_mapping'][0][0])  # [0 1]：第一个字符的区间
 ```
 
 - **截断开关与方向**：由 `Tokenizer(truncation_side='right' | 'left')` 控制；直接传 `max_length` 默认启用截断，显式传 `truncation=False` 则只把 `max_length` 用作填充目标而不截断，传 `truncation=True` 时必须提供 `max_length`；
@@ -392,7 +403,8 @@ tok = Tokenizer()
 tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
 tok.chat_template = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n"
-    "{% if m['role'] == 'assistant' %}{% generation %}{{ m['content'] }}<|im_end|>\n{% endgeneration %}"
+    "{% if m['role'] == 'assistant' %}"
+    "{% generation %}{{ m['content'] }}<|im_end|>\n{% endgeneration %}"
     "{% else %}{{ m['content'] }}<|im_end|>\n{% endif %}{% endfor %}"
     "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
 )
@@ -429,17 +441,15 @@ chunks = list(tok.decode_stream(ids))
 assert ''.join(chunks) == '你好世界'
 ```
 
----
-
 ## 六、模型保存与生态对接
 
 ### 1. 三种保存方式对比
 
-| 方式 | 保存内容 | 加载速度 | 适用场景 |
-| :--- | :--- | :--- | :--- |
-| `tok.save('x.bpk')` | 词表 + 原始频数 + 预建双数组 Trie + 全部 Added Token（原生二进制，逐位无损） | **毫秒级（默认 mmap 零拷贝）** | 单文件部署、大词表 |
-| `tok.save('x.json')` | 可读 JSON：`{base64词片: [id, 可读文本, 原始频数]}`（仅词表，不含 Added Token / 特殊符号元数据） | 较慢（需现场建 Trie） | **用文本编辑器人工审查词片与词频**（旧版 `.model` 文件也可直接读取） |
-| `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + 配置/后处理器/Chat 模板（可选导出 `tokenizer.json`） | **毫秒级** | 完整分发、对接 HF 生态（**推荐**） |
+| 格式 | 保存内容 | 用途 |
+| :--- | :--- | :--- |
+| `.bpk` | 词表、频数、预建 Trie 和注册符号。 | 单文件部署，默认 `mmap` 加载。 |
+| `.json` | 可读词表与频数，不含注册符号元数据。 | 检查词表；加载时重建 Trie。 |
+| `save_pretrained()` | 二进制词表、配置、后处理器和对话模板。 | 分发完整目录；`save_hf=True` 可同时导出 HF JSON。 |
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
@@ -454,7 +464,7 @@ with tempfile.TemporaryDirectory() as d:
 
     js = os.path.join(d, 'model.json')
     tok.save(js)  # 可直接用文本编辑器打开查看词片、ID 与原始频数
-    assert Tokenizer(js).to_bytes() == tok.to_bytes()  # 原始频数无损往返，分数严格逐位一致
+    assert Tokenizer(js).to_bytes() == tok.to_bytes()
 
     tok.add_special_tokens(['<|im_start|>'])
     tok.post_processor = TemplateProcessor('<bos> $A <eos>')
@@ -492,8 +502,6 @@ with tempfile.TemporaryDirectory() as d:
 导出的语义映射：
 - **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合无正则 `ByteLevel` 预处理器实现无损对齐（换行符作为普通字节处理，无需额外正则预切分）。
 - **SentencePiece**：`atomic=True` 映射为 `USER_DEFINED`，`atomic=False` 映射为 `CONTROL`；启用 `byte_fallback` 与 `split_by_whitespace=False`，跨空格词片也能完整原子匹配（SP 词表内空格显示为 `▁`）。导出时会自动补齐全部 256 个 `<0xXX>` 字节词片；若原词表存在非 UTF-8 词片或与 `▁` / `<0xXX>` 重名的词片，对应槽位会写为 `<unused_i>` 占位符以保持 ID 对齐（合法 UTF-8 文本仍可无损编解码；注意 SP 引擎自身会将非法 UTF-8 输入字节替换为替换字符 `U+FFFD`）。若注册的 AddedToken 与 `<unk>` / `<s>` / `</s>` / `<0xXX>` 等保留名冲突，会抛出 `ValueError`。
-
----
 
 ## 七、公开 API 速查
 

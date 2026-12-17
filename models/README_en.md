@@ -1,70 +1,77 @@
-[[中文](README.md)|English]
+[Home](../README_en.md) · [Guide](../docs/guide_en.md) · [Algorithm](../docs/algorithm_en.md) · [Code](../docs/implementation_en.md) · [Benchmarks](../docs/benchmarks_en.md) · **Models** · [Changelog](../docs/CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](README.md)
 
-# Shared Models
+# Pretrained models
 
-> Every archive contains a `.json` vocabulary file readable in any text editor (one entry per line: `{base64_piece: [id, text, raw_count]}`; loading via `Tokenizer('xxx.json')` automatically normalizes counts into log-scores; legacy `.model` files are also supported).
+Download a ZIP archive, extract the JSON file, and load it directly with `Tokenizer`. This example uses the [base 80k model](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_80k.zip):
+
+```python
+from bytepiece import Tokenizer
+
+tok = Tokenizer('bytepiece_80k.json')
+text = '今天天气不错。'
+ids = tok.encode(text)
+assert tok.decode(ids) == text
+```
+
+[Base](#base) · [Plus](#plus) · [Chinese](#chinese) · [Jieba](#jieba-compatible)
+
+B/Tok is the average number of bytes per token. Higher values mean shorter sequences. Compare within a family because the corpora differ. Each JSON entry records an ID, readable piece, and raw count. Legacy `.model` files also load directly.
 
 ## Base
 
 Trained on 38 GB of mixed Chinese/English text (ZH:EN = 3:5):
 
-| | Vocab Size | Compression (bytes/token) |
-| :----: | :----: | :----: |
-| [bytepiece_80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece_80k.zip) | 79,896 | 5.09 |
-| [bytepiece_160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece_160k.zip) | 159,896 | 5.34 |
+| Download | Actual vocab | B/Tok |
+| :--- | ---: | ---: |
+| [bytepiece_80k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_80k.zip) | 79,896 | 5.09 |
+| [bytepiece_160k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_160k.zip) | 159,896 | 5.34 |
 
 ## Plus
 
 Trained on 185 GB of mixed corpora (ZH:EN:Code = 3:5:0.5):
 
-| | Vocab Size | Compression (bytes/token) |
-| :----: | :----: | :----: |
-| [bytepiece.plus.40k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.plus.40k.zip) | 39,843 | 4.63 |
-| [bytepiece.plus.80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.plus.80k.zip) | 79,812 | 5.13 |
-| [bytepiece.plus.160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.plus.160k.zip) | 159,846 | 5.56 |
-| [bytepiece.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.plus.240k.zip) | 239,858 | 5.74 |
-| [bytepiece.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.plus.320k.zip) | 319,768 | 5.83 |
-| [bytepiece.id.plus.40k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.plus.40k.zip) | 39,857 | 4.51 |
-| [bytepiece.id.plus.80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.plus.80k.zip) | 79,827 | 4.96 |
-| [bytepiece.id.plus.160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.plus.160k.zip) | 159,868 | 5.34 |
-| [bytepiece.id.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.plus.240k.zip) | 239,888 | 5.50 |
-| [bytepiece.id.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.plus.320k.zip) | 319,808 | 5.58 |
-| [bytepiece.eu.plus.40k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.40k.zip) | 39,842 | 4.59 |
-| [bytepiece.eu.plus.80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.80k.zip) | 79,816 | 5.11 |
-| [bytepiece.eu.plus.160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.160k.zip) | 159,831 | 5.57 |
-| [bytepiece.eu.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.240k.zip) | 239,862 | 5.76 |
-| [bytepiece.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.320k.zip) | 319,767 | 5.86 |
-| [bytepiece.id.eu.plus.40k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.40k.zip) | 39,857 | 4.65 |
-| [bytepiece.id.eu.plus.80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.80k.zip) | 79,829 | 5.08 |
-| [bytepiece.id.eu.plus.160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.160k.zip) | 159,869 | 5.41 |
-| [bytepiece.id.eu.plus.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.240k.zip) | 239,884 | 5.55 |
-| [bytepiece.id.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.id.eu.plus.320k.zip) | 319,811 | 5.61 |
+`id` isolates decimal digits; `eu` requires each multi-byte piece to decode as valid Unicode on its own. Each cell shows the **actual vocabulary size (download link)** and B/Tok.
 
-Here `id` stands for *isolate digits* (splitting Arabic digits individually), and `eu` stands for *ensure unicode* (guaranteeing every multi-byte token decodes to valid Unicode). With a fixed corpus mix, increasing `vocab_size` beyond a certain point yields diminishing compression gains.
+| Target | Standard | `id` | `eu` | `id` + `eu` |
+| :--- | ---: | ---: | ---: | ---: |
+| 40k | [39,843](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.plus.40k.zip)<br>4.63 | [39,857](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.plus.40k.zip)<br>4.51 | [39,842](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.40k.zip)<br>4.59 | [39,857](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.eu.plus.40k.zip)<br>4.65 |
+| 80k | [79,812](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.plus.80k.zip)<br>5.13 | [79,827](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.plus.80k.zip)<br>4.96 | [79,816](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.80k.zip)<br>5.11 | [79,829](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.eu.plus.80k.zip)<br>5.08 |
+| 160k | [159,846](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.plus.160k.zip)<br>5.56 | [159,868](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.plus.160k.zip)<br>5.34 | [159,831](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.160k.zip)<br>5.57 | [159,869](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.eu.plus.160k.zip)<br>5.41 |
+| 240k | [239,858](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.plus.240k.zip)<br>5.74 | [239,888](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.plus.240k.zip)<br>5.50 | [239,862](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.240k.zip)<br>5.76 | [239,884](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.eu.plus.240k.zip)<br>5.55 |
+| 320k | [319,768](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.plus.320k.zip)<br>5.83 | [319,808](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.plus.320k.zip)<br>5.58 | [319,767](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.320k.zip)<br>5.86 | [319,811](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.id.eu.plus.320k.zip)<br>5.61 |
 
 ## Chinese
 
 Trained on ~200 GB of cleaned WuDao (Chinese) text:
 
-| | Vocab Size | ZH Compression (bytes/token) |
-| :----: | :----: | :----: |
-| [bytepiece.zh.id.eu.40k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.zh.id.eu.40k.zip) | 39,683 | 4.88 |
-| [bytepiece.zh.id.eu.80k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.zh.id.eu.80k.zip) | 79,363 | 5.34 |
-| [bytepiece.zh.id.eu.160k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.zh.id.eu.160k.zip) | 159,220 | 5.79 |
-| [bytepiece.zh.id.eu.240k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.zh.id.eu.240k.zip) | 239,066 | 5.99 |
-| [bytepiece.zh.id.eu.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.zh.id.eu.320k.zip) | 318,582 | 6.09 |
+| Download | Actual vocab | Chinese B/Tok |
+| :--- | ---: | ---: |
+| [bytepiece.zh.id.eu.40k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.40k.zip) | 39,683 | 4.88 |
+| [bytepiece.zh.id.eu.80k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.80k.zip) | 79,363 | 5.34 |
+| [bytepiece.zh.id.eu.160k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.160k.zip) | 159,220 | 5.79 |
+| [bytepiece.zh.id.eu.240k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.240k.zip) | 239,066 | 5.99 |
+| [bytepiece.zh.id.eu.320k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.320k.zip) | 318,582 | 6.09 |
 
 ## Jieba-Compatible
 
-Converted from the [jieba](https://github.com/fxsjy/jieba) dictionary—keeping jieba's original words and frequencies while merging punctuation, single characters, and English words from [bytepiece.eu.plus.320k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.eu.plus.320k.zip). Word segmentation closely matches jieba, with minor differences on English and numbers (jieba was not designed as an LLM tokenizer and lacks punctuation/English tokens, so exact parity cannot be guaranteed with bounded additions).
+Based on the [jieba](https://github.com/fxsjy/jieba) dictionary and counts, with punctuation, individual characters, and English from Plus `eu` 320k. Use it for conventional Chinese word boundaries. English and digits may differ from jieba.
 
-| | Vocab Size | Compression (bytes/token) | ZH Compression (bytes/token) |
-| :----: | :----: | :----: | :----: |
-| [bytepiece.jieba.410k](https://github.com/bojone/bytepiece/blob/main/models/bytepiece.jieba.410k.zip) | 409,629 | 2.87 | 4.43 |
+| Download | Actual vocab | B/Tok | Chinese B/Tok |
+| :--- | ---: | ---: | ---: |
+| [bytepiece.jieba.410k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.jieba.410k.zip) | 409,629 | 2.87 | 4.43 |
 
-The goal is a tokenizer whose Chinese word segmentation matches conventional linguistic words rather than maximizing compression—effectively a lightly supervised BytePiece model, or jieba with token-ID output. In single-threaded Chinese segmentation (`HMM=False`) across input lengths of 32–16,384 characters, it reaches **40–52 MB/s**—about **25–30×** original jieba (1.6–1.7 MB/s) and **14–16×** [jieba_fast](https://github.com/deepcs233/jieba_fast) (2.9–3.3 MB/s) on the same machine, with stable throughput on long texts and native multithreaded batching (`tokenize_batch`).
+Single-thread Chinese segmentation (32–16,384 characters per input, HMM disabled in jieba):
 
-Conversion script:
+| Implementation | Throughput (MB/s) |
+| :--- | ---: |
+| BytePiece · jieba | 40–52 |
+| [jieba_fast](https://github.com/deepcs233/jieba_fast) | 2.9–3.3 |
+| jieba | 1.6–1.7 |
+
+<details>
+<summary>Convert the jieba dictionary</summary>
+
+Install `jieba` and extract [bytepiece.eu.plus.320k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.320k.zip) before running:
 
 ```python
 import json
@@ -103,3 +110,5 @@ for k, v in pieces2.items():
 
 Tokenizer(pieces, drop_dead=True).save('bytepiece.jieba.410k.bpk')
 ```
+
+</details>

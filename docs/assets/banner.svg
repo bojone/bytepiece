@@ -1,62 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="148" viewBox="0 0 860 148" role="img">
-  <defs>
-    <style>
-      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Helvetica, Arial, sans-serif; }
-      .mono { font-family: "SFMono-Regular", Consolas, "DejaVu Sans Mono", Menlo, monospace; }
-    </style>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="65%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F5FBF9"/>
-    </linearGradient>
-    <linearGradient id="iconGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0F766E"/>
-      <stop offset="100%" stop-color="#047857"/>
-    </linearGradient>
-    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#0F766E"/>
-      <stop offset="58%" stop-color="#10B981"/>
-      <stop offset="100%" stop-color="#F59E0B"/>
-    </linearGradient>
-  </defs>
-  <rect x="0.5" y="0.5" width="859" height="147" rx="12" fill="url(#bgGrad)" stroke="#DCEAE6"/>
-  <rect x="18" y="1" width="824" height="3" rx="1.5" fill="url(#accentBar)" opacity="0.92"/>
-  <rect x="716" y="26" width="26" height="9" rx="3" fill="#0F766E" opacity="0.11"/>
-  <rect x="747" y="26" width="46" height="9" rx="3" fill="#10B981" opacity="0.14"/>
-  <rect x="798" y="26" width="34" height="9" rx="3" fill="#0F766E" opacity="0.08"/>
-  <rect x="716" y="42" width="52" height="9" rx="3" fill="#0F766E" opacity="0.15"/>
-  <rect x="773" y="42" width="20" height="9" rx="3" fill="#F59E0B" opacity="0.24"/>
-  <rect x="798" y="42" width="34" height="9" rx="3" fill="#10B981" opacity="0.1"/>
-  <rect x="716" y="58" width="34" height="9" rx="3" fill="#10B981" opacity="0.1"/>
-  <rect x="755" y="58" width="38" height="9" rx="3" fill="#0F766E" opacity="0.13"/>
-  <rect x="798" y="58" width="34" height="9" rx="3" fill="#0F766E" opacity="0.08"/>
-  <rect x="716" y="74" width="22" height="9" rx="3" fill="#F59E0B" opacity="0.2"/>
-  <rect x="743" y="74" width="56" height="9" rx="3" fill="#0F766E" opacity="0.16"/>
-  <rect x="804" y="74" width="28" height="9" rx="3" fill="#10B981" opacity="0.1"/>
-  <rect x="716" y="90" width="44" height="9" rx="3" fill="#10B981" opacity="0.13"/>
-  <rect x="765" y="90" width="28" height="9" rx="3" fill="#0F766E" opacity="0.1"/>
-  <rect x="798" y="90" width="34" height="9" rx="3" fill="#F59E0B" opacity="0.18"/>
-  <rect x="716" y="106" width="30" height="9" rx="3" fill="#0F766E" opacity="0.09"/>
-  <rect x="751" y="106" width="48" height="9" rx="3" fill="#10B981" opacity="0.14"/>
-  <rect x="804" y="106" width="28" height="9" rx="3" fill="#0F766E" opacity="0.08"/>
-  <rect x="36" y="41" width="66" height="66" rx="14" fill="url(#iconGrad)"/>
-  <rect x="47" y="54" width="18" height="10" rx="3" fill="#FFFFFF" opacity="0.96"/>
-  <rect x="69" y="54" width="22" height="10" rx="3" fill="#A7F3D0" opacity="0.92"/>
-  <rect x="47" y="69" width="31" height="10" rx="3" fill="#FFFFFF" opacity="0.96"/>
-  <rect x="82" y="69" width="9" height="10" rx="3" fill="#FBBF24"/>
-  <rect x="47" y="84" width="12" height="10" rx="3" fill="#A7F3D0" opacity="0.90"/>
-  <rect x="63" y="84" width="14" height="10" rx="3" fill="#FFFFFF" opacity="0.96"/>
-  <rect x="81" y="84" width="10" height="10" rx="3" fill="#FFFFFF" opacity="0.68"/>
-  <text x="122.0" y="68.0" font-size="34" fill="#0F172A" font-weight="700" text-anchor="start" letter-spacing="-0.6">BytePiece</text>
-  <rect x="322" y="44" width="54" height="22" rx="11" fill="#FEF3C7" stroke="#FCD34D"/>
-  <text x="349.0" y="59.0" font-size="11" fill="#B45309" font-weight="700" text-anchor="middle" class="mono">v1.0.0</text>
-  <text x="122.0" y="93.0" font-size="13.5" fill="#334155" font-weight="500" text-anchor="start">Pure Byte-Based · Any-Order Minimum-Entropy Unigram Tokenizer</text>
-  <rect x="122.0" y="108" width="122.0" height="21" rx="5" fill="#F0FDFA" stroke="#99F6E4" stroke-width="0.9"/>
-  <text x="183.0" y="122.0" font-size="10.0" fill="#0F766E" font-weight="600" text-anchor="middle">Zero-Regex UTF-8</text>
-  <rect x="252.0" y="108" width="154.5" height="21" rx="5" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
-  <text x="329.2" y="122.0" font-size="10.0" fill="#047857" font-weight="600" text-anchor="middle">Any-Order LOO (1 → ∞)</text>
-  <rect x="414.5" y="108" width="122.0" height="21" rx="5" fill="#FFFBEB" stroke="#FDE68A" stroke-width="0.9"/>
-  <text x="475.5" y="122.0" font-size="10.0" fill="#B45309" font-weight="600" text-anchor="middle">Perfect Sampling</text>
-  <rect x="544.5" y="108" width="135.0" height="21" rx="5" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="0.9"/>
-  <text x="612.0" y="122.0" font-size="10.0" fill="#334155" font-weight="600" text-anchor="middle">C++17 · NumPy Only</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="134" viewBox="0 0 860 134" role="img" aria-labelledby="title desc">
+  <title id="title">BytePiece</title>
+  <desc id="desc">A pure byte-based minimum-entropy tokenizer. Eight bytes combine into three pieces.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .paper { fill: #f1faf8; stroke: #cee8e2; }
+    .name { fill: #113634; }
+    .tag { fill: #3c5f5c; }
+    .byte { fill: #a9dcd2; }
+    .piece { fill: #10786e; }
+    .edge { stroke: #78b6ab; }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #102423; stroke: #24423f; }
+      .name { fill: #eefbf9; }
+      .tag { fill: #bedaD5; }
+      .byte { fill: #386d66; }
+      .piece { fill: #60d5bf; }
+      .edge { stroke: #4d9487; }
+    }
+  </style>
+  <rect class="paper" x=".5" y=".5" width="859" height="133" rx="14"/>
+  <rect x="34" y="34" width="66" height="66" rx="15" fill="#08796d"/>
+  <g fill="white">
+    <rect x="46" y="48" width="17" height="9" rx="3"/>
+    <rect x="67" y="48" width="21" height="9" rx="3" fill="#99ead7"/>
+    <rect x="46" y="63" width="29" height="9" rx="3"/>
+    <rect x="79" y="63" width="9" height="9" rx="3" fill="#ffbf56"/>
+    <rect x="46" y="78" width="12" height="9" rx="3" fill="#99ead7"/>
+    <rect x="62" y="78" width="26" height="9" rx="3"/>
+  </g>
+  <text class="name" x="122" y="65" font-size="41" font-weight="700" letter-spacing="-1.1">BytePiece</text>
+  <text class="tag" x="123" y="93" font-size="17">A pure byte-based minimum-entropy tokenizer</text>
+  <g transform="translate(624 37)">
+    <g class="byte">
+      <rect width="20" height="15" rx="4"/><rect x="25" width="20" height="15" rx="4"/>
+      <rect x="50" width="20" height="15" rx="4"/><rect x="75" width="20" height="15" rx="4"/>
+      <rect x="100" width="20" height="15" rx="4"/><rect x="125" width="20" height="15" rx="4"/>
+      <rect x="150" width="20" height="15" rx="4"/><rect x="175" width="20" height="15" rx="4"/>
+    </g>
+    <path class="edge" d="M10 19Q10 29 35 29T60 19 M35 19V41 M85 19Q85 29 97.5 29T110 19 M97.5 29V41 M135 19Q135 29 160 29T185 19 M160 19V41" stroke-width="2" fill="none"/>
+    <rect class="piece" y="45" width="70" height="15" rx="4"/>
+    <rect x="75" y="45" width="45" height="15" rx="4" fill="#e9a039"/>
+    <rect class="piece" x="125" y="45" width="70" height="15" rx="4"/>
+  </g>
 </svg>

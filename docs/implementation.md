@@ -1,29 +1,23 @@
-[首页](../README.md) · [使用指南](guide.md) · [算法原理](algorithm.md) · **代码实现** · [性能基准](benchmarks.md) · [更新日志](CHANGELOG.md) &nbsp;|&nbsp; **中文** / [English](implementation_en.md)
+[首页](../README.md) · [指南](guide.md) · [原理](algorithm.md) · **实现** · [基准](benchmarks.md) · [模型](../models/README.md) · [日志](CHANGELOG.md) · [测试](../tests/README.md) &nbsp;|&nbsp; [English](implementation_en.md)
 
 # BytePiece 代码实现解析
 
-本文档对照源码介绍 BytePiece 的工程实现，解释各核心数据结构与优化手段。数学推导请参阅 [algorithm.md](algorithm.md)。
+想追踪一次 `encode()` 调用，从[分词引擎](#一分词引擎)开始；想了解词表如何生成，直接看[训练引擎](#二训练引擎)。公式与证明见[算法原理](algorithm.md)。
 
 ## 代码结构总览
 
-```text
-bytepiece/
-├── bytepiece/
-│   ├── __init__.py        # 对外导出入口
-│   ├── trainer.py         # 训练器封装（调用 C++ train、合并预留符号 ID 并返回 Tokenizer）
-│   ├── tokenizer.py       # 分词器本体（编码/批量管线、偏移对齐、截断填充、特殊 Token、二进制 mmap）
-│   ├── pipeline.py        # 序列与管线工具（_Encoded、AddedToken、TemplateProcessor、FIM、IncrementalDecoder）
-│   ├── converters.py      # 第三方生态导出（SentencePiece、HuggingFace tokenizers、Transformers）
-│   └── _core.cpp          # C++17 核心引擎（双数组 Trie、8B 紧凑分片表、Grow-and-Prune 训练、二进制 mmap）
-├── setup.py               # 构建 C++ 扩展（仅需 C++17 编译器）
-└── pyproject.toml         # PEP 517 构建配置
-```
+| 源码 | 职责 |
+| :--- | :--- |
+| [`__init__.py`](../bytepiece/__init__.py) | 导出公开类和函数。 |
+| [`trainer.py`](../bytepiece/trainer.py) | 校验训练约束、分配预留 ID 并返回分词器。 |
+| [`tokenizer.py`](../bytepiece/tokenizer.py) | 处理编码、解码、批处理、偏移映射和模型文件。 |
+| [`pipeline.py`](../bytepiece/pipeline.py) | 定义注册符号、序列模板、FIM 与增量解码器。 |
+| [`converters.py`](../bytepiece/converters.py) | 导出 Hugging Face 和 SentencePiece 模型。 |
+| [`_core.cpp`](../bytepiece/_core.cpp) | 实现双数组 Trie、Viterbi、采样和 Grow-and-Prune。 |
 
-运行时唯一的第三方依赖是 `numpy`；所有计算密集型路径（含训练阶段进度日志 `Progress`）均在 `_core.cpp` 中完成，Python 层只负责参数校验、调度与外围功能。
+构建配置见 [pyproject.toml](../pyproject.toml) 和 [setup.py](../setup.py)。C++17 扩展承担计算密集的工作，Python 层只依赖 NumPy。
 
----
-
-## 一、分词引擎实现
+## 一、分词引擎
 
 ### 1. 双数组 Trie（`DoubleArrayTrie`，`_core.cpp`）
 
@@ -54,15 +48,15 @@ Unigram Viterbi 需要在每个起点快速枚举所有词表前缀匹配，引�
 #### 2.2 环形分数缓冲与自适应回溯
 
 分词暂存区 `Segmentation` 利用“终点 $`e`$ 最远只到 $`s + M`$”的有限视野性质，将前向 DP 分数数组压缩为 $`M + 1`$ 大小的**环形缓冲 `ring`**（按 2 的幂对齐，默认 64 个 `double` 仅 512 字节，常驻 L1 缓存）：每步读出 `ring[s & mask]` 后立即置为 `NEG_INF` 供下一轮复用，无需按文本长度分配和清零分数数组。回溯指针按文本长度与词表最大长度自适应选择：
-- **常规文本（$`n \le 65536`$，或 $`M > 255`$）**：直接记录 4 字节 `best_node[e]`（Trie 节点编号），回溯时 O(1) 读取 `trie.val[node]` 即得 `(id, len)`，完全免去回溯期重走 Trie；
-- **超长单段文本（$`n > 65536`$ 且 $`M \le 255`$）**：自动切换为 1 字节 `best_len[e]`（将 64 MB 长文本的回溯表从 256 MB 压至 64 MB），回溯时由 $`s = e - \text{best\_len}[e]`$ 沿原文重走已知必存在的 Trie 路径取 `id`。
+- **常规文本（$`n \le 65536`$，或 $`M \gt 255`$）**：直接记录 4 字节 `best_node[e]`（Trie 节点编号），回溯时 O(1) 读取 `trie.val[node]` 即得 `(id, len)`，完全免去回溯期重走 Trie；
+- **超长单段文本（$`n \gt 65536`$ 且 $`M \le 255`$）**：自动切换为 1 字节 `best_len[e]`（将 64 MB 长文本的回溯表从 256 MB 压至 64 MB），回溯时由 $`s = e - \text{best\_len}[e]`$ 沿原文重走已知必存在的 Trie 路径取 `id`。
 
 逆序 token 直接追加到输出向量末尾，再用 `std::reverse` 原地翻转新增区间（纯指针交换，无中间暂存数组与二次拷贝）：
 
 ```cpp
 size_t old_size = out.size();
 for (int32_t e = end_pos; e > 0;) {
-    int32_t node = best_node[e];   // 常规路径 O(1) 直取；超长路径改读 best_len[e] 并重走 Trie
+    int32_t node = best_node[e];
     int32_t s = e - trie.val[node].len;
     out.push_back(trie.val[node].id);
     if constexpr (WithOffsets) offsets->emplace_back(base + s, base + e);
@@ -96,17 +90,13 @@ std::reverse(out.begin() + old_size, out.end());
 - **毫秒级加载（`load_binary`）**：通过 `mmap` 映射文件后，Trie 指针直接指向映射页（页对齐保证所有 8 字节对齐段的内存访问安全）。词表仅记录轻量的 `PieceSlot { const char* ptr; uint32_t len; bool is_str; }`；`PyBytes`/`PyUnicode` 对象（`get_py_piece`）和反查哈希表（`ensure_piece2id`）全部**惰性构建**，因此 `encode` 场景下 24 万词表加载仅需约 1 毫秒。
 - **Pickle 支持（`tokenizer.py` 的 `__reduce__` / `__setstate__`）**：`Tokenizer.__init__` 原生接受二进制缓冲区，直接以 `to_bytes()` 作为构造参数完成跨进程序列化，无需重新建 Trie。
 
----
+## 二、训练引擎
 
-## 二、训练引擎实现
-
-训练入口在 `bytepiece/trainer.py` 的 `Trainer.train()`。整个训练管线在 C++ 侧收敛为**单个无状态函数 `_core.train(texts, max_vocab_sizes, ...)`**（`_core.cpp` 的 `py_train`），与外部词频去死词用的 `_core.unigram_prune`（由 `Tokenizer(..., drop_dead=True)` 调用）对称；Python 侧只负责极简参数校验，并将返回的 `(piece, count)` 列表经 `_assign_ids` 与预留特殊符号合并 ID 后直接构建并返回 `Tokenizer`（单尺寸返回 `Tokenizer`，多尺寸返回 `list[Tokenizer]`），全程无中间 JSON / base64 序列化。`verbose=True`（默认）时由 C++ RAII 结构 `Progress` 向 `stderr` 输出轻量阶段日志（`Round 0`、`Merge R1..R15`、`Final Sync`、`Prune (K=..., C>=...)`），长阶段按 30 秒节流输出，`verbose=False` 完全静默、零计时开销。
-
-所有阶段调度与内存生命周期均由 C++ 局部作用域（RAII）精确管理。整体流程分为四个阶段：
+`Trainer.train()` 校验参数后调用 `_core.train`。C++ 先执行 Grow，再执行 Prune，返回词片与频数。Python 用 `_assign_ids` 合并预留符号并构造 `Tokenizer`，中间不经过 JSON。设置 `verbose=True` 时，`Progress` 将各步骤耗时写入 `stderr`。
 
 ![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
 
-### 1. Grow 阶段（第 0 轮）：单遍读盘、双轨缓存与稠密字节对计数
+### 1. Grow · 读取语料与统计字节对
 
 - **单生产者-多消费者流水线**：主线程（持有 GIL）从 Python 迭代器读取文本并执行 NFC 归一化；`isolate_digits=True` 时由 `split_training_chunks` 按 `Py_UNICODE_ISDECIMAL` 切出独立数字块（此时后续 LOO 统计以非数字片段为边界），每 1,000 条或 4 MiB 推入有界队列 `BatchQueue`；工作线程（无 GIL）并发消费。
 - **零 Viterbi、零哈希首轮**：第 0 轮词表为 256 单字节，无需调用 Viterbi 与哈希表。每个工作线程直接用 512 KiB 稠密数组 `uint64_t[65536]`（常驻 L2 缓存）统计全部 $`256 \times 256`$ 相邻字节对（含同字节不重叠配对），同时累加 `byte_cnt[256]`，首轮结束后直接按 $`\Delta\mathrm{NLL}_{\text{merge}}`$ 选出前 512 个词片。
@@ -114,7 +104,7 @@ std::reverse(out.begin() + old_size, out.end());
   - 当归一化字节总量 $`\le \text{cache\_mb}`$（默认 4,096 MiB）时，按 16 MiB 定长内存块（`slabs`，经 `BigAlloc` 直接由 `mmap` / `VirtualAlloc` 分配并启用 Linux 透明大页，释放即归还内核、零 `malloc` arena 滞留）紧凑存储原始字节与块偏移（彻底消除单一 `std::vector` 2× 扩容的瞬时峰值翻倍），并按文档长度降序（LPT）排好调度序列，使后续轮次全程脱离 Python GIL、在纯 C++ 内存上飞速并行；
   - 当总量超过 `cache_mb`（如 10 GB～30 GB 超大语料）时，POSIX 平台通过 `SpillFile`（`mkstemp` 后立即 `unlink` 的匿名临时文件，进程异常退出亦零残留）自动落盘（写出每个 slab 后立即释放内存）；后续轮次预先按约 **1 MiB 连续字节批**划分区间，由工作线程通过 `::pread` 读入线程局部缓冲——**既完全避开每轮重跑 Python JSON 解析与 NFC 归一化，又消除 `mmap(MAP_SHARED)` 将整份文件页计入进程 `VmHWM` 的内存虚高**（Windows 或 `cache_mb=0` 时自动退回零盘 `feed_texts_pipeline` 流式重读）。
 
-### 2. Grow 阶段（第 1+ 轮）：单遍整段精确 Viterbi 与 6 态 UTF-8 门控（`process_span`）
+### 2. Grow · 切分与 UTF-8 检查
 
 从第 1 轮起沿固定几何步长（`kGrowth = 1.5`，不因目标尺寸中途截断，32k～100k 词表约 12～15 轮）生长直至首次满足 `V >= grow_target`，每轮仅执行**严格单遍解码**：
 
@@ -122,24 +112,46 @@ std::reverse(out.begin() + old_size, out.end());
 - **同步计数与零开销清幽灵**：同一循环内累加每线程稠密词频 `thr_tok[tid][id]` 与相邻对计数。由于频次归零的多字节幽灵词在本轮所有相邻对中必然未出现，扫描结束后直接从 `keep` 移除并记入 `tried_set`（不再重复添加），无需为了去幽灵再重解一遍语料。
 - **6 态 UTF-8 合并门控（`utf8_piece_kind` / `utf8_merge_ok`）**：每轮建 Trie 时将词片字节长度与 3 位 UTF-8 状态打包进单数组 `pmeta[id] = (plen << 3) | ukind`（`ukind`：`0=COMPLETE`、`1=CONT`、`2..4=NEED1..3`、`5=INVALID`）；热循环仅需 1 条判断 `(ku == 0 && kv == 0) || (ku >= 2 && ku <= 4 && kv == 1)`，允许合法多字节字符逐轮闭合，同时在源头封杀一切跨字符残字节拼接，避免它们污染哈希表。
 
-### 3. Grow 阶段（计数与分叉）：8 字节紧凑分片哈希与无损并行打分（`PackedPairMap` / `ShardedPackedPairs`）
+### 3. Grow · 分片计数与多档导出
 
-- **8 字节单字打包槽位**：当词表 $`V < 2^{20}`$ 时，将 `(u << 20) | v`（高 40 位）与 24 位饱和计数（低 24 位，满 `0xFFFFFF` 溢出至极小 `overflow` 表）打包进单个 `uint64_t`。相比常规 16 字节 `(key, count)` 键值槽位，全规模 pair 哈希表内存直接**腰斩**，每条缓存行容纳的槽位翻倍。
+- **8 字节单字打包槽位**：当词表 $`V \lt 2^{20}`$ 时，将 `(u << 20) | v`（高 40 位）与 24 位饱和计数（低 24 位，满 `0xFFFFFF` 溢出至极小 `overflow` 表）打包进单个 `uint64_t`。相比常规 16 字节 `(key, count)` 键值槽位，全规模 pair 哈希表内存直接**腰斩**，每条缓存行容纳的槽位翻倍。
 - **复用本地表 + 256 分片并行归约**：工作线程跨轮复用 64 字节对齐的 `thr_loc[tid]`（`1 << 18` 槽 = 2 MiB/线程，每轮仅清零避免重复 `malloc`），每 128 次写入检查一次容量并刷入按 64 字节缓存行独立对齐的 256 分片全局表（消除多线程刷写伪共享）。
-- **无损鸽巢截断与确定性决胜**：局部聚合 `flush_local` 复用每线程 8B 紧凑缓冲并按线程号错峰轮转加锁；扫描结束后，用 `parallel_for(256, n_workers)` 并行遍历 256 个分片计算 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) > 0`$ 的候选对并逐片立即释放哈希表内存；单分片超过 `max(3 * need + 512, 4096)` 条时就地 `std::nth_element` 截断（由鸽巢原理，全局前 `3 * need + 512` 必落在各分片前 `3 * need + 512` 内，100% 无损），彻底消除大语料下千万级候选排序的内存尖峰。全流程整数累加交换结合、排序严格按 `(gain, cnt, str_u, str_v)` 决胜，**1 线程、32 线程、64 线程与 RAM / `pread` / 流式三种存储模式严格逐位一致**。
+- **无损鸽巢截断与确定性决胜**：局部聚合 `flush_local` 复用每线程 8B 紧凑缓冲并按线程号错峰轮转加锁；扫描结束后，用 `parallel_for(256, n_workers)` 并行遍历 256 个分片计算 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) \gt 0`$ 的候选对并逐片立即释放哈希表内存；单分片超过 `max(3 * need + 512, 4096)` 条时就地 `std::nth_element` 截断（由鸽巢原理，全局前 `3 * need + 512` 必落在各分片前 `3 * need + 512` 内，100% 无损），彻底消除大语料下千万级候选排序的内存尖峰。全流程整数累加交换结合、排序严格按 `(gain, cnt, str_u, str_v)` 决胜，**1 线程、32 线程、64 线程与 RAM / `pread` / 流式三种存储模式严格逐位一致**。
 - **沿途顺路分叉导出（单多档严格逐位一致）**：当本轮扫描前的词表尺寸 `V` 首次满足 $`V \ge \lceil 1.5 K_i \rceil`$ 时，主线在本轮已免费拿到该词表的全语料 Viterbi 频次；待 256 分片哈希表释放完毕后，直接拷贝存活词表快照（剔除零频幽灵与极少数未闭合 UTF-8 过渡前缀并回退字节计数）送入 Prune 阶段（1 阶走 `unigram_prune`，高阶走 `anygram_prune`）导出目标 $`K_i`$，随后主线继续向上生长至最大档。由于多档与单档在每个 $`K_i`$ 处经历完全相同的几何生长节点与频次，**多档导出的每一档均与各自独立单训 100% 逐位一致且零额外语料扫描**（1 阶与高阶模式均满足）。
 
-### 4. Prune 阶段：末尾同步与对称双剪枝引擎（`unigram_prune` / `anygram_prune`，`_core.cpp`）
+<details>
+<summary>只设压缩率下限时，Grow 在哪里停止？</summary>
+
+**全阶统一纯压缩率拐点探测与结构上限**：Round 0 累加 `byte_cnt` 免费获得精确总字节数 $`B`$，Grow 阶段每轮汇总全语料 Viterbi 词频即得实时压缩率 $`C_{\text{cur}} = B / T`$。对未设 `max_vocab_size` 的纯 `min_compression` 档位，在满足 $`C_{\text{cur}} \ge C`$ 且释放 `pair_table` 后，全阶统一于每轮监测当前词表的文档级留一目标 $`\mathrm{NLL}_{n,\text{LOO}}`$（1 阶复用 `encode_stream` + $`\Phi_{\text{LOO}}`$，高阶调用 `ag_score_loo`），各档独立记录 `tier_prev_loo[i]` 以保证单/多档导出严格逐位一致；首次检测到目标恶化后再多生长 2 轮（相对最优点总计 $`1.5^3`$ 余量）进入 2 轮等分 KKT 剪枝（若直至无正收益合并对或触及 8 字节打包哈希上限 $`2^{20} - 1`$ 仍未恶化，则在该上限处直接剪枝）。
+
+</details>
+
+### 4. Prune · 评估删除代价与剪枝
 
 退出生长循环后，若最新一轮新增了词片，则执行一轮不计相邻对的 `Final Sync` 刷新 Viterbi 频次，随后提前释放生长态缓冲（`release_grow_state`），并按 `order` 分派至对称的两个剪枝引擎（全阶均在 `export_from` 完成编码与剪枝后统一经 `release_caches` 释放语料缓存）：
 
-- **1 阶文档级 LOO 剪枝引擎（`unigram_prune`）**：同时服务于 `Trainer(order=1)` 与外部词频去死词（`Tokenizer(pieces, drop_dead=True)`，传 `max_vocab_sizes=None` 时不设缩表上限）。`Trainer(order=1)` 在进剪枝前经共享三轨扫描器 `scan_corpus` 单遍同步统计精确词频、`df1`（$`c_d = 1`$ 文档数）与按词 ID 低 8 位分片的 `ShardedPackedPairs` 直方图（$`c_d \ge 2`$ 的 $`(w, c_d)`$ 分布，256 分片并行直写单个 `phi_acc` 数组，零二维归约内存），在同一次切分下严格自洽地算出每词精确的文档级 LOO 修正量 $`\delta\Phi(w) = \min(0,\, \Phi_{\text{LOO}}(w) - f_0 \ln f_0)`$（定点整数 `q1e6` 累加保证跨线程严格逐位一致，零外部依赖，且无新旧切分错位）；剪枝阶段复用单个 `DoubleArrayTrie` 实例原地更新得分，交替执行 `drop_dead` 与 `deletion_costs`（用 `f * ln(f) + delta_phi` 精确结合文档级 LOO 与全局重归一化，同时产出 token 增量 $`\delta_i = (k_i - 1) c_i`$），经统一 KKT 求解器 `solve_prune` + 现成 Trie 嵌套裂变上界 `eval_nested_inc` 完成纯词表、纯压缩率或双约束剪枝。
-- **高阶 LOO 微扰引擎（`anygram_prune`，`order >= 2` / `'inf'`）**：通过 `trainer.py` 的 `_build_anygram_config()` 经 `ctypes` 获取 `any-gram>=0.1.3` 共享库的 `ag_fit_trainer`、`ag_score_delete_words`、`ag_score_loo`、`ag_free` 四个 C 函数指针传入 C++（零编译耦合、零 Python 循环开销，`order=1` 不导入 `any-gram`）。退出生长阶段前通过 `release_grow_state` 提前释放生长态缓冲压低峰值内存，随后以**统一 2 轮等分闭环**执行：① `encode_stream` 用当前候选词表对全语料做文档级精确 Viterbi 编码产出连续 `(tokens, lens)`（RAM / `pread` / 流式三轨统一按批写入 `FlatBatch` 并行合并释放）；② 复用同一 `DoubleArrayTrie` 原地刷新词频得分并保留终结节点索引 `word_node`，并行调用 `alt_viterbi_split` 为所有多字节候选词求 1 阶最优替代切分（支持任意 $`k \ge 2`$ 变长拆分）；③ 释放 GIL 调用 `ag_fit_trainer` 与 `ag_score_delete_words(..., loo=1.0)` 一次算出全部候选词的左右微扰增益，按剩余轮数 $`m = 2 - r`$ 等分目标 $`(D_r, B_r)`$ 调用唯一 KKT 求解器 `solve_prune` + 嵌套裂变保守上界 `eval_nested_inc`（`min_compression=None` 严格等价于 $`B_{\text{tok}} = +\infty`$，自动清光所有 $`\Delta_i < 0`$ 有害词），最后刷新词频并经 `unigram_prune` 完成不动点去死词与缓存释放。
-- **全阶统一纯压缩率拐点探测与结构上限**：Round 0 累加 `byte_cnt` 免费获得精确总字节数 $`B`$，Grow 阶段每轮汇总全语料 Viterbi 词频即得实时压缩率 $`C_{\text{cur}} = B / T`$。对未设 `max_vocab_size` 的纯 `min_compression` 档位，在满足 $`C_{\text{cur}} \ge C`$ 且释放 `pair_table` 后，全阶统一于每轮监测当前词表的文档级留一目标 $`\mathrm{NLL}_{n,\text{LOO}}`$（1 阶复用 `encode_stream` + $`\Phi_{\text{LOO}}`$，高阶调用 `ag_score_loo`），各档独立记录 `tier_prev_loo[i]` 以保证单/多档导出严格逐位一致；首次检测到目标恶化后再多生长 2 轮（相对最优点总计 $`1.5^3`$ 余量）进入 2 轮等分 KKT 剪枝（若直至无正收益合并对或触及 8 字节打包哈希上限 $`2^{20} - 1`$ 仍未恶化，则在该上限处直接剪枝）。
+| 入口 | 输入 | 如何估计删除代价 |
+| :--- | :--- | :--- |
+| `unigram_prune` | 词频和留一修正量 | 对替代切分计算一阶熵损。 |
+| `anygram_prune` | 各文档的 token 序列 | 用 `any-gram` 估计替换及后继上下文的损失变化。 |
 
----
+两条路径共用 `solve_prune` 选择删除集合，利用 `eval_nested_inc` 检查子词级联拆分带来的 token 增量。最后刷新词频并执行 `drop_dead`。
 
-## 三、Python 外围管线（`tokenizer.py` / `pipeline.py` / `converters.py`）
+<details>
+<summary>一阶：词频和文档直方图</summary>
+
+**1 阶文档级 LOO 剪枝引擎（`unigram_prune`）**：同时服务于 `Trainer(order=1)` 与外部词频去死词（`Tokenizer(pieces, drop_dead=True)`，传 `max_vocab_sizes=None` 时不设缩表上限）。`Trainer(order=1)` 在进剪枝前经共享三轨扫描器 `scan_corpus` 单遍同步统计精确词频、`df1`（$`c_d = 1`$ 文档数）与按词 ID 低 8 位分片的 `ShardedPackedPairs` 直方图（$`c_d \ge 2`$ 的 $`(w, c_d)`$ 分布，256 分片并行直写单个 `phi_acc` 数组，零二维归约内存），在同一次切分下严格自洽地算出每词精确的文档级 LOO 修正量 $`\delta\Phi(w) = \min(0,\, \Phi_{\text{LOO}}(w) - f_0 \ln f_0)`$（定点整数 `q1e6` 累加保证跨线程严格逐位一致，零外部依赖，且无新旧切分错位）；剪枝阶段复用单个 `DoubleArrayTrie` 实例原地更新得分，交替执行 `drop_dead` 与 `deletion_costs`（用 `f * ln(f) + delta_phi` 精确结合文档级 LOO 与全局重归一化，同时产出 token 增量 $`\delta_i = (k_i - 1) c_i`$），经统一 KKT 求解器 `solve_prune` + 现成 Trie 嵌套裂变上界 `eval_nested_inc` 完成纯词表、纯压缩率或双约束剪枝。
+
+</details>
+
+<details>
+<summary>高阶：替代切分和 C 接口</summary>
+
+**高阶 LOO 微扰引擎（`anygram_prune`，`order >= 2` / `'inf'`）**：通过 `trainer.py` 的 `_build_anygram_config()` 经 `ctypes` 获取 `any-gram>=0.1.3` 共享库的 `ag_fit_trainer`、`ag_score_delete_words`、`ag_score_loo`、`ag_free` 四个 C 函数指针传入 C++（零编译耦合、零 Python 循环开销，`order=1` 不导入 `any-gram`）。退出生长阶段前通过 `release_grow_state` 提前释放生长态缓冲压低峰值内存，随后以**统一 2 轮等分闭环**执行：① `encode_stream` 用当前候选词表对全语料做文档级精确 Viterbi 编码产出连续 `(tokens, lens)`（RAM / `pread` / 流式三轨统一按批写入 `FlatBatch` 并行合并释放）；② 复用同一 `DoubleArrayTrie` 原地刷新词频得分并保留终结节点索引 `word_node`，并行调用 `alt_viterbi_split` 为所有多字节候选词求 1 阶最优替代切分（支持任意 $`k \ge 2`$ 变长拆分）；③ 释放 GIL 调用 `ag_fit_trainer` 与 `ag_score_delete_words(..., loo=1.0)` 一次算出全部候选词的左右微扰增益，按剩余轮数 $`m = 2 - r`$ 等分目标 $`(D_r, B_r)`$ 调用唯一 KKT 求解器 `solve_prune` + 嵌套裂变保守上界 `eval_nested_inc`（`min_compression=None` 严格等价于 $`B_{\text{tok}} = +\infty`$，自动清光所有 $`\Delta_i \lt 0`$ 有害词），最后刷新词频并经 `unigram_prune` 完成不动点去死词与缓存释放。
+
+</details>
+
+## 三、Python 管线
 
 `Tokenizer`（`tokenizer.py`）继承自 `_core.CoreTokenizer`。当不传入额外参数且无 `post_processor` 时，`encode` / `encode_batch` 直接调用 C++ 方法，仅有一次布尔判断的开销；启用高级特性时由 `_Options.pop_from` 统一提取 Python 侧参数，右截断场景由 `_early_truncate_length` 让 C++ 提前截断以减少无效计算，随后单条与批量均经由 `_apply_pipeline` 和 `_Encoded` 完成拼装、截断与填充：
 

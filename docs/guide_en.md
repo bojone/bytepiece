@@ -1,21 +1,8 @@
-[Home](../README_en.md) · **User Guide** · [Algorithm](algorithm_en.md) · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Changelog](CHANGELOG_en.md) &nbsp;|&nbsp; [中文](guide.md) / **English**
+[Home](../README_en.md) · **Guide** · [Algorithm](algorithm_en.md) · [Code](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Models](../models/README_en.md) · [Changelog](CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](guide.md)
 
 # BytePiece User Guide
 
-This guide covers everyday usage of BytePiece by task: training, tokenization, special tokens, downstream training pipelines, model saving, and ecosystem export.
-For mathematical derivations see [algorithm_en.md](algorithm_en.md), for the source-code walkthrough see [implementation_en.md](implementation_en.md), and for performance comparisons see [benchmarks_en.md](benchmarks_en.md).
-
-## Table of Contents
-
-1. [Installation & Quickstart](#1-installation--quickstart)
-2. [Training Guide (`Trainer`)](#2-training-guide-trainer)
-3. [Tokenization & Batching (`Tokenizer`)](#3-tokenization--batching-tokenizer)
-4. [Complete Guide to Special Tokens](#4-complete-guide-to-special-tokens)
-5. [Downstream Training Pipelines](#5-downstream-training-pipelines)
-6. [Model Saving & Ecosystem Integration](#6-model-saving--ecosystem-integration)
-7. [Public API Cheat Sheet](#7-public-api-cheat-sheet)
-
----
+[Install](#1-installation--quickstart) · [Train](#2-training-guide-trainer) · [Tokenize](#3-tokenization--batching-tokenizer) · [Special-tokens](#4-complete-guide-to-special-tokens) · [Pipelines](#5-downstream-training-pipelines) · [Export](#6-model-saving--ecosystem-integration) · [API](#7-public-api-cheat-sheet)
 
 ## 1. Installation & Quickstart
 
@@ -25,7 +12,20 @@ Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building f
 pip install -U bytepiece
 ```
 
-Optional dependencies: `any-gram>=0.1.3` for high-order training (`order >= 2` or `'inf'`), `jinja2` for Jinja2 chat templates (you can also pass a Python callable template), `tokenizers` for exporting HuggingFace `tokenizer.json`, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for exporting SentencePiece models (`pip install sentencepiece protobuf`; the official SP wheel does not declare `protobuf` automatically).
+<details>
+<summary>Optional dependencies and source builds</summary>
+
+| Feature | Installation |
+| :--- | :--- |
+| Higher-order pruning | `pip install "any-gram>=0.1.3"` |
+| Jinja chat templates | `pip install jinja2` |
+| Hugging Face JSON | `pip install tokenizers` |
+| Transformers adapter | `pip install transformers` |
+| SentencePiece export | `pip install sentencepiece protobuf` |
+
+To build from source, run `pip install .` in the repository root. Python callable templates do not require Jinja2.
+
+</details>
 
 Minimal end-to-end training and tokenization:
 
@@ -42,7 +42,7 @@ tokenizer = Trainer(max_vocab_size=1000).train(corpus, workers=4, verbose=False)
 ids = tokenizer.encode('今天天气不错')
 print(ids)
 print(tokenizer.decode(ids))
-print(tokenizer.ids_to_pieces(ids))
+print([p.decode() for p in tokenizer.ids_to_pieces(ids)])
 ```
 
 Output (even with just 4 sentences, it segments the phrase into 3 complete words `['今天', '天气', '不错']`):
@@ -50,23 +50,25 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 ```text
 [264, 265, 263]
 今天天气不错
-[b'\xe4\xbb\x8a\xe5\xa4\xa9', b'\xe5\xa4\xa9\xe6\xb0\x94', b'\xe4\xb8\x8d\xe9\x94\x99']
+['今天', '天气', '不错']
 ```
 
-> **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more).
+> Train on distinct documents. Repeating the same sentences can turn whole sentences into pieces without adding new contexts. You can also [load a pretrained model](../models/README_en.md).
 
-> **Upgrading from `0.9.x` to `1.0.0`**:
-> - **Model files are fully compatible**: `1.0.0` loads all `.model` / `.json` / `.bpk` files from `0.6.3`–`0.9.4`, and `.bpk` / `.json` files saved by `1.0.0` load in `0.9.4` with token-for-token identical output; inference APIs have no breaking changes.
-> - **Two parameter changes**: `Trainer.train()` drops `batch_size` (batching is automatic), and `Tokenizer(..., prune=True)` is renamed to `Tokenizer(..., drop_dead=True)`.
-> - **`order` semantics**: `Trainer(order=...)` sets the language-model order optimized during Prune (`1` by default for 1st-order LOO; `>= 2` / `'inf'` requires `any-gram>=0.1.3`)—unrelated to the legacy BNLM `order` removed in `0.9.4`. With `order=1`, `1.0.0` uses document-level LOO, so retraining on the same corpus produces a different (and better on held-out compression and `BPB-1`) vocabulary than `0.9.4`.
+<details>
+<summary>Upgrading from 0.9.x to 1.0.0</summary>
 
----
+- **Model files are fully compatible**: `1.0.0` loads all `.model` / `.json` / `.bpk` files from `0.6.3`–`0.9.4`, and `.bpk` / `.json` files saved by `1.0.0` load in `0.9.4` with token-for-token identical output; inference APIs have no breaking changes.
+- **Two parameter changes**: `Trainer.train()` drops `batch_size` (batching is automatic), and `Tokenizer(..., prune=True)` is renamed to `Tokenizer(..., drop_dead=True)`.
+- `order` now selects the language model for pruning, not the old BNLM order. Document-level leave-one-out scoring in 1.0.0 can change training results relative to 0.9.4.
+
+</details>
 
 ## 2. Training Guide (`Trainer`)
 
 ### 1. Corpus Format: Must Be Re-iterable
 
-BytePiece uses bottom-up **Grow-and-Prune** minimum-entropy training. For corpora up to 4 GB, Round 0 reads and NFC-normalizes the corpus once into compact memory slabs so subsequent rounds run purely in memory; corpora above 4 GB automatically spill to an anonymous temporary file read sequentially with bounded memory. For consistent API behavior and streaming fallback, **`texts` cannot be a one-shot generator**—pass a `list` or a streaming class implementing `__iter__`:
+Each Grow round reads the corpus. Pass a list or a re-iterable object like the one below, not a one-shot generator. The engine caches normalized text in memory and spills to a temporary file above 4 GB.
 
 ```python
 import json
@@ -83,28 +85,38 @@ class JsonlCorpus:
 
 ### 2. Core Parameters
 
-`Trainer` unifies training as a single constrained optimization problem:
+Choose a budget and a language model for pruning. The training objective is:
 
-$$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C$$
+$$
+\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
+$$
 
-Here $`V`$ is the vocabulary to learn, and the objective $`\text{BPB-}n(V)`$ is the document-level leave-one-out (LOO) cross-entropy per byte on the training corpus at order $`n`$ set by `order` ($`n = 1`$ by default; `'inf'` gives $`n = \infty`$). $`B`$ is the total UTF-8 byte count of the training corpus and $`\text{tok}(V)`$ is the total token count after segmentation. The three core parameters map directly to the formula: `order` chooses which order to optimize, `max_vocab_size` sets the vocabulary cap $`K`$ (controlling vocabulary and embedding size), and `min_compression` sets the compression floor $`C`$ (controlling the total token count, i.e., downstream training compute). Omitting `min_compression` leaves compression unconstrained; passing `min_compression` without `max_vocab_size` leaves vocabulary size unbounded; passing both applies dual constraints. See Sections 3.4–3.5 of [algorithm_en.md](algorithm_en.md) for the full derivation.
+$`V`$ is the vocabulary, $`B`$ the number of UTF-8 bytes in the training text, and $`\text{tok}(V)`$ the resulting token count. Training estimates bits per byte by leaving out one document at a time.
+
+| Parameter | Symbol | Meaning |
+| :--- | :--- | :--- |
+| `order` | $`n`$ | Default `1`. A larger integer or `'inf'` changes how pruning evaluates prediction difficulty. |
+| `max_vocab_size` | $`K`$ | Vocabulary cap, including built-in and reserved tokens. The result can be smaller. |
+| `min_compression` | $`C`$ | Minimum training B/Tok. Use a finite number of at least 1. This does not constrain held-out text. |
+
+- **Neither set:** the vocabulary cap defaults to 10,000. Setting only `min_compression` removes this default cap, subject to the engine limit of $`2^{20}-1`$.
+- **Both set:** if the constraints conflict, the vocabulary cap takes priority. Allow room for 256 bytes, three built-in tokens, and all reserved tokens.
+- **Multiple outputs:** two lists pair by position, not by Cartesian product. A scalar or one-element list broadcasts; otherwise the lists must have equal lengths. Passing a list returns a `list[Tokenizer]` in input order.
+
+For example, `max_vocab_size=[32000, 64000]` with `min_compression=[3.5, 4.0]` yields two pairs: `(32000, 3.5)` and `(64000, 4.0)`. See [Algorithm](algorithm_en.md), Section 3.
+
+#### Other training options
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `max_vocab_size` | `10000`* | Vocabulary upper bound $`K`$ ($`\lvert V \rvert \le K`$); pass a list (e.g. `[50000, 100000]`) to export multiple sizes in one run—each bit-identical to standalone training. When only `min_compression` is passed, defaults to unbounded (up to the engine's $`2^{20} - 1`$ structural cap) |
-| `min_compression` | `None` | Target minimum training compression ratio $`C`$ in UTF-8 bytes/token (must be $`\ge 1.0`$; accepts a list for multi-tier export). Minimizes $`\text{BPB-}n`$ subject to $`B/\text{tok}(V) \geq C`$ while automatically determining optimal vocabulary size; combine with `max_vocab_size` for dual constraints (preserving $`\lvert V \rvert \le K`$ and maximizing compression if infeasible) |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk (LOO statistics then use non-digit chunks as boundaries) |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
-| `order` | `1` | Language-model order to optimize: `1` (default) uses standalone 1st-order mode (zero extra dependencies, fastest training, highest compression); an integer $`\ge 2`$ or `'inf'` (requires `any-gram>=0.1.3`) minimizes higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
 
-*\*`max_vocab_size` defaults to `10000` only when both `max_vocab_size` and `min_compression` are omitted; when only `min_compression` is passed, `max_vocab_size` defaults to unbounded.*
-
-> [!NOTE]
-> Because document-level LOO pruning automatically clears overfit/harmful pieces whose removal lowers NLL and iteratively removes dead pieces (`drop_dead`) with zero re-tokenized count, the final vocabulary may be smaller than `max_vocab_size`. Meanwhile, `Trainer` always retains all 256 single-byte fallbacks (an effective floor of `259 + reserved special tokens`), guaranteeing `<unk>`-free lossless encoding of arbitrary text. If you construct a `Tokenizer` directly from a custom vocabulary missing single bytes, unsegmentable input raises a `ValueError` identifying the batch index rather than silently dropping text.
+Pass `workers` and `verbose` to `train()` and the other arguments to `Trainer()`.
 
 ### 3. Reserving Special Token IDs During Training
 
@@ -126,9 +138,9 @@ This has two benefits:
 - **Strict vocabulary cap**: Reserved tokens count toward `max_vocab_size` ($`\lvert V \rvert \le K`$), so the final vocabulary won't balloon to `100003+` after registration;
 - **Stable IDs across sizes**: When exporting `[100000, 50000]` in one run, control tokens always keep IDs `3, 4, 5...`.
 
-### 4. High-Order Training & Fixed Minimum Compression (`order` / `min_compression`)
+### 4. Choosing a pruning order and budget
 
-The default `order=1` minimizes 1st-order document-level LOO cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.3"` and pass `order=6` or `order='inf'` to `Trainer`; `min_compression` works with both `order=1` and high-order modes and accepts lists for multi-tier export:
+Higher orders require `any-gram>=0.1.3`. Both examples target unbounded prediction. One limits vocabulary size, the other the training token count.
 
 ```python
 from bytepiece import Trainer
@@ -139,22 +151,16 @@ corpus = [
     '这是一家不错的餐厅，推荐给大家。',
     '这个主意不错，大家都觉得很可行。',
 ]
-tokenizer = Trainer(max_vocab_size=300, order='inf').train(corpus, workers=4, verbose=False)
+trainer = Trainer(max_vocab_size=300, order='inf')
+tokenizer = trainer.train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
-# Or fix minimum compression ratio directly (automatically determining optimal vocab size)
-tok_c = Trainer(min_compression=2.0, order='inf').train(corpus, workers=4, verbose=False)
+# Specify a compression floor instead of a vocabulary cap.
+trainer = Trainer(min_compression=2.0, order='inf')
+tok_c = trainer.train(corpus, workers=4, verbose=False)
 assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-Choosing the right mode for your use case:
-
-| Goal | Recommended Call | Behavior |
-| :--- | :--- | :--- |
-| Fastest training, highest compression, zero extra deps | `Trainer(max_vocab_size=64000)` | Default `order=1`; minimizes $`\text{BPB-1}`$ within $`\lvert V \rvert \le K`$ while clearing single-document overfit pieces |
-| Best alignment with downstream LLMs (lowest high-order BPB) | `Trainer(max_vocab_size=64000, order='inf')` | Automatically removes over-glued pieces that hurt context sharing, converging to the optimal subset within $`\lvert V \rvert \le K`$ |
-| Fixed training compression (matching LLM token compute budget) | `Trainer(min_compression=4.0, order='inf')` | Minimizes high-order BPB subject to $`B/\text{tok}(V) \geq C`$ while auto-determining vocab size; add `max_vocab_size` for dual constraints |
-
-Every mode outputs the exact same standard BytePiece Unigram tokenizer with unchanged inference speed, file format, and perfect sampling (see [algorithm_en.md](algorithm_en.md) Section 3 for mathematical details).
+Both calls return a standard `Tokenizer`. Neither inference nor sampling needs `any-gram`.
 
 ### 5. Importing an External Frequency Dictionary
 
@@ -173,8 +179,6 @@ with tempfile.TemporaryDirectory() as d:
     assert Tokenizer(path).encode('你好世界') == tok.encode('你好世界')
 ```
 
----
-
 ## 3. Tokenization & Batching (`Tokenizer`)
 
 ### 1. Basic Interfaces
@@ -185,7 +189,7 @@ from bytepiece import Tokenizer
 tok = Tokenizer()  # without arguments, creates a tokenizer containing all 256 single bytes
 text = '今天天气不错'
 
-pieces = tok.tokenize(text)          # bytes for normal pieces, original str for registered AddedTokens
+pieces = tok.tokenize(text)  # bytes for normal pieces, str for added tokens
 ids = tok.encode(text)               # list[int]
 ids_iter = tok.encode(text, iter=True)  # lazy iterator
 assert tok.decode(ids) == text
@@ -202,8 +206,15 @@ Encoding accepts either `str` (normalized to NFC and encoded as UTF-8 automatica
 
 ### 2. Deterministic Viterbi vs. Stochastic Sampling (`alpha`)
 
-- `alpha=-1` (default, or any negative value): deterministic maximum-probability Viterbi path;
-- `alpha>=0`: **perfect sampling (Subword Regularization)**—samples strictly from the posterior Boltzmann distribution $`P(w) \propto \exp(\alpha S(w))`$ over all valid segmentations. `alpha=0` samples uniformly over valid segmentations; larger `alpha` concentrates probability on higher-scoring (typically longer/fewer-token) segmentations, useful for data augmentation. `alpha` must be finite; passing `NaN` or `±inf` raises `ValueError`.
+`alpha` is inverse temperature. During sampling the probability of a path $`w`$ is proportional to $`\exp(\alpha S(w))`$, where $`S(w)`$ is its log score.
+
+| `alpha` | Behavior |
+| :--- | :--- |
+| Negative (default `-1`) | Deterministic Viterbi decoding: choose a highest-scoring path. |
+| `0` | Sample uniformly over all valid segmentations. |
+| Positive | Sample by score. Larger values favor higher-scoring paths. |
+
+`alpha` must be finite. `NaN` and `±inf` raise `ValueError`.
 
 ```python
 from bytepiece import Tokenizer
@@ -236,8 +247,6 @@ assert first_doc_ids.tolist() == batch_ids[0]
 
 With `num_threads <= 0` (default `-1`), BytePiece uses all CPU cores and automatically scales down the actual worker count based on total input bytes (small batches incur no idle-thread overhead). In sampling mode, each document derives an independent sub-seed from its batch index, so **batch results are independent of thread count**.
 
----
-
 ## 4. Complete Guide to Special Tokens
 
 ### 1. Built-in Meta Tokens & Orthogonal Flags
@@ -250,12 +259,14 @@ Additional registered tokens are governed by two orthogonal switches:
 
 In `AddedToken`, `content`, `lstrip`, `rstrip`, `atomic`, and `special` control actual behavior; `single_word` and `normalized` are accepted solely for signature compatibility with HuggingFace's `AddedToken` and do not alter byte-level matching (input text is always NFC-normalized first).
 
-| `atomic` | `special` | Semantics | Registration |
-| :--- | :--- | :--- | :--- |
-| `True` | `True` | **Control token**: matched atomically in text, skipped on decode | `add_special_tokens(['<\|im_start\|>'])` |
-| `True` | `False` | **Atomic word**: matched atomically in text, kept on decode | `add_tokens(['OpenAI o3'])` |
-| `False` | `True` | **Pure structural token**: never matched in text (zero-overhead injection immunity), inserted by ID only, skipped on decode | `add_special_tokens(['<\|eot\|>'], atomic=False)` |
-| `False` | `False` | Regular Unigram piece | Learned during training |
+| `atomic` | `special` | Match in text | Default decode | Use |
+| :--- | :--- | :--- | :--- | :--- |
+| `True` | `True` | Yes | Skip | Control token |
+| `True` | `False` | Yes | Keep | Atomic piece |
+| `False` | `True` | No | Skip | ID-only control token |
+| `False` | `False` | No | Keep | Ordinary model piece |
+
+For an end marker that only the template can insert, use `atomic=False, special=True`. Typing the literal marker in user text will not produce its control ID.
 
 ```python
 from bytepiece import Tokenizer, AddedToken
@@ -272,7 +283,8 @@ e_id = tok.piece_to_id('<|eot|>')
 ids = tok.encode('<|im_start|>OpenAI o3<|eot|>')
 assert c_id in ids and w_id in ids and e_id not in ids
 assert tok.decode([c_id, w_id, e_id]) == 'OpenAI o3'
-assert tok.decode([c_id, w_id, e_id], skip_special_tokens=False) == '<|im_start|>OpenAI o3<|eot|>'
+literal = tok.decode([c_id, w_id, e_id], skip_special_tokens=False)
+assert literal == '<|im_start|>OpenAI o3<|eot|>'
 ```
 
 ### 2. Adding & Updating Rules
@@ -298,7 +310,7 @@ assert a_id not in tok.encode('x<a>y', split_special_tokens=True)
 ids = tok.encode('x<a>y<b>z', allowed_special={'<a>'})
 assert a_id in ids
 
-# 3. Blocklist: encountering <b> raises ValueError with token name, byte offset (and batch index):
+# 3. Errors identify the blocked token, byte offset and batch index.
 try:
     tok.encode('x<b>y', disallowed_special={'<b>'})
 except ValueError as e:
@@ -313,13 +325,12 @@ except ValueError:
 
 ### 4. Default Behavior Compared with Mainstream Libraries
 
-| Behavior | BytePiece | tiktoken | HF `tokenizers` | SentencePiece |
-| :--- | :--- | :--- | :--- | :--- |
-| Registered control token in input text | Matched atomically by default | **Raises error by default** | Matched atomically | `USER_DEFINED` matched; `CONTROL` not matched |
-| Disable atomic matching | `split_special_tokens=True` | `encode_ordinary()` | **Cannot disable** via `add_special_tokens=False` | No runtime switch |
-| Default decoding | Skips control tokens | Keeps all literals | Skips control tokens | Drops `CONTROL`, keeps `USER_DEFINED` |
-
----
+| Library | Control token in text | Disable atomic matching | Default decode |
+| :--- | :--- | :--- | :--- |
+| BytePiece | Matched atomically by default | `split_special_tokens=True` | Skips control tokens |
+| tiktoken | **Raises error by default** | `encode_ordinary()` | Keeps all literals |
+| HF `tokenizers` | Matched atomically | **Cannot disable** via `add_special_tokens=False` | Skips control tokens |
+| SentencePiece | `USER_DEFINED` matched; `CONTROL` not matched | No runtime switch | Drops `CONTROL`, keeps `USER_DEFINED` |
 
 ## 5. Downstream Training Pipelines
 
@@ -358,8 +369,8 @@ batch = tok(
     return_tensors='np',  # 'np' or 'pt'
 )
 print(batch['input_ids'].shape)      # (2, 16)
-print(batch['attention_mask'][0])    # '你好' is 6 single-byte tokens: six 1s followed by padding 0s
-print(batch['offset_mapping'][0][0]) # [0 1]: char span (0, 1) of the first char (char-level by default, NFC-aligned)
+print(batch['attention_mask'][0])     # Six ones, then padding zeros
+print(batch['offset_mapping'][0][0])  # [0 1]: first character span
 ```
 
 - **Truncation switch & side**: Controlled by `Tokenizer(truncation_side='right' | 'left')`. Passing `max_length` directly enables truncation by default; passing `truncation=False` explicitly uses `max_length` only as a padding target without truncating; passing `truncation=True` requires `max_length`.
@@ -392,7 +403,8 @@ tok = Tokenizer()
 tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
 tok.chat_template = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n"
-    "{% if m['role'] == 'assistant' %}{% generation %}{{ m['content'] }}<|im_end|>\n{% endgeneration %}"
+    "{% if m['role'] == 'assistant' %}"
+    "{% generation %}{{ m['content'] }}<|im_end|>\n{% endgeneration %}"
     "{% else %}{{ m['content'] }}<|im_end|>\n{% endif %}{% endfor %}"
     "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
 )
@@ -409,7 +421,7 @@ out = tok.apply_chat_template(messages, return_assistant_tokens_mask=True)
 assert len(out['input_ids']) == len(out['assistant_masks'])
 assert sum(out['assistant_masks']) > 0
 
-# If the conversation has only user/system turns (no assistant reply yet), the mask is all zeros;
+# Without an assistant reply, the mask contains only zeros.
 # ValueError is raised only when the template itself lacks {% generation %} tags.
 prompt_out = tok.apply_chat_template(messages[:1], add_generation_prompt=True,
                                      return_assistant_tokens_mask=True)
@@ -429,17 +441,15 @@ chunks = list(tok.decode_stream(ids))
 assert ''.join(chunks) == '你好世界'
 ```
 
----
-
 ## 6. Model Saving & Ecosystem Integration
 
 ### 1. Three Saving Formats
 
-| Method | Contents | Load Speed | Best For |
-| :--- | :--- | :--- | :--- |
-| `tok.save('x.bpk')` | Vocabulary + raw counts + prebuilt Double-Array Trie + all added tokens (native binary, bit-exact) | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
-| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, raw_count]}` (vocabulary only; no added/special-token metadata) | Slower (rebuilds Trie on load) | **Inspecting learned pieces and counts in a text editor** (legacy `.model` files remain readable) |
-| `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + config / post-processor / chat template (optional `tokenizer.json` export) | **Millisecond** | Full distribution & HF ecosystem integration (**recommended**) |
+| Format | Contents | Use |
+| :--- | :--- | :--- |
+| `.bpk` | Vocabulary, counts, prebuilt Trie, and added tokens. | Single-file deployment with `mmap`. |
+| `.json` | Readable vocabulary and counts, without added-token metadata. | Inspect pieces; loading rebuilds the Trie. |
+| `save_pretrained()` | Binary model, configuration, post-processor, and chat template. | Distribute the directory. Use `save_hf=True` to include HF JSON. |
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
@@ -454,7 +464,7 @@ with tempfile.TemporaryDirectory() as d:
 
     js = os.path.join(d, 'model.json')
     tok.save(js)  # open in any text editor to inspect pieces, IDs, and raw counts
-    assert Tokenizer(js).to_bytes() == tok.to_bytes()  # lossless count roundtrip, bit-identical scores
+    assert Tokenizer(js).to_bytes() == tok.to_bytes()
 
     tok.add_special_tokens(['<|im_start|>'])
     tok.post_processor = TemplateProcessor('<bos> $A <eos>')
@@ -492,8 +502,6 @@ with tempfile.TemporaryDirectory() as d:
 Semantic mapping on export:
 - **HuggingFace**: `special=True` becomes `HFAddedToken(special=True)`; `special=False` becomes a regular added token. The main vocabulary maps losslessly via GPT-2 byte-to-Unicode mapping with regex-free `ByteLevel` (newlines are treated as ordinary bytes without extra regex pre-tokenization).
 - **SentencePiece**: `atomic=True` maps to `USER_DEFINED`; `atomic=False` maps to `CONTROL`. Exported models enable `byte_fallback` and `split_by_whitespace=False`, so pieces spanning spaces still match atomically (spaces appear as `▁` in the SP vocabulary). Export automatically fills in any missing `<0xXX>` byte pieces up to all 256; non-UTF-8 pieces or pieces whose names collide with `▁` / `<0xXX>` are written as `<unused_i>` placeholders to preserve ID alignment (valid UTF-8 text still round-trips losslessly; note that SP's own engine replaces invalid UTF-8 input bytes with the replacement character `U+FFFD`). Added tokens colliding with reserved names (`<unk>`, `<s>`, `</s>`, `<0xXX>`) raise `ValueError`.
-
----
 
 ## 7. Public API Cheat Sheet
 
