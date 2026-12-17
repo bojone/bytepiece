@@ -55,6 +55,11 @@ Output (even with just 4 sentences, it segments the phrase into 3 complete words
 
 > **Note**: Vocabulary quality depends on corpus **diversity and scale**. Never duplicate a few identical sentences (e.g. `* 50`) to pad training data—repetition adds no new contexts and causes the model to glue whole sentences into oversized fragments instead of reusable words. For real vocabularies, use sufficiently large text (several MB or more).
 
+> **Upgrading from `0.9.x` to `1.0.0`**:
+> - **Model files are fully compatible**: `1.0.0` loads all `.model` / `.json` / `.bpk` files from `0.6.3`–`0.9.4`, and `.bpk` / `.json` files saved by `1.0.0` load in `0.9.4` with token-for-token identical output; inference APIs have no breaking changes.
+> - **Two parameter changes**: `Trainer.train()` drops `batch_size` (batching is automatic), and `Tokenizer(..., prune=True)` is renamed to `Tokenizer(..., drop_dead=True)`.
+> - **`order` semantics**: `Trainer(order=...)` sets the language-model order optimized during Prune (`1` by default for 1st-order LOO; `>= 2` / `'inf'` requires `any-gram>=0.1.3`)—unrelated to the legacy BNLM `order` removed in `0.9.4`. With `order=1`, `1.0.0` uses document-level LOO, so retraining on the same corpus produces a different (and better on held-out compression and `BPB-1`) vocabulary than `0.9.4`.
+
 ---
 
 ## 2. Training Guide (`Trainer`)
@@ -427,7 +432,7 @@ assert ''.join(chunks) == '你好世界'
 | Method | Contents | Load Speed | Best For |
 | :--- | :--- | :--- | :--- |
 | `tok.save('x.bpk')` | Vocabulary + raw counts + prebuilt Double-Array Trie + all added tokens (native binary, bit-exact) | **Millisecond (zero-copy `mmap` by default)** | Single-file deployment, large vocabularies |
-| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, raw_count]}` | Slower (rebuilds Trie on load) | **Inspecting learned pieces and counts in a text editor** (legacy `.model` files remain readable) |
+| `tok.save('x.json')` | Human-readable JSON: `{base64_piece: [id, text, raw_count]}` (vocabulary only; no added/special-token metadata) | Slower (rebuilds Trie on load) | **Inspecting learned pieces and counts in a text editor** (legacy `.model` files remain readable) |
 | `tok.save_pretrained(dir, save_hf=True)` | `bytepiece.bpk` + config / post-processor / chat template (optional `tokenizer.json` export) | **Millisecond** | Full distribution & HF ecosystem integration (**recommended**) |
 
 ```python
