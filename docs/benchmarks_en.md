@@ -89,13 +89,13 @@ When downstream evaluation targets higher-order conditional cross-entropy ($`\te
 | **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | **23.55 s** | **2.30 GB** | 63,999 | **4.985** | **2.7346** | **1.7987** | 1.7203 | 1.7074 | 1.2909 |
 | | `6` | 76.91 s | 9.14 GB | 38,776 | 3.712 | 3.0746 | 1.8168 | **1.6423** | 1.6217 | 1.2154 |
 | | **`'inf'`** | 76.55 s | 9.99 GB | 29,188 | 3.170 | 3.2998 | 1.8902 | 1.6505 | **1.6082 (-5.81%)** | **1.1950** |
-| **10 GB*** (50k, 64T) | `1` (legacy MLE) | **148.7 s** | **4.28 GB** | 50,000 | **4.927** | **2.7215** | **1.4146** | 1.1729 | 1.1459 | 0.5586 |
-| | `6` (1-round) | 470.5 s | - | 49,997 | 4.617 | 2.8109 | 1.4156 | **1.1525** | 1.1257 | 0.5525 |
-| | **`'inf'` (1-round)** | 372.2 s | 65.62 GB | 49,990 | 4.381 | 2.8602 | 1.4726 | 1.1607 | **1.1213 (-2.15%)** | **0.5417** |
+| **10 GB*** ($`\le 50\text{k}`$, 64T) | `1` (default) | **170.3 s** | **4.50 GB** | 49,994 | **4.927** | **2.7207** | **1.4144** | 1.1728 | 1.1458 | 0.5588 |
+| | `6` | 722.0 s | 74.02 GB | 49,992 | 4.492 | 2.8247 | 1.4304 | **1.1493** | 1.1218 | 0.5500 |
+| | **`'inf'`** | 786.1 s | 120.18 GB | 34,203 | 3.591 | 3.1302 | 1.5969 | 1.1837 | **1.1089 (-3.22%)** | **0.5310** |
 
-*\*Note: All 300 MB / 900 MB numbers are fresh isolated-subprocess runs of the current unified 2-round document-level LOO engine with `any-gram 0.1.3` (`order=6 / 'inf'` clears all harmful over-glued pieces automatically, converging to the optimal subset within $`|V| \le K`$ in ~**3.2×** `order=1` wall time). The 10 GB block is preserved from the 1-round high-order reference run (`any-gram 0.1.2`, 64 threads, **65.62 GB** peak RSS).*
+*\*Note: All 300 MB / 900 MB / 10 GB numbers are fresh isolated-subprocess runs of the current unified 2-round document-level LOO engine with `any-gram 0.1.3` (`order=6 / 'inf'` clears all harmful over-glued pieces automatically, converging to the optimal subset within $`|V| \le K`$; high-order runs take ~**3.2×** `order=1` wall time at 300 MB / 900 MB and ~**4.2–4.6×** at 10 GB where each round builds a multi-billion-token suffix automaton). On the 30 GB WuDao Chinese scale check, `order=1` (50k) finishes in **367.4 s / 6.25 GB RAM**, and `order='inf'` auto-converges to 41,505 pieces, cutting $`\text{BPB-}\infty`$ from `1.2860` to **`1.2650` (-1.63%)**.*
 
-- **Direct objective alignment**: `order=1` ($`\Phi_{\text{LOO}}`$) stays best on `B/Tok` and $`\text{BPB-1}`$; `order=6` achieves the lowest $`\text{BPB-6}`$ at 900 MB (**`1.6423`**, **-4.53%** vs. `order=1`) and 10 GB (**`1.1525`**); `order='inf'` achieves the lowest $`\text{BPB-}\infty`$ at every scale (**-5.04% / -5.81%** vs. `order=1` on 300 MB / 900 MB, and **-6.25% / -7.43%** on Code), improving ZH, EN, and Code simultaneously.
+- **Direct objective alignment**: `order=1` ($`\Phi_{\text{LOO}}`$) stays best on `B/Tok` and $`\text{BPB-1}`$; `order=6` achieves the lowest $`\text{BPB-6}`$ at 900 MB (**`1.6423`**, **-4.53%** vs. `order=1`) and 10 GB (**`1.1493`**, **-2.00%**); `order='inf'` achieves the lowest $`\text{BPB-}\infty`$ at every scale (**-5.04% / -5.81% / -3.22%** vs. `order=1` on 300 MB / 900 MB / 10 GB, and **-6.25% / -7.43% / -4.97%** on Code), improving ZH, EN, and Code simultaneously.
 - **Transparent trade-off**: High-order pruning intentionally drops over-glued long pieces that harm cross-context sharing, so `B/Tok` and $`\text{BPB-1}`$ trade off as expected; to hold a fixed training compression ratio (token budget) while optimizing higher-order BPB, pass `min_compression` directly (see below). The resulting model remains a standard BytePiece Unigram vocabulary with unchanged inference speed, file format, and perfect sampling.
 
 #### Cross-Library Full-Order BPB Comparison (900 MB, 64k Vocab)
@@ -137,6 +137,7 @@ Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitor
 | **900 MB** | `min_compression=4.0, order=1` | **66.5 s** | 920,902 | 7.964 | **7.116** | **2.3133** | 1.8616 | 1.8432 | 1.8348 |
 | | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
 | | `min_compression=4.4, order='inf'` | 94.4 s | 69,378 | **4.453** | 4.217 | 2.8771 | **1.7859** | 1.6530 | 1.6348 |
+| **10 GB*** (64T) | **`min_compression=4.0, order='inf'`** | 1061.3 s | **56,511** | **4.062** | 4.056 | 2.9211 | 1.5200 | 1.1642 | **1.1121** |
 
 ![1st-Order vs. High-Order Rank Inversion and Any-Order Diagonal Alignment](assets/bpb_rank_inversion.svg)
 
