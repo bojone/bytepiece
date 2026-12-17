@@ -148,7 +148,7 @@ All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. Whil
 
 #### Why Higher-Order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$ Matter
 
-Uniform compression (`B/Tok`) and 1st-order cross-entropy ($`\text{BPB-1}`$) both treat adjacent tokens as independent, whereas downstream autoregressive LLMs optimize **conditional next-token prediction given preceding context**. To probe how well a vocabulary aligns with downstream LLM modeling without training full neural networks, we evaluate higher-order conditional cross-entropy $`\text{BPB-}n`$ (Bits Per Byte at order $`n`$):
+Compression ratio (`B/Tok`) and 1st-order cross-entropy ($`\text{BPB-1}`$) both treat adjacent tokens as independent, whereas downstream autoregressive LLMs optimize **conditional next-token prediction given preceding context**. To probe how well a vocabulary aligns with downstream LLM modeling without training full neural networks, we evaluate higher-order conditional cross-entropy $`\text{BPB-}n`$ (Bits Per Byte at order $`n`$):
 
 Let tokenizer $`\tau`$ deterministically segment each document $`d`$ (of raw UTF-8 byte length $`L_d`$) into tokens $`(x_1, x_2, \dots, x_{T_d})`$. After tokenizing the training corpus with $`\tau`$ and fitting a token-level $`n`$-gram statistical language model $`P^{(n)}`$ via [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN model (a statistical language model that smoothly backs off across arbitrary-length low-frequency contexts), $`\text{BPB-}n`$ measures average held-out conditional negative log-likelihood per byte (in bits/byte):
 

@@ -79,7 +79,7 @@ Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (held-
 
 ### 2.1 High-Order Language-Model Pruning (`order=1` vs. `order=6` vs. `order='inf'`)
 
-When downstream evaluation targets higher-order conditional cross-entropy ($`\text{BPB-}n`$ and $`\text{BPB-}\infty`$, evaluated on held-out text via [`any-gram`](https://github.com/bojone/any-gram)) rather than 1st-order `BPB-1` alone, `Trainer(order=6)` or `Trainer(order='inf')` reuses the fast 1st-order $`1.5\times`$ growth phase and naturally generalizes the 1st-order document-level LOO closed form to `any-gram` high-order document-level LOO deletion perturbation (`anygram_prune`). Full-corpus unsampled benchmarks on the same 1:1:1 ZH/EN/Code corpora and held-out splits:
+When downstream evaluation targets higher-order conditional cross-entropy ($`\text{BPB-}n`$ and $`\text{BPB-}\infty`$, evaluated on held-out text via [`any-gram`](https://github.com/bojone/any-gram)) rather than 1st-order `BPB-1` alone, `Trainer(order=6)` or `Trainer(order='inf')` reuses the fast 1st-order $`1.5\times`$ growth phase and naturally generalizes the 1st-order document-level LOO closed form to `any-gram` high-order document-level LOO deletion perturbation (`anygram_prune`). Full-corpus unsampled benchmarks on the same 1:1:1 ZH/EN/Code training corpora (held-out sets: 300 MB per domain / 900 MB total for the 300 MB and 900 MB scales; the same 24 MB split as §1 for 10 GB):
 
 | Scale (Target Vocab, Threads) | `order` | Train Time↓ | Peak RSS↓ | Actual Vocab | Mixed B/Tok | Mixed BPB-1↓ | Mixed BPB-3↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -93,7 +93,7 @@ When downstream evaluation targets higher-order conditional cross-entropy ($`\te
 | | `6` | 722.0 s | 74.02 GB | 49,992 | 4.492 | 2.8247 | 1.4304 | **1.1493** | 1.1218 | 0.5500 |
 | | **`'inf'`** | 786.1 s | 120.18 GB | 34,203 | 3.591 | 3.1302 | 1.5969 | 1.1837 | **1.1089 (-3.22%)** | **0.5310** |
 
-*\*Note: All 300 MB / 900 MB / 10 GB numbers are fresh isolated-subprocess runs of the current unified 2-round document-level LOO engine with `any-gram 0.1.3` (`order=6 / 'inf'` clears all harmful over-glued pieces automatically, converging to the optimal subset within $`|V| \le K`$; high-order runs take ~**3.2×** `order=1` wall time at 300 MB / 900 MB and ~**4.2–4.6×** at 10 GB where each round builds a multi-billion-token suffix automaton). On the 30 GB WuDao Chinese scale check, `order=1` (50k) finishes in **367.4 s / 6.25 GB RAM**, and `order='inf'` auto-converges to 41,505 pieces, cutting $`\text{BPB-}\infty`$ from `1.2860` to **`1.2650` (-1.63%)**.*
+*\*Note: All 300 MB / 900 MB / 10 GB numbers are fresh isolated-subprocess runs of the current unified 2-round document-level LOO engine with `any-gram 0.1.3` (`order=6 / 'inf'` clears all harmful over-glued pieces automatically, converging to the optimal subset within $`|V| \le K`$; high-order runs take ~**3.3–3.5×** `order=1` wall time at 300 MB / 900 MB and ~**4.2–4.6×** at 10 GB where each round builds a multi-billion-token suffix automaton). On the 30 GB WuDao Chinese scale check, `order=1` (50k) finishes in **367.4 s / 6.25 GB RAM**, and `order='inf'` auto-converges to 41,505 pieces, cutting $`\text{BPB-}\infty`$ from `1.2860` to **`1.2650` (-1.63%)**.*
 
 - **Direct objective alignment**: `order=1` ($`\Phi_{\text{LOO}}`$) stays best on `B/Tok` and $`\text{BPB-1}`$; `order=6` achieves the lowest $`\text{BPB-6}`$ at 900 MB (**`1.6423`**, **-4.53%** vs. `order=1`) and 10 GB (**`1.1493`**, **-2.00%**); `order='inf'` achieves the lowest $`\text{BPB-}\infty`$ at every scale (**-5.04% / -5.81% / -3.22%** vs. `order=1` on 300 MB / 900 MB / 10 GB, and **-6.25% / -7.43% / -4.97%** on Code), improving ZH, EN, and Code simultaneously.
 - **Transparent trade-off**: High-order pruning intentionally drops over-glued long pieces that harm cross-context sharing, so `B/Tok` and $`\text{BPB-1}`$ trade off as expected; to hold a fixed training compression ratio (token budget) while optimizing higher-order BPB, pass `min_compression` directly (see below). The resulting model remains a standard BytePiece Unigram vocabulary with unchanged inference speed, file format, and perfect sampling.
@@ -107,7 +107,7 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 | **BytePiece `1.0.0` (`order=1`, default)** | **4.985** | **2.7346** | 1.7203 | 1.7074 | 2.1072 | 1.7241 | 1.2909 |
 | **BytePiece `1.0.0` (`order=6`, $`\lvert V \rvert = 38.8\text{k}`$)** | 3.712 | 3.0746 | **1.6423** | 1.6217 | 2.0280 | 1.6217 | 1.2154 |
 | **BytePiece `1.0.0` (`order='inf'`, $`\lvert V \rvert = 29.2\text{k}`$)** | 3.170 | 3.2998 | 1.6505 | **1.6082** | **2.0183** | **1.6114** | **1.1950** |
-| **BytePiece `1.0.0` (`order='inf'`, `min_compression=4.0`, $`\lvert V \rvert = 45.0\text{k}`$)** | 3.875 | 2.9966 | 1.6464 | 1.6235 | 2.0305 | 1.6287 | 1.2112 |
+| **BytePiece `1.0.0` (`order='inf'`, `max_vocab_size=64000, min_compression=4.0`, $`\lvert V \rvert = 45.0\text{k}`$)** | 3.875 | 2.9966 | 1.6464 | 1.6235 | 2.0305 | 1.6287 | 1.2112 |
 | SP-Unigram `0.2.3` (default, 32-line chunks) | 3.291 | 3.1172 | 1.7140 | 1.6522 | 2.0722 | 1.6462 | 1.2381 |
 | SP-Unigram `0.2.3` (tuned, 2 KB chunks) | 4.514 | 2.8900 | 1.6982 | 1.6817 | 2.1026 | 1.6771 | 1.2654 |
 | SP-BPE `0.2.3` (default) | 3.419 | 3.2025 | 1.7165 | 1.6575 | 2.0821 | 1.6476 | 1.2428 |
@@ -121,7 +121,7 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 ![Compression vs. High-Order BPB-∞ Pareto Frontier (900 MB Cross-Library)](assets/pareto_bpb_compression.svg)
 
 - **Sharp rank inversion between 1st-order and high-order BPB**: Un-pretokenized high-compression models that lead `B/Tok` and $`\text{BPB-1}`$ (`BytePiece (order=1)` and tuned `SP-BPE-Raw`) rank near the bottom on $`\text{BPB-6}`$ and $`\text{BPB-}\infty`$, whereas heavily pre-tokenized models that lag on $`\text{BPB-1}`$ (`HF BPE`, default `SP-Unigram`, default `SP-BPE`, `HF Unigram`) move ahead on $`\text{BPB-}\infty`$ because regex, whitespace, and script boundaries prevent low-frequency cross-word gluing. All three within-library pairs show the exact same inversion: relaxing split flags lowers $`\text{BPB-1}`$ for `SP-Unigram` / `SP-BPE` / `SP-BPE-Raw` (`3.1172 / 3.2025 / 3.0716 → 2.8900 / 2.9792 / 2.8712`) while worsening $`\text{BPB-}\infty`$ (`1.6522 / 1.6575 / 1.6828 → 1.6817 / 1.6901 / 1.7204`).
-- **Best high-order BPB across every domain without regex pre-tokenization**: Without any hand-crafted regex or whitespace splitting, `BytePiece (order='inf')` automatically clears all harmful over-glued pieces under $`|V| \le 64\text{k}`$ (converging to `29.2k` pieces) and leads by a wide margin overall (**`1.6082`**, **-5.81%** vs. `order=1`) as well as on ZH (**`2.0183`**), EN (**`1.6114`**), and Code (**`1.1950`**, **-7.43%**). `BytePiece (order=6)` converges to `38.8k` pieces with the lowest $`\text{BPB-6}`$ overall (**`1.6423`**). When higher compression is also desired, adding `min_compression=4.0` achieves **`3.875 B/Tok`** (above `tiktoken o200k`'s `3.773`) while still reaching **`1.6235`** $`\text{BPB-}\infty`$ and **`1.6464`** $`\text{BPB-6}`$.
+- **Best high-order BPB across every domain without regex pre-tokenization**: Without any hand-crafted regex or whitespace splitting, `BytePiece (order='inf')` automatically clears all harmful over-glued pieces under $`|V| \le 64\text{k}`$ (converging to `29.2k` pieces) and leads by a wide margin overall (**`1.6082`**, **-5.81%** vs. `order=1`) as well as on ZH (**`2.0183`**), EN (**`1.6114`**), and Code (**`1.1950`**, **-7.43%**). `BytePiece (order=6)` converges to `38.8k` pieces with the lowest $`\text{BPB-6}`$ overall (**`1.6423`**). When higher compression is also desired, adding `min_compression=4.0` alongside $`|V| \le 64\text{k}`$ (dual constraint, converging to `45.0k` pieces) achieves **`3.875 B/Tok`** (above `tiktoken o200k`'s `3.773`) while still reaching **`1.6235`** $`\text{BPB-}\infty`$ and **`1.6464`** $`\text{BPB-6}`$; passing `min_compression=4.0` alone without a vocab cap auto-converges to `35.5k` pieces (see the next table).
 - **Transferable across corpora**: Applying 32k vocabularies trained only on 300 MB to a disjoint 900 MB corpus, `order='inf'` lowers $`\text{BPB-6}`$ / $`\text{BPB-}\infty`$ / Code $`\text{BPB-}\infty`$ by **2.33%** (`1.6912 → 1.6518`) / **3.41%** (`1.6756 → 1.6185`) / **4.64%** (`1.2641 → 1.2055`) over `order=1`; the reverse transfer (64k trained on 900 MB → 300 MB corpus) yields symmetric gains of **4.60% / 4.94% / 6.13%**, confirming that high-order pruning learns transferable word boundaries rather than memorizing local $`n`$-grams.
 
 #### Fixed Minimum Compression with Automatic Vocabulary Size (`min_compression`, 300 MB / 900 MB)
@@ -283,7 +283,7 @@ Single-run multi-tier export (`[200k, 150k, 100k, 50k]`) on a **10 GB open mix**
 
 - **100% bit-exact multi-tier == single-tier parity**: Forking in-flight at the first growth milestone with $`V \ge 1.5 K_i`$ makes **every exported tier 100% bit-identical to standalone training with zero extra scans** (on 10 GB, standalone 50k and the 50k tier of the 4-tier export both yield `49,994` pieces at `4.927 B/Tok`, vs. legacy `0.9.1`'s `4.604 / 2.7364` vs. `4.611 / 2.7304`); 200k reaches **`6.189 B/Tok`** (ZH/EN/Code `5.589 / 6.279 / 6.824`, BPB `2.7224 / 2.3928 / 2.1635`), edging out `0.9.4` on BPB across all four tiers while cutting peak RSS by **15.2%** vs. `0.9.4` (6.19 GB) and **84.4%** vs. `0.9.2` (33.6 GB).
 - **Shortest token sequence $`\ne`$ minimum-entropy coding**: Tuned SP-BPE `0.2.3` has worse Mixed BPB (96/300 MB `2.9543 / 2.9465`) than SP-Unigram (`2.8675 / 2.8461`); even `SP-BPE-Raw` trails BytePiece badly on Mixed BPB (`2.8583` vs. `2.7197` at 96 MB) while losing on both compression and BPB at 300 MB / 900 MB.
-- **EM & vocabulary scaling**: Hard-EM on a fixed 50k vocab leaves compression unchanged while lowering BPB (`2.9798 → 2.9724`, ~-0.25%); scaling 50k → 200k on 10 GB shows zero vocabulary-bloat penalty (`-0.167 → -0.078 → -0.051 bit/byte`).
+- **EM & vocabulary scaling**: Hard-EM on a fixed 50k vocab leaves compression unchanged while lowering BPB (`2.9798 → 2.9724`, ~-0.25%); scaling 50k → 200k on 10 GB shows zero vocabulary-bloat penalty (`-0.167 → -0.079 → -0.050 bit/byte` for `1.0.0`).
 
 ### 3.2 SentencePiece Split-Flag Ablation & `<unk>` / Normalization Audit
 
@@ -301,7 +301,7 @@ By default, SP sets `split_by_unicode_script=True`, `split_by_number=True`, `all
 | **SP-BPE (all 4 + whitespace suffix)** | **4.639** | 4.382 | 4.507 | **4.507** | **2.9543** |
 | SP-BPE-Raw (no whitespace split, other SP defaults) | 4.187 | 4.607 | 3.786 | 4.167 | 3.0510 |
 | **SP-BPE-Raw (all 4 + whitespace suffix)** | **4.614** | 4.827 | **5.280** | **4.892** | **2.8583** |
-| SP-Unigram (SP default splits) | 4.184 | 3.932 | 2.357 | 3.270 | 3.0984 |
+| SP-Unigram (SP default splits) | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
 | **SP-Unigram (all 4 + whitespace suffix)** | **4.505** | 4.331 | **4.473** | **4.435** | **2.8675** |
 | **BytePiece `1.0.0` (`order=1`)** | 4.582 | **4.863** | 5.265 | 4.887 | **2.7197** |
 
@@ -339,7 +339,7 @@ Comparing the latest official open pretrained vocabularies on the **three open h
 | **BytePiece `zh.id.eu.160k` (ZH-web trained)** | 159,220 | **46.9 / 37.1 / 47.8** | **524.6** (Flat) | 2.796* | 3.037* | 1.946* | 2.498* |
 
 - **Generational audit**: Mistral Small 3.2 `tekken v11`'s core BPE vocabulary remains **131,072** (identical to Nemo `v3`); Qwen3 and Qwen2.5 share the exact same `vocab.json` hash; `o200k_harmony` only adds control tokens.
-- **General-purpose & domain match**: `eu.plus.240k` leads on EN Wikipedia (5.361), Code (4.280), and Mixed compression (**4.212**), ties Qwen3 on ZH Wikipedia, and runs **3.9×** faster than `o200k_base` single-threaded (**14.6×** on zero-copy ZH batch). Domain-matched 100k BytePiece reaches **5.550** mixed compression (10 GB 200k: **6.191**), showing domain-matched training beats scaling up a generic vocabulary alone.
+- **General-purpose & domain match**: `eu.plus.240k` leads on EN Wikipedia (5.361), Code (4.280), and Mixed compression (**4.212**), ties Qwen3 on ZH Wikipedia, and runs **3.9×** faster than `o200k_base` single-threaded (**14.6×** on zero-copy ZH batch). Domain-matched 100k BytePiece reaches **5.561** mixed compression (10 GB 200k: **6.189**), showing domain-matched training beats scaling up a generic vocabulary alone.
 
 ---
 
@@ -363,7 +363,7 @@ Throughput differences across domains are governed by **Trie probes per byte** a
 
 **27.1%** of bytes in the code eval set are whitespace (indentation and newlines), and identifiers sit tightly against operators:
 - **Regex / whitespace pre-tokenization boundaries**: HF BPE's GPT-2 regex splits letters, digits, punctuation (including `_`), and whitespace so `__init__`, `self.`, and `=None` cannot merge across classes; default SP maps spaces to `▁`, splitting 12-space indents into 12 `▁` tokens. Over the first 200 code files, **pure-whitespace token share under default splits** is **38.7%** (SP-BPE), **42.5%** (SP-Unigram), and **9.1%** (HF-BPE), vs. just **7.9%** for BytePiece.
-- **Cross-boundary & cross-line atomic pieces**: With no pre-tokenization and no hard newline boundary, structures like `:\n    ` and `\n    return ` merge directly; at 300 MB / 900 MB, BytePiece leads tuned `SP-BPE-Raw` on both Code compression (`5.385 / 6.057`) and Code BPB (**`2.4661`** at 96 MB, **`2.2880`** at 900 MB).
+- **Cross-boundary & cross-line atomic pieces**: With no pre-tokenization and no hard newline boundary, structures like `:\n    ` and `\n    return ` merge directly; at 300 MB / 900 MB, BytePiece leads tuned `SP-BPE-Raw` on both Code compression (`5.384 / 6.066`) and Code BPB (**`2.4623`** at 96 MB, **`2.2861`** at 900 MB).
 
 ---
 

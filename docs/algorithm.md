@@ -148,7 +148,7 @@ $$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \del
 
 #### 为什么需要高阶指标 $`\text{BPB-}n`$ 与 $`\text{BPB-}\infty`$
 
-等权压缩率（`B/Tok`）和 1 阶交叉熵（$`\text{BPB-1}`$）都假设相邻 token 相互独立，但下游自回归大语言模型（LLM）优化的是**给定前文上下文的下一个 token 条件概率**。为了在不训练完整神经网络的前提下衡量词表与下游 LLM 目标的契合度，我们引入高阶条件交叉熵 $`\text{BPB-}n`$（Bits Per Byte at order $`n`$）：
+压缩率（`B/Tok`）和 1 阶交叉熵（$`\text{BPB-1}`$）都假设相邻 token 相互独立，但下游自回归大语言模型（LLM）优化的是**给定前文上下文的下一个 token 条件概率**。为了在不训练完整神经网络的前提下衡量词表与下游 LLM 目标的契合度，我们引入高阶条件交叉熵 $`\text{BPB-}n`$（Bits Per Byte at order $`n`$）：
 
 设分词器 $`\tau`$ 将每篇文档 $`d`$（原始 UTF-8 字节长度为 $`L_d`$）确定性地切分为 token 序列 $`(x_1, x_2, \dots, x_{T_d})`$。先用 $`\tau`$ 对训练集分词，在其 token 序列上拟合一个词级 $`n`$-gram 统计语言模型 $`P^{(n)}`$（BytePiece 采用 [`any-gram`](https://github.com/bojone/any-gram) 的 Shrinkage-MKN 模型——一种能对任意长度低频上下文做自动平滑回退的统计语言模型），再在留出测试集上计算每字节平均条件负对数似然（单位：bit/byte）：
 

@@ -5,6 +5,7 @@ Blogs:
 - https://kexue.fm/archives/9752
 """
 
+from pathlib import Path
 import sys
 from setuptools import setup, find_packages, Extension
 
@@ -15,16 +16,34 @@ else:
     extra_compile_args = ['-O3', '-std=c++17', '-pthread']
     extra_link_args = ['-pthread']
 
+README = (Path(__file__).resolve().parent / 'README_en.md').read_text(encoding='utf-8')
+
 setup(name='bytepiece',
       version='1.0.0',
       python_requires='>=3.8',
-      description='Smarter Byte-based Tokenizer',
-      long_description=open('README_en.md', encoding='utf-8').read(),
+      description='Pure byte-based any-order minimum-entropy tokenizer',
+      long_description=README,
       long_description_content_type='text/markdown',
       license='Apache License 2.0',
       url='https://github.com/bojone/bytepiece',
+      project_urls={
+          'Homepage': 'https://github.com/bojone/bytepiece',
+          'Repository': 'https://github.com/bojone/bytepiece',
+          'Documentation': 'https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md',
+          'Bug Tracker': 'https://github.com/bojone/bytepiece/issues',
+      },
       author='bojone',
       author_email='bojone@spaces.ac.cn',
+      classifiers=[
+          'Development Status :: 5 - Production/Stable',
+          'Intended Audience :: Developers',
+          'Intended Audience :: Science/Research',
+          'License :: OSI Approved :: Apache Software License',
+          'Programming Language :: C++',
+          'Programming Language :: Python :: 3',
+          'Topic :: Scientific/Engineering :: Artificial Intelligence',
+          'Topic :: Text Processing :: Linguistic',
+      ],
       install_requires=['numpy'],
       packages=find_packages(),
       ext_modules=[
