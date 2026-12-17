@@ -88,7 +88,7 @@ std::reverse(out.begin() + old_size, out.end());
   - `atomic=True, special=False`：领域原子词（原子匹配，解码保留）；
   - `atomic=False, special=True`：纯结构控制符（不进匹配 Trie，零开销且无法被文本注入，仅按 ID 程序插入）。
   只有 `atomic=True` 的符号进入 `special_trie` 并标记 `special_first_byte[256]`，因此未注册原子符号时没有任何额外开销。当所有原子符号共享同一首字节（如 `<s>`、`<|im_start|>` 均为 `<`，即 `special_first_count == 1`）时，预扫描直接调用标准库 `memchr`（底层为 SIMD 实现）跳跃到候选位置，消除逐字节函数调用开销。注册时在 C++ 层前置校验 ID 冲突（禁止覆写普通词片、禁止占用非同名内置 `0/1/2`、禁止多符号共享 ID），校验失败不改变现有状态。`allowed_special` / `disallowed_special` 掩码通过 `added_str2idx` 映射表按符号名下标索引；黑名单命中时通过 `EncodeError` 回传具体符号 ID 与字节偏移，批量编码记录最小失败下标，报错信息可直接定位到语料行。
-- **批量调度与解码快路径**：`encode_batch` / `encode_batch_flat` 复用 `thread_local` 结果向量容量，并在派生工作线程前取出裸指针按值捕获（避免 `thread_local` 变量在 lambda 中解析为子线程自身实例）；实际线程数按总字节数 `min(want_threads, total_bytes / 16384 + 1)` 自适应收敛，小批量不产生空转线程开销。`decode` 使用 `PySequence_Fast` 直读列表/元组底层指针（仍兼容任意可迭代对象），配合 `reserve` 一次分配拼接，省去逐 token 创建迭代器与临时 `PyLong` 的开销。
+- **批量调度与解码快路径**：`encode_batch` / `encode_batch_flat` 复用 `thread_local` 结果向量容量，并在派生工作线程前取出裸指针按值捕获（避免 `thread_local` 变量在 lambda 中解析为子线程自身实例）；实际线程数按总字节数 `min(want_threads, total_bytes / 16384 + 1)` 自适应收敛，小批量不产生空转线程开销。`decode` / `decode_batch` 对一维连续原生整数缓冲区（NumPy `int32`/`int64`/`uint32`/`uint64`、`array.array`、`memoryview`）经 `PyObject_GetBuffer` 走零拷贝 `decode_typed<T>` 快速通道（`int32` 提速 4.2×）；其余输入使用 `PySequence_Fast` 直读列表/元组底层指针（仍兼容任意可迭代对象），配合 `reserve` 一次分配拼接，省去逐 token 创建迭代器与临时 `PyLong` 的开销。
 
 ### 4. 二进制格式、惰性构建与 mmap
 
@@ -146,7 +146,7 @@ std::reverse(out.begin() + old_size, out.end());
 | 组件 | 位置 | 实现要点 |
 | :--- | :--- | :--- |
 | `_Options` / `_pack_output` | `tokenizer.py` | 数据类统一吸收截断、填充、张量等 12 个选项；`_pack_output` 统一输出 tuple / dict / NumPy / PyTorch |
-| Offset Mapping | `tokenizer.py` | C++ 记录字节区间；`_byte_offsets_to_char_offsets` 用 `cumsum` 向量化映射到字符下标，NFC 改变文本时用 `_align_nfc_chars` 对齐原串 |
+| Offset Mapping | `tokenizer.py` / `_core.cpp` | C++ 记录字节区间；纯 `return_offsets=True` 且 NFC 未改文本时由 C++ `to_char_offsets` 原地换算字符下标（32 线程提速 2.7×），NFC 改变文本时 C++ 返回 `NotImplemented` 回退 `_align_nfc_chars` 对齐原串，其余场景经 `_byte_offsets_to_char_offsets` 向量化映射 |
 | `AddedToken` / `add_tokens` / `add_special_tokens` | `pipeline.py` / `tokenizer.py` | 统一入口支持列表自动分配 ID 或字典指定 ID；`atomic × special` 正交控制匹配与解码行为 |
 | `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` 仅封装随管线变化的 `ids`、`type_ids`、`offsets`（支持切片与 `padded`），`attention_mask` 在输出边界按需生成；`TemplateProcessor` 预编译模板步骤并拼装双句 |
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |

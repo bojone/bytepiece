@@ -92,7 +92,7 @@ $$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `max_vocab_size` | `10000`* | 词表上限 $`K`$（不等式约束 $`\lvert V \rvert \le K`$）；传列表（如 `[50000, 100000]`）可按传入顺序一次导出多个尺寸，每一档均与单独训练严格逐位一致。仅指定 `min_compression` 时默认不设显式词表上限（受引擎结构上限 $`2^{20} - 1`$ 约束） |
-| `min_compression` | `None` | 目标最小训练压缩率 $`C`$（UTF-8 bytes/token，须 $`\ge 1.0`$，可传列表多档导出）。单独指定时在满足 $`\text{B/Tok} \ge C`$ 下最小化 $`\text{BPB-}n`$ 并自动确定最优词表大小；与 `max_vocab_size` 同时指定时施加双约束（冲突时优先保 $`\lvert V \rvert \le K`$ 并最大化压缩率） |
+| `min_compression` | `None` | 目标最小训练压缩率 $`C`$（UTF-8 bytes/token，须 $`\ge 1.0`$，可传列表多档导出）。单独指定时在满足 $`B/\text{tok}(V) \geq C`$ 下最小化 $`\text{BPB-}n`$ 并自动确定最优词表大小；与 `max_vocab_size` 同时指定时施加双约束（冲突时优先保 $`\lvert V \rvert \le K`$ 并最大化压缩率） |
 | `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符（开启后 LOO 统计以非数字片段为边界） |
 | `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode（不会切出半个汉字或非法字节片段） |
@@ -152,7 +152,7 @@ assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 | :--- | :--- | :--- |
 | 极速训练、最高压缩率、零额外依赖 | `Trainer(max_vocab_size=64000)` | 默认 `order=1`，在 $`\lvert V \rvert \le K`$ 下最小化 $`\text{BPB-1}`$ 并自动去除单文档过拟合词 |
 | 面向下游大语言模型、追求最低高阶 BPB | `Trainer(max_vocab_size=64000, order='inf')` | 自动清除割裂上下文共享的过度粘连长词，词表自然收敛至 $`\lvert V \rvert \le K`$ 内的最优子集 |
-| 固定训练压缩率（对齐 LLM token 算力预算） | `Trainer(min_compression=4.0, order='inf')` | 在满足 $`\text{B/Tok} \ge C`$ 下最小化高阶 BPB 并自动确定词表大小，可再加 `max_vocab_size` 施加双约束 |
+| 固定训练压缩率（对齐 LLM token 算力预算） | `Trainer(min_compression=4.0, order='inf')` | 在满足 $`B/\text{tok}(V) \geq C`$ 下最小化高阶 BPB 并自动确定词表大小，可再加 `max_vocab_size` 施加双约束 |
 
 无论选择哪种模式，最终产出的都是标准的 BytePiece Unigram 分词器，推理速度、文件格式与完美采样完全一致（数学原理见 [algorithm.md](algorithm.md) 第 3 节）。
 

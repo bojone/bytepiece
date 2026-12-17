@@ -39,7 +39,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 ## 算法原理
 
 - **Grow 阶段**：落地[《最小熵原理（二）：“当机立断”之词库构建》](https://kexue.fm/archives/5476)中的局部最小熵合并准则——从 256 个单字节起步，每轮用当前词表对全语料做全局最优 Viterbi 切分，按合并后熵损（天然包含“频次 × 互信息”双重门控）批量并入最优新词，并在 `ensure_unicode=True` 时保证多字节字符合法闭合、不产生跨字符残片。相比经典 BPE 的数万次串行单步合并，本算法仅需十几轮满核只读扫描且不维护倒排位置索引，在无预切分字节流上速度领先约一个数量级、内存仅为十分之一左右。
-- **Prune 阶段**：词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合词，在统一约束 $`|V| \le K,\; \text{B/Tok} \ge C`$ 下求解最优词表——默认 `order=1` 零外部依赖优化 $`\text{BPB-1}`$；指定 `order >= 2` 或 `'inf'` 时经 [`any-gram`](https://github.com/bojone/any-gram) 直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，最后自动清理不会被切出的死词。
+- **Prune 阶段**：词表越过目标门槛后，按文档级留一法（LOO）删除熵损精准清理过渡碎片与过拟合词，在统一约束 $`|V| \leq K,\; B/\text{tok}(V) \geq C`$ 下求解最优词表——默认 `order=1` 零外部依赖优化 $`\text{BPB-1}`$；指定 `order >= 2` 或 `'inf'` 时经 [`any-gram`](https://github.com/bojone/any-gram) 直接优化高阶条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$，最后自动清理不会被切出的死词。
 - **分词与随机采样**：确定性分词采用全局最优 Unigram Viterbi 路径；随机分词采用线性复杂度的精确后验完美采样。完整数学推导详见[算法数学原理](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md)，代码剖析见[代码实现解析](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)。
 
 **延伸阅读（作者博客）**：

@@ -126,7 +126,7 @@ To demonstrate the **rank divergence between 1st-order metrics (`B/Tok`, $`\text
 
 #### Fixed Minimum Compression with Automatic Vocabulary Size (`min_compression`, 300 MB / 900 MB)
 
-Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ once $`\text{B/Tok} \ge C`$ is crossed, grows 2 extra rounds after the inflection point, and prunes via the branchless KKT solver to solve $`\min_V \text{BPB-}n(V) \;\text{s.t.}\; B/\text{tok}(V) \ge C`$ directly across all orders (or combine with `max_vocab_size` for dual constraints):
+Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ once $`B/\text{tok}(V) \geq C`$ is crossed, grows 2 extra rounds after the inflection point, and prunes via the branchless KKT solver to solve $`\min_V \text{BPB-}n(V) \;\text{s.t.}\; B/\text{tok}(V) \geq C`$ directly across all orders (or combine with `max_vocab_size` for dual constraints):
 
 | Scale (32T) | Configuration | Train Time | Auto Vocab $`V^\ast`$ | Train B/Tok | Held-out B/Tok↑ | BPB-1↓ | BPB-3↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

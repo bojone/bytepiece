@@ -9,10 +9,10 @@
 ## [1.0.0] - 2026-12-16
 
 ### 算法与训练引擎
-- **新增全阶统一文档级 LOO 剪枝与固定最小压缩率约束（`Trainer(order=..., min_compression=...)`）**：将词表上限 `max_vocab_size`（$`|V| \le K`$）与训练最小压缩率 `min_compression`（$`\text{B/Tok} \ge C`$）统一为同一条纯不等式优化目标 $`\min_V \text{BPB-}n(V)`$，全阶（$`1 \le n \le \infty`$）共用唯一 KKT 一维对偶求解器 `solve_prune` 与现成 Trie 嵌套裂变保守上界 `eval_nested_inc`（零启发式过冲魔数，统一引擎硬件上限 $`2^{20} - 1`$；原理见 [algorithm.md](algorithm.md) 3.4～3.5 节）：
+- **新增全阶统一文档级 LOO 剪枝与固定最小压缩率约束（`Trainer(order=..., min_compression=...)`）**：将词表上限 `max_vocab_size`（$`|V| \leq K`$）与训练最小压缩率 `min_compression`（$`B/\text{tok}(V) \geq C`$）统一为同一条纯不等式优化目标 $`\min_V \text{BPB-}n(V)`$，全阶（$`1 \le n \le \infty`$）共用唯一 KKT 一维对偶求解器 `solve_prune` 与现成 Trie 嵌套裂变保守上界 `eval_nested_inc`（零启发式过冲魔数，统一引擎硬件上限 $`2^{20} - 1`$；原理见 [algorithm.md](algorithm.md) 3.4～3.5 节）：
   - **1 阶文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$，零外部依赖）**：在精确全局 1 阶重归一化闭式中引入单遍自洽直方图流式算得的文档级 LOO 修正 $`\delta\Phi(w) = \min(0,\, \Phi_{\text{LOO}}(w) - f_0\ln f_0)`$，自动清掉单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新 1 阶留出集 `B/Tok` 与 $`\text{BPB-1}`$（900 MB 64k 达 `4.985 B/Tok` / `2.7346 BPB-1`）；
   - **高阶 2 轮等分约束剪枝（可选依赖 `any-gram>=0.1.3`）**：复用 1 阶快速 Grow 阶段，2 轮等分闭环经 `any-gram` 文档级 LOO 删词微扰清光有害粘连词；在 300 MB（$`\le 32\text{k}`$）/ 900 MB（$`\le 64\text{k}`$）上分别将混合 $`\text{BPB-}\infty`$ 较 `order=1` 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）；
-  - **固定最小压缩率自动定词表与双约束**：仅传 `min_compression=C` 时，全阶统一在跨过 $`\text{B/Tok} \ge C`$ 后监测留一目标 $`\mathrm{NLL}_{n,\text{LOO}}`$ 恶化拐点，再多生长 2 轮并经无分支 2 轮等分 KKT 剪枝自动确定最优词表大小 $`V^\ast`$（300 MB $`C=4.0`$ 下 `order=1/3/6/'inf'` 各自拿下对应阶最低 BPB；900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，实际训练 `4.048` / 留出集 `3.878 B/Tok`，达 **`1.6472` BPB-6 / `1.6257` BPB-$`\infty`$**，以约一半词表全面领先所有第三方 64k 分词库与 200k `tiktoken`）；与 `max_vocab_size` 同时传入施加双约束（冲突时优先保 $`|V| \le K`$ 并最大化压缩率）。支持单/多档沿途导出（各档与单训逐位一致），最终产物仍是标准 BytePiece Unigram 模型，推理速度、文件格式与完美采样完全不变。
+  - **固定最小压缩率自动定词表与双约束**：仅传 `min_compression=C` 时，全阶统一在跨过 $`B/\text{tok}(V) \geq C`$ 后监测留一目标 $`\mathrm{NLL}_{n,\text{LOO}}`$ 恶化拐点，再多生长 2 轮并经无分支 2 轮等分 KKT 剪枝自动确定最优词表大小 $`V^\ast`$（300 MB $`C=4.0`$ 下 `order=1/3/6/'inf'` 各自拿下对应阶最低 BPB；900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，实际训练 `4.048` / 留出集 `3.878 B/Tok`，达 **`1.6472` BPB-6 / `1.6257` BPB-$`\infty`$**，以约一半词表全面领先所有第三方 64k 分词库与 200k `tiktoken`）；与 `max_vocab_size` 同时传入施加双约束（冲突时优先保 $`|V| \leq K`$ 并最大化压缩率）。支持单/多档沿途导出（各档与单训逐位一致），最终产物仍是标准 BytePiece Unigram 模型，推理速度、文件格式与完美采样完全不变。
 
 ### 正确性加固、性能与工程打磨
 - **全面边界修复**：修复 `CoreTokenizer.decode` / `decode_batch` 忽略位置参数的偏移缺陷；`unigram_decode` 跳过不可达死状态并加固超长词表非末窗回退；`encode_stream` 流式模式按单调 `batch_idx` 归并消除线程顺序竞态，并将迭代器异常与临时文件 `pread` 错误严格向上传播；`_core.train` 校验 `anygram_config` 合法性；`Tokenizer` 拒绝将 `bool` 作为合法整数词频；修复无缓存环境下 `tests/test_regression.py` 回退分支残留已移除参数 `min_count` 的问题。
@@ -26,7 +26,7 @@
 ## [0.9.4] - 2026-12-14
 
 ### 算法与训练引擎（重大升级）
-- **正式移除 BNLM，切换为确定性自底向上最小熵合并 + Grow-and-Trim 引擎**：彻底删除历史 BNLM 6-gram 哈希表、预切分、边界校准与双向融合代码，回归并工程化局部最小熵合并准则——从 256 个单字节起步，经多轮满核流式单遍 Viterbi 解码与精确一元 NLL 下降量 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ 沿无截断 $`1.5\times`$ 几何轨迹生长，在首个满足 $`|V| \ge 1.5 K`$ 的生长节点经精确删除熵损 `cpp_prune` 清理过渡残片并导出目标词表（原理见 [algorithm.md](algorithm.md) 第 3 节）：
+- **正式移除 BNLM，切换为自下向上 Grow-and-Prune 最小熵训练引擎**：彻底删除历史 BNLM 6-gram 哈希表、预切分、边界校准与双向融合代码，回归并工程化局部最小熵合并准则——从 256 个单字节起步，经多轮满核流式单遍 Viterbi 解码与 1 阶合并熵损 $`\Delta\mathrm{NLL}_{\text{merge}}(u, v)`$ 沿无截断 $`1.5\times`$ 几何轨迹生长，在首个满足 $`|V| \ge 1.5 K`$ 的生长节点经精确删除熵损 `cpp_prune` 清理过渡残片并导出目标词表（原理见 [algorithm.md](algorithm.md) 第 3 节）：
   - **单多档严格逐位一致（零额外扫描）**：多档导出（如 `[200k, 150k, 100k, 50k]`）在主线沿途跨过各 $`1.5 K_i`$ 节点时直接复用本轮已算出的精确全语料 Viterbi 频次分叉精剪，不增加任何全语料扫描，且每一档与各自单独训练 100% 逐位一致。
   - **四维全规模全面反超 `0.9.3`**：在 96 MB（50k）/ 300 MB（50k）/ 900 MB（100k）三个规模上，32 线程训练耗时降至 **`3.12s / 6.86s / 24.27s`**（64 线程 900 MB 仅 **`18.65s`**），峰值内存降至 **`0.61 / 1.07 / 2.46 GB`**；混合压缩率 `B/Tok` 跃升至 **`4.864 / 4.925 / 5.550`**（300 MB 与 900 MB 双双反超调优版 `SP-BPE-Raw` 的 `4.904 / 5.544`）；混合 `BPB` 刷新至 **`2.7277 / 2.7074 / 2.5407`**。在 **10 GB** 语料上一次训练导出 `200k / 150k / 100k / 50k` 四档仅需 **`213.9s / 6.19 GB`**（较 `0.9.2` 省 81.6% 内存），四档混合 `B/Tok` 与 `BPB` 分别达 **`6.191 / 5.898 / 5.540 / 4.927`** 与 **`2.4268 / 2.4778 / 2.5554 / 2.7223`**。
   - **推理回溯加速**：`unigram_decode` 对常规长度文本（$`n \le 65536`$）直接通过 `best_node` O(1) 回溯免重走 Trie，单线程/32 线程推理吞吐额外提升 **6%～9%**（超长单文本仍自动切回 1 字节 `best_len` 保护内存）。
@@ -89,7 +89,7 @@
   - **跨模型解析校准**：先运行经典两遍 BNLM 并剪出最大目标尺寸的初版 Unigram 词表 $`V_0`$，在 $`V_0`$ 上直接解析估计带 Dirichlet 先验的 BOW 分布与**层级后缀回退平滑**的 EOW 概率 $`q(h)`$（无需额外扫描语料，避免首轮碎片自举的正反馈偏差），随后进行第 3 遍重切分生成高质量候选池；
   - **压缩率与 BPB 同步大幅改善**（开源留出集，对比 `0.8.3`）：96 MB（50k）混合 `BPB` **2.9629 → 2.7987（-5.54%）**、混合 `B/Tok` **4.365 → 4.627（+6.0%）**；300 MB（50k）`BPB` **2.8943 → 2.7657（-4.44%）**；900 MB（100k）`BPB` **2.7904 → 2.6254（-5.91%）**、`B/Tok` **4.923 → 5.251（+6.67%）**；32 MB 非维基单域语料（中/英/日/俄/数学/竞赛代码）`BPB` 下降 **7%～17%**、压缩率提升 **11%～26%**，彻底解决单域语料“词表长不满”短板（如竞赛代码长满 50k，`B/Tok` **5.21 → 6.55**）；10 GB 四档（50k～200k）`BPB` 分别下降 **2.29% / 3.91% / 4.79% / 5.58%**（200k 达 **2.4954**，压缩率 **5.558 → 5.837**）；
   - **训练开销与推理零改动**：96 MB 训练 **6.66 秒**（峰值内存 **910 MB**）；支持以最大档词表校准一次后一键导出多尺寸词表（96 MB / 300 MB 导出 50k 仅损失 0.15%～0.22% BPB）；最终模型仍为纯 Unigram 词表，推理速度、模型格式与完美采样完全不变；传入 `boundary_calibration=False` 时与 `0.8.3` 训练结果逐位一致。
-  - **SP 基线公平性扩展（默认配置与压缩调优并列对比）**：经超参消融排查，`docs/run_benchmark.py` 默认同时评测 SP **默认切分配置**（`sp_unigram_default` / `sp_bpe_default` / `sp_bpe_raw_default`）与**压缩调优配置**（`sp_unigram` / `sp_bpe` / `sp_bpe_raw`，启用 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`）。压缩调优使 SP-BPE 混合压缩率提升 31%、SP-Unigram 提升 36%；调优后 SP-BPE-Raw 在等权压缩率上反超 BytePiece（96 MB `4.892 vs 4.627`），SP-Unigram 在单域小语料 BPB 上领先；BytePiece `0.9.0` 在 96 MB～900 MB 混合语料上保持**混合 BPB 第一（`2.7987 / 2.7657 / 2.6254`）**，且训练比调优 SP-Unigram 快 **12.4～21.9 倍**、峰值内存低 1.5～6.8 GB。
+  - **SP 基线公平性扩展（默认配置与压缩调优并列对比）**：经超参消融排查，`docs/run_benchmark.py` 默认同时评测 SP **默认切分配置**（`sp_unigram_default` / `sp_bpe_default` / `sp_bpe_raw_default`）与**压缩调优配置**（`sp_unigram` / `sp_bpe` / `sp_bpe_raw`，启用 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`）。压缩调优使 SP-BPE 混合压缩率提升 31%、SP-Unigram 提升 36%；调优后 SP-BPE-Raw 在混合压缩率上反超 BytePiece（96 MB `4.892 vs 4.627`），SP-Unigram 在单域小语料 BPB 上领先；BytePiece `0.9.0` 在 96 MB～900 MB 混合语料上保持**混合 BPB 第一（`2.7987 / 2.7657 / 2.6254`）**，且训练比调优 SP-Unigram 快 **12.4～21.9 倍**、峰值内存低 1.5～6.8 GB。
 
 ### API 精简与职责归位（破坏性变更）
 - **`Trainer` 直接返回 `Tokenizer`**：`Trainer.train()` 不再缓存中间词频字典 `trainer.pieces`，而是直接返回训练好的 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`，同时存于 `trainer.tokenizers`）；移除 `Trainer.to_tokenizer()`、`Trainer.save()` 与 `Trainer.dump()`。
@@ -111,7 +111,7 @@
 - **词表截断升级为“精确删除熵损”准则（$`\Delta\mathrm{NLL}`$）**：去冗后超出 `max_vocab_size` 的截断不再按裸频次一刀切，而是对每个候选词在禁用自身整词边的约束下求最优替代切分，精确计算删除该词（含子词频次转移与全局重归一化）导致的总 NLL 增量 $`\Delta\mathrm{NLL}(w)`$，按收益降序分 4 轮几何步长截断并逐轮回收频次：
   - **BPB 全规模下降**：96 MB（50k）混合 BPB **2.9798 → 2.9629（-0.57%）**；300 MB（50k）**2.9311 → 2.8943（-1.26%）**；900 MB（100k）**2.8069 → 2.7904（-0.59%）**；10 GB 50k～200k 四档分别下降 **2.21% / 1.48% / 1.13% / 0.91%**（50k 达 **2.8103**），中、英、代码三域全部同步改善；
   - **槽位利用率与耗时**：分轮回收消除了连带冗余，各档实际词表精确用满（如 50,000 / 100,000）；96 MB 训练 **3.14 秒**（峰值内存 **957 MB**），300 MB **7.82 秒**，900 MB **22.65 秒**；
-  - **指标权衡说明**：该准则以最小化 BPB 为最高优先级，会让少量名额从“子词极便宜的短符号对”（如 `'= '`）转向“子词较贵的长词”，因此等权压缩率（`B/Tok`）较 `0.8.2` 略有回调（96 MB 混合 4.467 → 4.365，900 MB 5.019 → 4.923），仍显著高于所有对比基线；
+  - **指标权衡说明**：该准则以最小化 BPB 为最高优先级，会让少量名额从“子词极便宜的短符号对”（如 `'= '`）转向“子词较贵的长词”，因此压缩率（`B/Tok`）较 `0.8.2` 略有回调（96 MB 混合 4.467 → 4.365，900 MB 5.019 → 4.923），仍显著高于所有对比基线；
   - **回归锚点修正**：更正 `test_regression.py` 旧词表推理锚点 `LEGACY_SHA256`（`0.8.2` 中间提交误记为 `std::log` 路径哈希，现恢复为 JSON 加载 `np.log` 路径的 `477be14c...`，仅差 `ppp` 1 ULP 平局）。
 
 ### 优化与简化
@@ -119,7 +119,7 @@
 - **测试自包含与交叉验证**：`test_special_fix.py` 移除无断言的 `tiktoken` 打印对照；`test_audit_round2.py` 新增精确删除熵损的纯 Python 数学参考实现逐位对照（覆盖重复子词、`target+1` 边界、超长词与多档导出）。
 
 ### 评测体系与文档
-- **确立压缩率 + `BPB` 双指标评测标准**：等权压缩率统一以 **`B/Tok`（Bytes-Per-Token，越高越好）** 为表头单位，并新增交叉熵码长 **`BPB`（Bits-Per-Byte，表头单位 `Bit/B`，$`-\frac{1}{L}\sum_i \log_2 p(w_i)`$，越低越好）**。`docs/run_benchmark.py` 对所有可训练模型（Unigram 与 BPE）自动输出留出集压缩率与 BPB（随机采样模式不计 BPB；无公开训练语料的 `tiktoken` 仅评压缩率）：
+- **确立压缩率 + `BPB` 双指标评测标准**：压缩率统一以 **`B/Tok`（Bytes-Per-Token，越高越好）** 为表头单位，并新增交叉熵码长 **`BPB`（Bits-Per-Byte，表头单位 `Bit/B`，$`-\frac{1}{L}\sum_i \log_2 p(w_i)`$，越低越好）**。`docs/run_benchmark.py` 对所有可训练模型（Unigram 与 BPE）自动输出留出集压缩率与 BPB（随机采样模式不计 BPB；无公开训练语料的 `tiktoken` 仅评压缩率）：
   - **Unigram 模型**：读取生成对数概率，剔除哨兵分数为 `0.0` 的特殊 token 与 SP `<0xXX>` 占位符后统一做 $`\ln Z`$ 重归一化（消除 SP/HF 剪枝截断后的未归一化惩罚），并严格对齐 SP 内部 `<unk>` 逐字符代价；
   - **BPE 模型**（`sp_bpe`、`sp_bpe_raw`、`hf_bpe`）：训练计时外扫描训练集拟合 token 分词频次（一阶经验熵），对零频次“幽灵 token”施加 `min_logprob - 10` 惩罚并输出诊断统计；
 - `benchmarks` 与 `README` 中英文档全面接入双指标对比（含 BPE 与 Unigram 的压缩率/BPB 背离分析、英文排名反转分析）、10 GB 语料 50k～200k 词表规模效应、900 MB 保留 `\n` 的公平 SP BPB 数据，以及开放词表 `<unk>` 与归一化敏感度审计（`algorithm` 同步补充字节级闭合概率模型说明）。

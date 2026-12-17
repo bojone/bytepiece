@@ -126,7 +126,7 @@ python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytep
 
 #### 固定最小压缩率自动定词表（`min_compression`，300 MB / 900 MB 实测）
 
-通过 `Trainer(min_compression=C, order=...)`（不设 `max_vocab_size`），全阶统一在跨过 $`\text{B/Tok} \ge C`$ 后自动监测留一 $`\mathrm{NLL}_{n,\text{LOO}}`$ 恶化拐点并多长 2 轮进入剪枝，真正求解 $`\min_V \text{BPB-}n(V) \;\text{s.t.}\; B/\text{tok}(V) \ge C`$（亦可与 `max_vocab_size` 组合为双约束）：
+通过 `Trainer(min_compression=C, order=...)`（不设 `max_vocab_size`），全阶统一在跨过 $`B/\text{tok}(V) \geq C`$ 后自动监测留一 $`\mathrm{NLL}_{n,\text{LOO}}`$ 恶化拐点并多长 2 轮进入剪枝，真正求解 $`\min_V \text{BPB-}n(V) \;\text{s.t.}\; B/\text{tok}(V) \geq C`$（亦可与 `max_vocab_size` 组合为双约束）：
 
 | 规模（32T） | 配置 | 训练耗时 | 自动词表 $`V^\ast`$ | 实际训练 B/Tok | 留出集 B/Tok↑ | BPB-1↓ | BPB-3↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

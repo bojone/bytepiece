@@ -95,7 +95,7 @@ where $`\mathrm{PMI}(u, v) = \ln \frac{p(u, v)}{p(u)\, p(v)} = \ln \frac{f \cdot
 
 ### 3.2 Grow Phase Procedure: Geometric Batch Growth & 6-State UTF-8 Valid-Prefix Gating
 
-Let $`K_1, K_2, \dots`$ be the requested piece budgets (after reserving `<pad>`, `<bos>`, `<eos>`, and any training-time special tokens), with per-tier overshoot thresholds $`K_{\text{grow}, i} = \lceil 1.5 K_i \rceil`$ (pure single-byte tiers $`K_i \le 256`$ export directly from Round 0 single-byte counts) and maximum threshold $`K_{\text{grow}} = \max_i K_{\text{grow}, i}`$. Training grows $`V_0`$ along the fixed $`1.5\times`$ geometric trajectory (without clamping step sizes to any intermediate $`K_i`$) until $`|V_t| \ge K_{\text{grow}}`$:
+Let $`K_1, K_2, \dots`$ be the requested piece budgets (after reserving `<pad>`, `<bos>`, `<eos>`, and any training-time special tokens), with per-tier overshoot thresholds $`K_{\text{grow}, i} = \lceil 1.5 K_i \rceil`$ (pure single-byte tiers $`K_i \le 256`$ export directly from Round 0 single-byte counts) and maximum threshold $`K_{\text{grow}} = \max_i K_{\text{grow}, i}`$. Training grows $`V_0`$ along the fixed $`1.5\times`$ geometric trajectory (without clamping step sizes to any intermediate $`K_i`$) until $`|V_r| \ge K_{\text{grow}}`$:
 
 1. **Round 0 (dense 256-byte pass)**: Skips Viterbi completely; a single pass over raw bytes populates a dense $`256 \times 256`$ pair table, scores $`\Delta\mathrm{NLL}_{\text{merge}}`$, and adds the top 256 pairs (reaching 512 pieces).
 2. **Round $`r`$ ($`|V_r| < K_{\text{grow}}`$, geometric step $`g = 1.5`$):**
@@ -123,7 +123,7 @@ To catch both cleanly, the Prune phase uses **document-level leave-one-out (LOO)
 - For common words spread across many documents, $`C_w - C_{d,w} \approx C_w`$ and scores barely change;
 - For single-document boilerplate, $`C_w - C_{d,w} = 0`$, causing its LOO probability to collapse and immediately flagging it for removal.
 
-At the **first geometric milestone satisfying $`|V_t| \ge \lceil 1.5 K_i \rceil`$** (multi-tier training `[200k, 150k, 100k, 50k]` simply forks on the fly at each crossed milestone, guaranteeing 100% bit-exact parity with standalone training at zero extra scan cost), pruning alternates two steps:
+At the **first geometric milestone satisfying $`|V_r| \ge K_{\text{grow}, i}`$** (multi-tier training `[200k, 150k, 100k, 50k]` simply forks on the fly at each crossed milestone, guaranteeing 100% bit-exact parity with standalone training at zero extra scan cost), pruning alternates two steps:
 
 1. **Dead-piece elimination (`drop_dead`)**: Build the Unigram model $`s(w) = \ln(C_w / T)`$ over $`V`$ and Viterbi-decode each piece itself; any $`w`$ whose optimal split is not itself (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) > p(w)`$) can never be emitted in any text, so it is removed with its count redistributed along its optimal split until convergence.
 2. **Deletion-loss pruning ($`|V| \to K`$)**: Measure how much global NLL increases when deleting a multi-byte piece $`w`$ (higher loss means a more valuable piece; negative loss means deleting $`w`$ directly lowers LOO cross-entropy).
@@ -142,7 +142,7 @@ Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed 
 
 $$\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) = C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) + \big[T + (k - 1) C_w\big]\ln\left(1 + \frac{(k - 1) C_w}{\tilde{T}}\right) - \sum_{u} \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]$$
 
-All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| > K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributes counts, removes dead pieces, and runs up to 2 equally split constrained cleanup rounds to clear any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$.
+All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| > K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributing counts and removing dead pieces; once $`|V| \le K`$, it runs up to 2 equally split constrained cleanup rounds to clear any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) < 0`$.
 
 ### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & High-Order LOO Perturbation
 
@@ -177,7 +177,7 @@ $$\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) = -\sum_{t:\, x_t = w} \Big(\underbra
 
 In LLM training, practitioners care not only about predictability ($`\text{BPB-}n`$), but also about the **vocabulary cap** $`K`$ (embedding table size) and **minimum training compression** $`C`$ (`min_compression`, in UTF-8 bytes/token, which directly caps the total training token budget and compute cost). BytePiece unifies both requirements into one inequality-constrained optimization problem:
 
-$$\min_{V}\; \text{BPB-}n(V) \qquad \text{s.t.}\quad |V| \le K,\quad \text{B/Tok}(V) \ge C$$
+$$\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C$$
 
 Let $`T_0`$ be the total corpus token count under candidate vocabulary $`V_0`$, and let $`w_1, \dots, w_M`$ be the multi-byte candidate pieces. Introduce binary variables $`x_i \in \{0, 1\}`$ ($`x_i = 1`$ deletes $`w_i`$), deletion losses $`\Delta_i = \Delta\mathrm{NLL}^{(n)}_{\text{del}}(w_i)`$, and 1st-order token increases $`\delta_i = (k_i - 1) C_{w_i}`$. For any deletion subset $`S \subseteq \{1, \dots, M\}`$, define $`\Delta(S) = \sum_{i \in S} \Delta_i`$ and $`T(S) = \sum_{i \in S} \delta_i`$. The task is to minimize $`\Delta(S)`$ while deleting at least $`D = \max(0,\, |V_0| - K)`$ pieces and keeping token growth within the budget $`B_{\text{tok}} = \max(0,\, B / C - T_0)`$ ($`+\infty`$ when $`C`$ is unset).
 
@@ -195,7 +195,7 @@ $$\Delta(S_1) + \lambda_1 T(S_1) \le \Delta(S_2) + \lambda_1 T(S_2), \qquad \Del
 
    By monotonicity, one branchless 1D bisection over $`\lambda \ge 0`$ handles all three constraint combinations uniformly across every order $`1 \le n \le \infty`$:
    - **Vocabulary cap $`K`$ only**: Grow to $`\lceil 1.5 K \rceil`$ then prune with $`B_{\text{tok}} = +\infty \Rightarrow \lambda^\ast = 0`$, removing all harmful pieces and padding to at least $`D`$;
-   - **Minimum compression $`C`$ only (unbounded $`K`$)**: Once Grow crosses $`\text{B/Tok} \ge C`$, each round monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$; once the objective first worsens, Grow continues 2 extra rounds ($`1.5^3`$ headroom past the optimum) and prunes with $`D = 0`$, raising $`\lambda`$ until harmful deletions just fit the compression budget (or stopping at the unconstrained interior optimum $`V^\ast`$ at $`\lambda^\ast = 0`$ if removing all harmful pieces still keeps $`\text{B/Tok} \ge C`$);
+   - **Minimum compression $`C`$ only (unbounded $`K`$)**: Once Grow crosses $`B/\text{tok}(V) \geq C`$, each round monitors document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$; once the objective first worsens, Grow continues 2 extra rounds ($`1.5^3`$ headroom past the optimum) and prunes with $`D = 0`$, raising $`\lambda`$ until harmful deletions just fit the compression budget (or stopping at the unconstrained interior optimum $`V^\ast`$ at $`\lambda^\ast = 0`$ if removing all harmful pieces still keeps $`B/\text{tok}(V) \geq C`$);
    - **Dual constraints ($`K`$ and $`C`$)**: Finds the best trade-off within $`|V| \le K`$; if the constraints are physically infeasible, $`\lambda^\ast \to +\infty`$ automatically maximizes compression within $`|V| \le K`$.
 
 2. **Nested-split conservative upper bound & 2-round equally split loop**: Simple 1st-order summation $`\sum_{w \in S} (k_w - 1) C_w`$ assumes deletions act independently and underestimates **cascading splits**—for instance, deleting `machine learning` may split into `machine + learning` (+1 token), but if `machine` is deleted in the same batch it further splits into `mach + ine + learning` (+2 tokens).
