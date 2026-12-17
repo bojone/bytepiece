@@ -25,13 +25,13 @@ BytePiece is a pure byte-based Unigram tokenizer: it operates directly on UTF-8 
 
 > **v1.0.0 Milestone — Any-Order Document-Level LOO Training & Fixed Minimum Compression**
 > - **1st-order default (zero extra deps)**: Adds an exact document-level LOO closed form ($`\Phi_{\text{LOO}}`$) that automatically clears single-document overfit pieces, improving held-out compression and `BPB-1` across 96 MB / 300 MB / 900 MB.
-> - **High-order language-model pruning (optional `any-gram>=0.1.2`)**: Setting `order=6` / `'inf'` cuts held-out mixed $`\text{BPB-}\infty`$ by **5.04% / 5.81%** on 300 MB / 900 MB (**`1.6082`** overall, **`1.1950` / -7.43%** on 900 MB Code), while `order=6` sets a new low on 900 MB $`\text{BPB-6}`$ (**`1.6423`**).
+> - **High-order language-model pruning (optional `any-gram>=0.1.3`)**: Setting `order=6` / `'inf'` cuts held-out mixed $`\text{BPB-}\infty`$ by **5.04% / 5.81%** on 300 MB / 900 MB (**`1.6082`** overall, **`1.1950` / -7.43%** on 900 MB Code), while `order=6` sets a new low on 900 MB $`\text{BPB-6}`$ (**`1.6423`**).
 > - **Fixed minimum compression (`min_compression`)**: Detects each order's LOO inflection point to auto-size the optimal vocabulary—on 900 MB, `min_compression=4.0, order='inf'` converges to **`35,467` pieces** at `3.878 B/Tok` held-out compression and **`1.6257` BPB-$`\infty`$**, beating every third-party 64k library and 200k `tiktoken` with ~half the vocabulary. Also ships **4.2×** zero-copy NumPy decoding and **2.7×** faster C++ char offsets (see [Changelog](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)).
 
 ## Key Features
 
 - **High compression, low cross-entropy, zero pre-tokenization**: Starts directly from the 256 raw UTF-8 bytes with no regex, whitespace, or newline pre-tokenization; the **Grow-and-Prune** algorithm (multi-round global Viterbi growth by merge loss, followed by pruning by deletion loss) is inherently symmetric and hyperparameter-free, achieving both high compression and low cross-entropy (`BPB`) while naturally discovering cross-line structures (e.g., code indentation `\n    `).
-- **Native any-order language-model pruning & fixed minimum compression (`order` / `min_compression`)**: All orders (zero-dependency 1st-order, or higher orders via optional [`any-gram>=0.1.2`](https://github.com/bojone/any-gram)) use document-level leave-one-out pruning to prevent overfitting, supporting vocabulary caps (`max_vocab_size`), minimum training compression (`min_compression`, auto-determining optimal vocabulary size), or both simultaneously—while outputting a standard BytePiece Unigram model with zero inference overhead.
+- **Native any-order language-model pruning & fixed minimum compression (`order` / `min_compression`)**: All orders (zero-dependency 1st-order, or higher orders via optional [`any-gram>=0.1.3`](https://github.com/bojone/any-gram)) use document-level leave-one-out pruning to prevent overfitting, supporting vocabulary caps (`max_vocab_size`), minimum training compression (`min_compression`, auto-determining optimal vocabulary size), or both simultaneously—while outputting a standard BytePiece Unigram model with zero inference overhead.
 - **Fast training & ultra-low memory**: Built-in C++17 engine using stateless sequential streaming scans and automatic RAM/disk dual-tier caching, with `numpy` as the sole runtime dependency; training is bit-identical across thread counts and storage modes.
 - **Full-segment exact decoding & perfect sampling**: Decodes every plain-text segment between special tokens globally without window-boundary approximations, with single-thread and multithreaded zero-copy NumPy batching; perfect sampling strictly follows the full-length Boltzmann distribution and is token-for-token reproducible across thread counts under the same seed.
 - **Production-ready LLM pipeline**: Compact `.bpk` binary models (millisecond `mmap` loading) and one-entry-per-line human-readable `.json` vocabularies (both storing raw counts with bit-identical bidirectional conversion), native `pickle`, orthogonal `atomic × special` token controls, pair/FIM/chat templates (including `{% generation %}` SFT assistant masks), offset mapping/truncation/padding, streaming UTF-8 decoding, and HuggingFace / Transformers / SentencePiece export.
@@ -55,7 +55,7 @@ BytePiece supports Python 3.8+ and only requires `numpy` at runtime; building fr
 pip install -U bytepiece
 pip install .              # or build and install from source
 ```
-Optional dependencies: `any-gram>=0.1.2` for high-order training (`order >= 2` / `'inf'`), `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for SentencePiece export.
+Optional dependencies: `any-gram>=0.1.3` for high-order training (`order >= 2` / `'inf'`), `jinja2` for Jinja chat templates (or pass a Python callable), `tokenizers` for HuggingFace JSON export, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for SentencePiece export.
 
 ## Quickstart
 
@@ -85,7 +85,7 @@ class corpus:
                 yield json.loads(l)['text']
 
 tokenizer = Trainer(max_vocab_size=100000).train(corpus(), workers=64)
-# High-order language-model pruning (requires `pip install -U "any-gram>=0.1.2"`), directly minimizing BPB-n / BPB-inf:
+# High-order language-model pruning (requires `pip install -U "any-gram>=0.1.3"`), directly minimizing BPB-n / BPB-inf:
 # tokenizer = Trainer(max_vocab_size=100000, order='inf').train(corpus(), workers=64)
 # Fixed minimum compression (auto-determines optimal vocabulary size; combinable with max_vocab_size):
 # tokenizer = Trainer(min_compression=4.0, order='inf').train(corpus(), workers=64)
@@ -94,7 +94,7 @@ tokenizer.save('bytepiece.bpk')          # compact binary (recommended); use 'by
 
 - `max_vocab_size`: target vocabulary upper bound $`K`$ ($`|V| \le K`$; pass a list like `[100000, 50000]` to get a `list[Tokenizer]` in one run); `min_compression`: target minimum training compression ratio $`C`$ in UTF-8 bytes/token (automatically determines optimal vocabulary size when passed alone, or combines with `max_vocab_size`); `max_piece_length`: maximum piece byte length (default `36`, or `None` / `math.inf` for unlimited).
 - `workers`: shared-memory C++ threads; results are fully deterministic regardless of thread count.
-- High-order training: `order=1` (default, zero extra dependencies) minimizes 1st-order `BPB-1`; with `any-gram>=0.1.2` installed, pass `order=6` or `'inf'` to minimize higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs.
+- High-order training: `order=1` (default, zero extra dependencies) minimizes 1st-order `BPB-1`; with `any-gram>=0.1.3` installed, pass `order=6` or `'inf'` to minimize higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs.
 - Optional constraints: `isolate_digits=True` splits digits into single characters; `ensure_unicode=True` (default) keeps multi-byte tokens valid standalone Unicode.
 - Reserved control tokens: pass `special_tokens=['<|im_start|>', '<|im_end|>']` to count them within `max_vocab_size` at fixed consecutive IDs `3, 4, ...`, pre-registered on the returned tokenizer.
 - External frequency dicts: `Tokenizer({'你好': 100, '世界': 80}, drop_dead=True)` drops dead pieces and adds full 256-byte fallback directly, without retraining.

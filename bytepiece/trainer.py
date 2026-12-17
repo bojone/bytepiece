@@ -116,14 +116,16 @@ class Trainer:
 
     def _build_anygram_config(self):
         import ctypes
-        msg = 'High-order training (order != 1) requires any-gram>=0.1.2: pip install -U "any-gram>=0.1.2"'
+        msg = 'High-order training (order != 1) requires any-gram>=0.1.3: pip install -U "any-gram>=0.1.3"'
         try:
+            import any_gram
             from any_gram._binding import get_lib
         except ImportError as e:
             raise ImportError(msg) from e
         lib = get_lib()
-        if not hasattr(lib, 'ag_fit_trainer') or not hasattr(
-                lib, 'ag_score_delete_words') or not hasattr(lib, 'ag_score_loo'):
+        ver = tuple(int(x) for x in getattr(any_gram, '__version__', '').split('.') if x.isdigit())
+        syms = ('ag_fit_trainer', 'ag_score_delete_words', 'ag_score_loo')
+        if ver < (0, 1, 3) or not all(hasattr(lib, s) for s in syms):
             raise RuntimeError(msg)
         ptr = lambda fn: ctypes.cast(fn, ctypes.c_void_p).value
         return (ptr(lib.ag_fit_trainer), ptr(lib.ag_score_delete_words), ptr(lib.ag_free),

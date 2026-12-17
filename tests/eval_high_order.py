@@ -1,4 +1,4 @@
-"""Optional high-order tokenizer diagnostics (requires any-gram>=0.1.2 and external corpora).
+"""Optional high-order tokenizer diagnostics (requires any-gram>=0.1.3 and external corpora).
 
 Evaluates a trained BytePiece tokenizer on three axes:
 1. BPB-n spectrum (default n = 1, 3, 6, inf) on held-out JSONL corpora via AnyGram(order='inf').

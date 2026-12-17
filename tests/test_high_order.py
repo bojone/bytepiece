@@ -131,6 +131,17 @@ def test_high_order_training():
     if importlib.util.find_spec('any_gram') is None:
         print('SKIP 3. any-gram not installed')
         return
+    import any_gram
+    orig_ver = any_gram.__version__
+    try:
+        any_gram.__version__ = '0.1.2'
+        Trainer(max_vocab_size=400, order='inf')._build_anygram_config()
+        raise AssertionError('should reject any-gram < 0.1.3')
+    except RuntimeError as e:
+        assert 'any-gram>=0.1.3' in str(e)
+    finally:
+        any_gram.__version__ = orig_ver
+    print('PASS 3a. outdated any-gram (<0.1.3) rejected with actionable error')
     docs = sample_corpus()
     probes = [docs[0], docs[1], docs[2], '未登录词🙂\x00\xff test']
     for order in ('inf', 6, 2):

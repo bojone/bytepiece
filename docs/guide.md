@@ -25,7 +25,7 @@
 pip install -U bytepiece
 ```
 
-可选依赖：高阶训练（`order >= 2` 或 `'inf'`）需 `any-gram>=0.1.2`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace `tokenizer.json` 需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`（`pip install sentencepiece protobuf`，SP 官方包未自动声明 `protobuf` 依赖）。
+可选依赖：高阶训练（`order >= 2` 或 `'inf'`）需 `any-gram>=0.1.3`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace `tokenizer.json` 需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`（`pip install sentencepiece protobuf`，SP 官方包未自动声明 `protobuf` 依赖）。
 
 最小训练与分词闭环：
 
@@ -86,7 +86,7 @@ class JsonlCorpus:
 | `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符（开启后 LOO 统计以非数字片段为边界） |
 | `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode（不会切出半个汉字或非法字节片段） |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `order` | `1` | 优化的语言模型阶数：`1` 为默认 1 阶模式（零外部依赖，速度最快、压缩率最高）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式（需 `any-gram>=0.1.2`），优化更贴合下游大语言模型的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
+| `order` | `1` | 优化的语言模型阶数：`1` 为默认 1 阶模式（零外部依赖，速度最快、压缩率最高）；正整数 $`\ge 2`$ 或 `'inf'` 为高阶模式（需 `any-gram>=0.1.3`），优化更贴合下游大语言模型的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
@@ -117,7 +117,7 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 ### 4. 高阶训练与固定最小压缩率（`order` / `min_compression`）
 
-默认 `order=1` 以零外部依赖的 1 阶文档级 LOO 闭式优化交叉熵（$`\text{BPB-1}`$）。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.2"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`；`min_compression` 同时支持 `order=1` 与高阶模式，且接受列表进行多档导出：
+默认 `order=1` 以零外部依赖的 1 阶文档级 LOO 闭式优化交叉熵（$`\text{BPB-1}`$）。如果希望词表更好地契合下游大语言模型的条件预测（降低高阶 $`\text{BPB-}n`$ 乃至 $`\text{BPB-}\infty`$），可安装可选依赖 `pip install -U "any-gram>=0.1.3"`，并向 `Trainer` 传入 `order=6` 或 `order='inf'`；`min_compression` 同时支持 `order=1` 与高阶模式，且接受列表进行多档导出：
 
 ```python
 from bytepiece import Trainer

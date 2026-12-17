@@ -25,7 +25,7 @@ Install via pip (Python 3.8+; the only runtime dependency is `numpy`; building f
 pip install -U bytepiece
 ```
 
-Optional dependencies: `any-gram>=0.1.2` for high-order training (`order >= 2` or `'inf'`), `jinja2` for Jinja2 chat templates (you can also pass a Python callable template), `tokenizers` for exporting HuggingFace `tokenizer.json`, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for exporting SentencePiece models (`pip install sentencepiece protobuf`; the official SP wheel does not declare `protobuf` automatically).
+Optional dependencies: `any-gram>=0.1.3` for high-order training (`order >= 2` or `'inf'`), `jinja2` for Jinja2 chat templates (you can also pass a Python callable template), `tokenizers` for exporting HuggingFace `tokenizer.json`, `transformers` for the `PreTrainedTokenizerFast` adapter, and `sentencepiece` + `protobuf` for exporting SentencePiece models (`pip install sentencepiece protobuf`; the official SP wheel does not declare `protobuf` automatically).
 
 Minimal end-to-end training and tokenization:
 
@@ -86,7 +86,7 @@ class JsonlCorpus:
 | `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk (LOO statistics then use non-digit chunks as boundaries) |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
-| `order` | `1` | Language-model order to optimize: `1` (default) uses standalone 1st-order mode (zero extra dependencies, fastest training, highest compression); an integer $`\ge 2`$ or `'inf'` (requires `any-gram>=0.1.2`) minimizes higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs |
+| `order` | `1` | Language-model order to optimize: `1` (default) uses standalone 1st-order mode (zero extra dependencies, fastest training, highest compression); an integer $`\ge 2`$ or `'inf'` (requires `any-gram>=0.1.3`) minimizes higher-order $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$ aligned with downstream LLMs |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
 
@@ -117,7 +117,7 @@ This has two benefits:
 
 ### 4. High-Order Training & Fixed Minimum Compression (`order` / `min_compression`)
 
-The default `order=1` minimizes 1st-order document-level LOO cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.2"` and pass `order=6` or `order='inf'` to `Trainer`; `min_compression` works with both `order=1` and high-order modes and accepts lists for multi-tier export:
+The default `order=1` minimizes 1st-order document-level LOO cross-entropy ($`\text{BPB-1}`$) with zero extra dependencies. To align the vocabulary with downstream conditional language modeling (lowering higher-order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$), install `pip install -U "any-gram>=0.1.3"` and pass `order=6` or `order='inf'` to `Trainer`; `min_compression` works with both `order=1` and high-order modes and accepts lists for multi-tier export:
 
 ```python
 from bytepiece import Trainer

@@ -46,5 +46,5 @@ The script builds the C++ extension with `-fsanitize=address,undefined` in a tem
 ## 4. Benchmarks & External Large-File Workspace
 
 - Reproducible open-corpus training/tokenization benchmarks: see [`docs/benchmarks_en.md`](../docs/benchmarks_en.md) (`python docs/run_benchmark.py`).
-- High-order BPB-$`n`$ spectrum, vocabulary fixed-point audit, and segmentation boundary-stability diagnostics (requires `any-gram>=0.1.2` and external JSONL corpora; not part of `run_all.py`): `python tests/eval_high_order.py --model model.bpk --train train.jsonl --eval-dir eval/ --audit --stability-docs 200`.
+- High-order BPB-$`n`$ spectrum, vocabulary fixed-point audit, and segmentation boundary-stability diagnostics (requires `any-gram>=0.1.3` and external JSONL corpora; not part of `run_all.py`): `python tests/eval_high_order.py --model model.bpk --train train.jsonl --eval-dir eval/ --audit --stability-docs 200`.
 - To cache large test corpora or pretrained models outside the repository, point the `BYTEPIECE_WORK` environment variable to a local workspace (defaults to a sibling `../tmp/` directory; external-corpus checks are skipped automatically when absent).

@@ -25,13 +25,13 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 
 > **v1.0.0 里程碑更新 — 全阶文档级留一法（LOO）训练与固定最小压缩率自动定词表**
 > - **1 阶默认模式（零外部依赖）**：引入精确文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$）自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`。
-> - **高阶语言模型剪枝（可选 `any-gram>=0.1.2`）**：启用 `order=6` / `'inf'` 在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）。
+> - **高阶语言模型剪枝（可选 `any-gram>=0.1.3`）**：启用 `order=6` / `'inf'` 在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）。
 > - **固定最小压缩率（`min_compression`）**：全阶统一按留一目标拐点自动确定最优词表大小——900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表领先所有第三方 64k 库与 200k `tiktoken`。同步带来 **4.2×** NumPy 零拷贝解码与 **2.7×** C++ 字符偏移加速（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 核心特性
 
 - **高压缩率、低交叉熵且零人工预切分**：纯 UTF-8 字节流起步，无正则、空白或换行预切分；通过 **Grow-and-Prune** 算法（多轮全局 Viterbi 按合并熵损批量生长，再按删除熵损剪枝），天然无方向偏好、无超参负担，即可同时获得高压缩率与低交叉熵（`BPB`），自然发现跨行结构（如代码缩进 `\n    `）。
-- **原生任意阶语言模型剪枝与固定最小压缩率（`order` / `min_compression`）**：全阶（1 阶零依赖、高阶可选 [`any-gram>=0.1.2`](https://github.com/bojone/any-gram)）统一使用文档级留一法剪枝防过拟合，既可限定词表上限（`max_vocab_size`），也可直接指定最小训练压缩率（`min_compression`）自动确定最优词表大小或同时施加双约束；最终产物仍是标准 BytePiece Unigram 词表，推理与采样零额外开销。
+- **原生任意阶语言模型剪枝与固定最小压缩率（`order` / `min_compression`）**：全阶（1 阶零依赖、高阶可选 [`any-gram>=0.1.3`](https://github.com/bojone/any-gram)）统一使用文档级留一法剪枝防过拟合，既可限定词表上限（`max_vocab_size`），也可直接指定最小训练压缩率（`min_compression`）自动确定最优词表大小或同时施加双约束；最终产物仍是标准 BytePiece Unigram 词表，推理与采样零额外开销。
 - **极速训练与超低内存**：内置 C++17 引擎，采用无状态顺序流式扫描与内存/溢盘自动双轨缓存，运行时仅依赖 `numpy`，训练结果与线程数、存储模式严格无关。
 - **整段精确解码与完美采样**：对特殊符号之间的整段文本执行全局最优解码（无窗口截断近似），提供单线程与多线程零拷贝 NumPy 批处理；完美采样严格服从全长玻尔兹曼分布，同种子下跨线程数逐 token 可复现。
 - **完备的 LLM 生产管线**：紧凑二进制 `.bpk`（`mmap` 毫秒级加载）与每行一词条的可读 `.json` 词表（均保留原始频数，双向逐位无损互转）、原生 `pickle`、正交 `atomic × special` 特殊符号控制、双句/FIM/Chat 模板（含 `{% generation %}` SFT 回答掩码）、Offset/截断/填充、流式 UTF-8 解码，以及 HuggingFace / Transformers / SentencePiece 导出。
@@ -55,7 +55,7 @@ BytePiece 运行在 Python 3.8+ 上，运行时仅依赖 `numpy`；从源码构�
 pip install -U bytepiece
 pip install .              # 或在源码目录下从源码构建安装
 ```
-可选依赖：高阶训练（`order >= 2` / `'inf'`）需 `any-gram>=0.1.2`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`。
+可选依赖：高阶训练（`order >= 2` / `'inf'`）需 `any-gram>=0.1.3`；Jinja2 对话模板需 `jinja2`（也可直接传入 Python 函数模板）；导出 HuggingFace 模型需 `tokenizers`；转为 `PreTrainedTokenizerFast` 需 `transformers`；导出 SentencePiece 模型需 `sentencepiece` 与 `protobuf`。
 
 ## 快速上手
 
@@ -85,7 +85,7 @@ class corpus:
                 yield json.loads(l)['text']
 
 tokenizer = Trainer(max_vocab_size=100000).train(corpus(), workers=64)
-# 高阶语言模型剪枝（需 `pip install -U "any-gram>=0.1.2"`），直接优化高阶 BPB-n / BPB-inf：
+# 高阶语言模型剪枝（需 `pip install -U "any-gram>=0.1.3"`），直接优化高阶 BPB-n / BPB-inf：
 # tokenizer = Trainer(max_vocab_size=100000, order='inf').train(corpus(), workers=64)
 # 固定最小压缩率（自动确定最优词表大小，亦可与 max_vocab_size 组合为双约束）：
 # tokenizer = Trainer(min_compression=4.0, order='inf').train(corpus(), workers=64)
@@ -94,7 +94,7 @@ tokenizer.save('bytepiece.bpk')          # 紧凑二进制（推荐）；用 'by
 
 - `max_vocab_size`：目标词表上限 $`K`$（$`|V| \le K`$；传列表如 `[100000, 50000]` 时一次训练返回 `list[Tokenizer]`）；`min_compression`：目标最小训练压缩率 $`C`$（UTF-8 bytes/token，单独传入时自动确定最优词表大小，亦可与 `max_vocab_size` 组合）；`max_piece_length`：单个词片最大字节长度（默认 `36`，传 `None` 或 `math.inf` 不限制）。
 - `workers`：C++ 共享内存线程数，训练结果与线程数无关、完全确定。
-- 高阶训练：`order=1`（默认，零额外依赖）优化 1 阶 `BPB-1`；安装 `any-gram>=0.1.2` 后可设 `order=6` 或 `'inf'`，直接优化更贴合下游 LLM 的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
+- 高阶训练：`order=1`（默认，零额外依赖）优化 1 阶 `BPB-1`；安装 `any-gram>=0.1.3` 后可设 `order=6` 或 `'inf'`，直接优化更贴合下游 LLM 的高阶 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
 - 可选约束：`isolate_digits=True` 将数字强制切为单字符；`ensure_unicode=True`（默认）保证多字节 token 可独立解码为合法 Unicode。
 - 预留控制符：传入 `special_tokens=['<|im_start|>', '<|im_end|>']`，它们会计入 `max_vocab_size` 并固定占用 `3, 4, ...` 连续 ID，返回的分词器已完成注册。
 - 外部词频表：`Tokenizer({'你好': 100, '世界': 80}, drop_dead=True)` 可直接将已有词频字典去死词并补齐 256 单字节，无需重新训练。
