@@ -391,6 +391,10 @@ def test_lookup_decode_chat_export(tmp):
     assert t.decode(raw, errors='replace') == '�'
     raises(UnicodeDecodeError, lambda: t.decode(raw, errors='strict'), 'decode errors=strict')
     assert t.decode_batch([t.encode('a'), t.encode('b')]) == ['a', 'b']
+    mixed = [t.encode('中文' * 100), (), np.asarray(t.encode('x'), dtype=np.int64), iter(())]
+    assert t.decode_batch(mixed) == ['中文' * 100, '', 'x', '']
+    raises(TypeError, lambda: t.decode_batch([[], [None]]), 'invalid token in batch')
+    raises(OverflowError, lambda: t.decode_batch([[2**100]]), 'integer overflow in batch')
     bos_ids = t.encode('a', add_bos=True, add_eos=True)
     assert t.decode(bos_ids, False) == '<bos>a<eos>'
     assert t.decode_batch([bos_ids], False) == ['<bos>a<eos>']

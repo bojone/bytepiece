@@ -201,7 +201,7 @@ struct SplitMix64 {
 };
 
 static int default_threads() {
-    unsigned int hc = std::thread::hardware_concurrency();
+    static const unsigned int hc = std::thread::hardware_concurrency();
     return hc ? static_cast<int>(hc) : 4;
 }
 
@@ -1420,23 +1420,24 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
         }
 
         if constexpr (is_flat) {
-            thread_local std::vector<int64_t> offsets;
-            offsets.assign(n + 1, 0);
+            PyRef off_buf(PyByteArray_FromStringAndSize(nullptr, (n + 1) * sizeof(int64_t)));
+            if (!off_buf) return nullptr;
+            auto* offsets = reinterpret_cast<int64_t*>(PyByteArray_AS_STRING(off_buf.p));
+            offsets[0] = 0;
             for (size_t i = 0; i < n; ++i) offsets[i + 1] = offsets[i] + int64_t(res_ptr[i].size());
-            PyRef buf(PyByteArray_FromStringAndSize(nullptr, offsets[n] * static_cast<Py_ssize_t>(sizeof(int32_t))));
+            const Py_ssize_t bytes = offsets[n] * static_cast<Py_ssize_t>(sizeof(int32_t));
+            PyRef buf(PyByteArray_FromStringAndSize(nullptr, bytes));
             if (!buf) return nullptr;
             int32_t* dst = reinterpret_cast<int32_t*>(PyByteArray_AS_STRING(buf.p));
-            const int64_t* off64 = offsets.data();
             {
                 AllowThreads gil;
-                parallel_for(n, n_threads, [&](size_t i, int) {
+                const int copy_threads = int(std::min<Py_ssize_t>(n_threads, 1 + bytes / (1 << 20)));
+                parallel_for(n, copy_threads, [&](size_t i, int) {
                     if (!res_ptr[i].empty())
-                        std::memcpy(dst + off64[i], res_ptr[i].data(), res_ptr[i].size() * sizeof(int32_t));
+                        std::memcpy(dst + offsets[i], res_ptr[i].data(), res_ptr[i].size() * sizeof(int32_t));
                 });
             }
-            PyObject* off_buf = PyByteArray_FromStringAndSize(
-                reinterpret_cast<const char*>(off64), (n + 1) * static_cast<Py_ssize_t>(sizeof(int64_t)));
-            return pack_pair(buf.release(), off_buf);
+            return pack_pair(buf.release(), off_buf.release());
         } else {
             PyRef out(vec_to_list(res_ptr, n, to_py));
             if (!out || !pa.params.want_offsets) return out.release();
@@ -1446,27 +1447,22 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
     }
 }
 
-template <typename IntT>
-static PyObject* decode_typed(const TokenizerCore* core, const char* raw, size_t n, bool skip_special,
-                              const char* errors) {
-    std::string buf;
-    buf.reserve(n * 3);
-    for (size_t i = 0; i < n; ++i) {
-        IntT x;
-        std::memcpy(&x, raw + i * sizeof(IntT), sizeof(IntT));
-        if constexpr (std::is_signed_v<IntT>) {
-            if (x < 0) return py_err(PyExc_IndexError, "token id out of range");
+static PyObject* decode_ids_impl(const TokenizerCore* core, PyObject* ids_obj, bool skip_special,
+                                 const char* errors, std::string& buf) {
+    auto decode = [&](size_t n, auto read) -> PyObject* {
+        buf.clear();
+        if (buf.capacity() < n * 3) buf.reserve(n * 3);
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t id = static_cast<uint64_t>(read(i));
+            if (id >= core->pieces.size()) {
+                if (PyErr_Occurred()) return nullptr;
+                return py_err(PyExc_IndexError, "token id out of range");
+            }
+            if (!skip_special || (id >= kNumMetaTokens && !core->is_special_id[id]))
+                buf.append(core->pieces[id].ptr, core->pieces[id].len);
         }
-        const uint64_t id = static_cast<uint64_t>(x);
-        if (id >= core->pieces.size())
-            return py_err(PyExc_IndexError, "token id out of range");
-        if (!skip_special || (id >= kNumMetaTokens && !core->is_special_id[id]))
-            buf.append(core->pieces[id].ptr, core->pieces[id].len);
-    }
-    return PyUnicode_DecodeUTF8(buf.data(), buf.size(), errors);
-}
-
-static PyObject* decode_ids_impl(TokenizerCore* core, PyObject* ids_obj, bool skip_special, const char* errors) {
+        return PyUnicode_DecodeUTF8(buf.data(), buf.size(), errors);
+    };
     if (!PyList_Check(ids_obj) && !PyTuple_Check(ids_obj)) {
         Py_buffer v{};
         if (PyObject_GetBuffer(ids_obj, &v, PyBUF_CONTIG_RO | PyBUF_FORMAT) == 0) {
@@ -1477,13 +1473,17 @@ static PyObject* decode_ids_impl(TokenizerCore* core, PyObject* ids_obj, bool sk
             const char* raw = static_cast<const char*>(v.buf);
             const size_t n = sz ? size_t(v.len) / sz : 0;
             PyObject* out = nullptr;
-            if (v.ndim == 1 && !f[1]) {
-                if (sz == 4 && c == 'i') out = decode_typed<int32_t>(core, raw, n, skip_special, errors);
-                else if (sz == 4 && c == 'I') out = decode_typed<uint32_t>(core, raw, n, skip_special, errors);
-                else if (sz == sizeof(long) && c == 'l') out = decode_typed<long>(core, raw, n, skip_special, errors);
-                else if (sz == sizeof(unsigned long) && c == 'L') out = decode_typed<unsigned long>(core, raw, n, skip_special, errors);
-                else if (sz == 8 && c == 'q') out = decode_typed<int64_t>(core, raw, n, skip_special, errors);
-                else if (sz == 8 && c == 'Q') out = decode_typed<uint64_t>(core, raw, n, skip_special, errors);
+            auto typed = [&](auto tag) {
+                return decode(n, [&](size_t i) {
+                    decltype(tag) id;
+                    std::memcpy(&id, raw + i * sizeof(id), sizeof(id));
+                    return id;
+                });
+            };
+            if (v.ndim == 1 && c && !f[1]) {
+                const bool native_long = (c == 'l' || c == 'L') && sz == sizeof(long);
+                if (sz == 4 && (c == 'i' || c == 'I' || native_long)) out = typed(uint32_t{});
+                if (sz == 8 && (c == 'q' || c == 'Q' || native_long)) out = typed(uint64_t{});
             }
             PyBuffer_Release(&v);
             if (out || PyErr_Occurred()) return out;
@@ -1495,17 +1495,7 @@ static PyObject* decode_ids_impl(TokenizerCore* core, PyObject* ids_obj, bool sk
     if (!seq) return nullptr;
     const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq.p);
     PyObject* const* items = PySequence_Fast_ITEMS(seq.p);
-    std::string buf;
-    buf.reserve(size_t(n) * 3);
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        long id = PyLong_AsLong(items[i]);
-        if (id == -1 && PyErr_Occurred()) return nullptr;
-        if (id < 0 || size_t(id) >= core->pieces.size())
-            return py_err(PyExc_IndexError, "token id out of range");
-        if (!skip_special || (id >= int32_t(kNumMetaTokens) && !core->is_special_id[id]))
-            buf.append(core->pieces[id].ptr, core->pieces[id].len);
-    }
-    return PyUnicode_DecodeUTF8(buf.data(), buf.size(), errors);
+    return decode(size_t(n), [&](size_t i) { return PyLong_AsLong(items[i]); });
 }
 
 template <bool IsBatch>
@@ -1517,10 +1507,10 @@ static PyObject* PyTokenizer_decode(PyTokenizer* self, PyObject* const* args, Py
         return nullptr;
     const char* errors = err ? PyUnicode_AsUTF8(err) : "ignore";
     if (!errors) return nullptr;
-    if constexpr (!IsBatch) return decode_ids_impl(self->core, args[0], skip_special, errors);
-    return map_sequence(args[0], "batch must be a sequence of id sequences", [&](PyObject* ids) {
-        return decode_ids_impl(self->core, ids, skip_special, errors);
-    });
+    std::string buf;
+    auto decode = [&](PyObject* ids) { return decode_ids_impl(self->core, ids, skip_special, errors, buf); };
+    if constexpr (!IsBatch) return decode(args[0]);
+    return map_sequence(args[0], "batch must be a sequence of id sequences", decode);
 }
 
 static int32_t lookup_piece(TokenizerCore* core, PyObject* p) {

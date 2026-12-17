@@ -188,6 +188,14 @@ def test_tokenizer_encode_and_batch(tok, text):
     flat_ids, flat_offs = tok.encode_batch_flat(texts, add_bos=True, add_eos=True, num_threads=4)
     assert flat_ids.dtype == np.int32 and flat_offs.dtype == np.int64
     first_ids = tok.encode(texts[0], add_bos=True, add_eos=True)
+    empty, starts = tok.encode_batch_flat([])
+    assert empty.size == 0 and starts.tolist() == [0]
+    docs = [b'', b'\x00' * 32768, b'', b'abc'] * 10
+    expected = tok.encode_batch(docs, num_threads=1)
+    for nt in (1, 4):
+        flat, bounds = tok.encode_batch_flat(docs, num_threads=nt)
+        assert bounds.tolist() == np.cumsum([0] + list(map(len, expected))).tolist()
+        assert flat.tolist() == [i for row in expected for i in row]
     assert flat_ids[flat_offs[0]:flat_offs[1]].tolist() == first_ids
     ok("encode_batch_flat")
 
