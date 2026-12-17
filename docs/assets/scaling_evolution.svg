@@ -39,8 +39,8 @@
   <line x1="413.2" y1="340" x2="413.2" y2="345" stroke="#94A3B8"/>
   <text x="413.2" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">10 GB</text>
   <text x="413.2" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(4 tiers)</text>
-  <polyline points="94.8,336.4 172.5,332.3 247.4,314.0 413.2,147.5" fill="none" stroke="#2563EB" stroke-width="2.5"/>
-  <polyline points="94.8,323.3 172.5,312.5 247.4,280.9 413.2,172.9" fill="none" stroke="#059669" stroke-width="2.5" stroke-dasharray="6,3"/>
+  <polyline points="94.8,336.4 172.5,332.3 247.4,314.0 413.2,123.6" fill="none" stroke="#2563EB" stroke-width="2.5"/>
+  <polyline points="94.8,323.3 172.5,312.5 247.4,280.9 413.2,198.3" fill="none" stroke="#059669" stroke-width="2.5" stroke-dasharray="6,3"/>
   <circle cx="94.8" cy="336.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
   <circle cx="94.8" cy="323.3" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
   <text x="102.8" y="330.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">4.0s</text>
@@ -53,10 +53,10 @@
   <circle cx="247.4" cy="280.9" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
   <text x="255.4" y="320.0" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">28.9s</text>
   <text x="241.4" y="270.9" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">2.19GB</text>
-  <circle cx="413.2" cy="147.5" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
-  <circle cx="413.2" cy="172.9" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="407.2" y="137.5" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="end">213.9s</text>
-  <text x="417.2" y="188.9" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">6.19GB</text>
+  <circle cx="413.2" cy="123.6" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="413.2" cy="198.3" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="407.2" y="115.0" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="end">240.5s</text>
+  <text x="417.2" y="214.3" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">5.25GB</text>
   <line x1="40" y1="386" x2="58" y2="386" stroke="#2563EB" stroke-width="2.5"/>
   <text x="64.0" y="389.5" font-size="9.8" fill="#1E40AF" font-weight="700" text-anchor="start">Train Time (s)</text>
   <line x1="166" y1="386" x2="184" y2="386" stroke="#059669" stroke-width="2.5" stroke-dasharray="4,2"/>

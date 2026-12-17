@@ -178,26 +178,26 @@ Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix,
 | | | SP-BPE-Raw `0.2.3` (default) | 225.18 s | 28,720 MB | 4.599 | 5.140 | 4.069 | 4.561 | 2.9011 |
 | | | SP-BPE-Raw `0.2.3` (compression-tuned) | 250.18 s | 36,263 MB | 5.171 | 5.474 | 6.059 | 5.544 | 2.6784 |
 | | | HF BPE / Unigram `0.23.3` | 203.39 / 259.79 s | 18,598 / 8,250 MB | 4.398 / 4.247 | 4.327 / 2.787 | 3.735 / 2.737 | 4.131 / 3.126 | 2.9389 / 3.3246 |
-| **10 GB** | 50k / 200k | **BytePiece `0.9.4` (64T, 4-tier export)** | **213.9 s** | **6.19 GB** | 4.495 / **5.592** | 4.941 / **6.278** | 5.437 / **6.829** | 4.927 / **6.191** | 2.7223 / **2.4268** |
+| **10 GB** | 50k / 200k | **BytePiece `1.0.0` (`order=1`, 64T, 4-tier export)** | **240.5 s** | **5.25 GB** | 4.488 / **5.589** | 4.945 / **6.279** | 5.440 / **6.824** | 4.927 / **6.189** | 2.7213 / **2.4264** |
 
-- **Near-linear scaling & BPE speed/memory attribution**: From 96 MB → 300 MB → 900 MB, BytePiece `1.0.0 (order=1)` scales **3.96 → 8.54 → 28.91 s** and **0.62 → 1.02 → 2.19 GB** in peak memory (single-run 4-tier export on 10 GB takes `213.9 s / 6.19 GB` at 64 threads). At 900 MB / 100k, it is **8.7× faster** than tuned `SP-BPE-Raw 0.2.3` (**6.2%** of its memory) while beating it on EN, Code, Mixed `B/Tok` (**5.561** vs. `5.544`), and Mixed `BPB` (**2.5386** vs. `2.6784`), **7.0× faster** than `HF BPE 0.23.3` (**12.1%** memory), and **18.3× faster** than tuned `SP-Unigram 0.2.3` (**19.9%** memory). This order-of-magnitude gap stems from two **structural algorithmic differences**: (1) standard BPE is strictly sequential single-pair merging (~100,000 dependent steps), whereas BytePiece leverages global Viterbi to grow geometrically at $`1.5\times`$ in just **13–15 embarrassingly parallel read-only passes**; (2) without whitespace splitting, standard BPE maintains corpus-wide doubly linked lists and inverted position indices (36.3 GB RAM + random jumps), whereas BytePiece executes purely sequential read-only scans (full-document exact decoding + 8-byte packed hash maps + `pread` spill). *(Caveat: specialized BPE trainers that first collapse text into a tiny unique-word frequency table via strict language regexes can also run fast, at the cost of binding to hand-crafted regexes and forbidding cross-space/punctuation/line merges.)*
-- **Both metrics improve with scale**: Mixed compression climbs **4.887 (96 MB, 50k) → 4.932 (300 MB, 50k) → 5.561 (900 MB, 100k) → 6.191 (10 GB, 200k)** while Mixed BPB drops **2.7197 → 2.7049 → 2.5386 → 2.4268**; with just a 50k vocab, BytePiece beats the 200k `o200k_base` on ZH (32% fewer tokens), EN (12% fewer), and Code (22% fewer).
+- **Near-linear scaling & BPE speed/memory attribution**: From 96 MB → 300 MB → 900 MB, BytePiece `1.0.0 (order=1)` scales **3.96 → 8.54 → 28.91 s** and **0.62 → 1.02 → 2.19 GB** in peak memory (single-run 4-tier export on 10 GB takes `240.5 s / 5.25 GB` at 64 threads). At 900 MB / 100k, it is **8.7× faster** than tuned `SP-BPE-Raw 0.2.3` (**6.2%** of its memory) while beating it on EN, Code, Mixed `B/Tok` (**5.561** vs. `5.544`), and Mixed `BPB` (**2.5386** vs. `2.6784`), **7.0× faster** than `HF BPE 0.23.3` (**12.1%** memory), and **18.3× faster** than tuned `SP-Unigram 0.2.3` (**19.9%** memory). This order-of-magnitude gap stems from two **structural algorithmic differences**: (1) standard BPE is strictly sequential single-pair merging (~100,000 dependent steps), whereas BytePiece leverages global Viterbi to grow geometrically at $`1.5\times`$ in just **13–15 embarrassingly parallel read-only passes**; (2) without whitespace splitting, standard BPE maintains corpus-wide doubly linked lists and inverted position indices (36.3 GB RAM + random jumps), whereas BytePiece executes purely sequential read-only scans (full-document exact decoding + 8-byte packed hash maps + `pread` spill). *(Caveat: specialized BPE trainers that first collapse text into a tiny unique-word frequency table via strict language regexes can also run fast, at the cost of binding to hand-crafted regexes and forbidding cross-space/punctuation/line merges.)*
+- **Both metrics improve with scale**: Mixed compression climbs **4.887 (96 MB, 50k) → 4.932 (300 MB, 50k) → 5.561 (900 MB, 100k) → 6.189 (10 GB, 200k)** while Mixed BPB drops **2.7197 → 2.7049 → 2.5386 → 2.4264**; with just a 50k vocab, BytePiece beats the 200k `o200k_base` on ZH (32% fewer tokens), EN (12% fewer), and Code (22% fewer).
 - **Note on SP BPB at 900 MB**: Native `input=file` strips `\n` and inflates default SP-Unigram BPB to 3.7722; for fairness, we evaluate the **streaming 32-line-chunk model** preserving internal newlines (2,020 newline-containing pieces). Compression-tuned SP-Unigram with 2 KB streaming chunks (528.03 s / 11,286 MB) achieves ZH/EN/Code/Mixed BPB of `2.9108 / 2.7062 / 2.5706 / 2.7293` vs. BytePiece `1.0.0 (order=1)`'s **`2.7873 / 2.5418 / 2.2861 / 2.5386`**.
 
 ### 2.3 Non-Wikipedia Single-Domain Comparison (32 MB Six Domains + 300 MB Five Domains, 50k Vocab)
 
-Across all six login-free 32 MB single-domain datasets, BytePiece `1.0.0 (order=1)` **sweeps 6–0 on BPB against fairly tuned SP-Unigram and SP-BPE-Raw**, and overtakes `SP-BPE-Raw` on Contest Code compression as well (32 threads, 4 MB held-out each; SP uses the compression-friendly flags + whitespace suffix from Section 3.2):
+Across the six login-free 32 MB single-domain datasets, BytePiece `1.0.0 (order=1)` **achieves the lowest BPB on 5 of 6 domains (ZH, EN, Code, JA, RU)** and also overtakes tuned `SP-BPE-Raw` on Contest Code compression; on 32 MB Math, document-level LOO prunes single-document formula fragments so 1st-order BPB is slightly above SP (scaling to 300 MB reverses this to a new record low, see below). Measured with 32 threads and 4 MB held-out per domain; SP uses the compression-friendly flags + whitespace suffix from Section 3.2:
 
 | Domain (Dataset) | Legacy `0.8.3` B/Tok / Bit/B (vocab) | Legacy `0.9.0` B/Tok / Bit/B | SP-Unigram B/Tok / Bit/B | SP-BPE-Raw B/Tok / Bit/B | **BytePiece `1.0.0` B/Tok / Bit/B (Time)** |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| ZH synthetic (`chinese-cosmopedia`) | 5.463 / 2.2194 (35k) | 6.225 / 2.0629 | 6.433 / 2.0347 | **6.754** / 2.0469 | 6.542 / **2.0022** (1.19 s) |
-| EN web (`fineweb-edu`) | 4.243 / 2.7272 (28k) | 5.283 / 2.3526 | 5.073 / 2.3303 | **5.922** / 2.3597 | 5.845 / **2.2359** (2.24 s) |
-| Contest code (`code_contests`) | 5.211 / 2.1540 (18k) | 6.545 / 1.8434 | 4.654 / 2.2117 | 7.836 / 1.7450 | **7.912** / **1.5920** (1.34 s) |
-| Math (`finemath`) | 3.760 / 3.3101 (50k) | 4.496 / 2.7536 | 5.097 / 2.4020 | **5.681** / 2.4047 | 5.105 / **2.3356** (2.71 s) |
-| JA web (`fineweb-2 jpn`) | 5.533 / 2.1812 (40k) | 6.356 / 1.9858 | 6.769 / 1.9256 | **6.950** / 1.9849 | 6.750 / **1.9133** (1.53 s) |
-| RU web (`fineweb-2 rus`) | 5.666 / 2.0288 (19k) | 7.507 / 1.7544 | 8.065 / 1.5566 | **8.754** / 1.5972 | 8.587 / **1.5034** (4.84 s) |
+| ZH synthetic (`chinese-cosmopedia`) | 5.463 / 2.2194 (35k) | 6.225 / 2.0629 | 6.433 / 2.0347 | **6.754** / 2.0469 | 6.616 / **1.9876** (1.52 s) |
+| EN web (`fineweb-edu`) | 4.243 / 2.7272 (28k) | 5.283 / 2.3526 | 5.073 / 2.3303 | **5.922** / 2.3597 | 5.862 / **2.2278** (2.74 s) |
+| Contest code (`code_contests`) | 5.211 / 2.1540 (18k) | 6.545 / 1.8434 | 4.654 / 2.2117 | 7.836 / 1.7450 | **7.838** / **1.6027** (1.87 s) |
+| Math (`finemath`) | 3.760 / 3.3101 (50k) | 4.496 / 2.7536 | 5.097 / **2.4020** | **5.681** / 2.4047 | 4.923 / 2.4394 (3.35 s) |
+| JA web (`fineweb-2 jpn`) | 5.533 / 2.1812 (40k) | 6.356 / 1.9858 | 6.769 / 1.9256 | **6.950** / 1.9849 | 6.779 / **1.9086** (1.96 s) |
+| RU web (`fineweb-2 rus`) | 5.666 / 2.0288 (19k) | 7.507 / 1.7544 | 8.065 / 1.5566 | **8.754** / 1.5972 | 8.630 / **1.4940** (5.87 s) |
 
-- **300 MB single-domain scaling (32 MB held-out + 300 MB train each, 50k)**: Scaling 10× to 300 MB, BytePiece finishes in **5.3–13.8 s** across the five non-code domains—ZH synthetic (**`6.780 / 1.9492`**, 5.28 s), EN web (**`5.893`** / `2.2349`, 8.49 s), JA web (**`6.740 / 1.9268`**, 5.58 s), RU web (**`8.673 / 1.4923`**, 13.77 s), and Math (**`4.676 / 2.6300`**, 8.80 s)—lifting compression by **+2.7%–+11.8%** over the strongest legacy `0.9.3` bidirectional `bi-am` across all five domains and setting new BPB lows on ZH/JA/RU/Math.
+- **300 MB single-domain scaling (32 MB held-out + 300 MB train each, 50k)**: Scaling 10× to 300 MB, BytePiece finishes in **6.5–16.3 s** across the five non-code domains—ZH synthetic (**`6.797 / 1.9477`**, 6.45 s), EN web (**`5.885`** / `2.2320`, 10.31 s), JA web (**`6.732 / 1.9277`**, 6.95 s), RU web (**`8.668 / 1.4888`**, 16.31 s), and Math (**`4.668 / 2.6245`**, 10.86 s)—lifting compression by **+2.7%–+11.8%** over the strongest legacy `0.9.3` bidirectional `bi-am` across all five domains and setting new BPB lows on ZH, RU, and Math.
 
 ### 2.4 Deterministic & Randomized Tokenization Throughput (96 MB / 50k Models, MB/s)
 
@@ -278,9 +278,10 @@ Single-run multi-tier export (`[200k, 150k, 100k, 50k]`) on a **10 GB open mix**
 | `0.9.0` (`m=32`, 32T) | 376.4 s / ~38 GB | 2.7458 (4.602) | 2.6020 (5.205) | 2.5371 (5.549) | 2.4954 (5.837) |
 | `0.9.1` (`m=32`, 32T) | 527.4 s / 39.0 GB | 2.7304 (4.611) | 2.5705 (5.222) | 2.4940 (5.577) | 2.4479 (5.838) |
 | `0.9.2` (`auto=222`, 32T) | - / 33.6 GB | 2.7264 (4.618) | 2.5633 (5.230) | 2.4881 (5.585) | 2.4414 (5.854) |
-| **`0.9.4` (`order=1` MLE, 64T)** | **213.9 s / 6.19 GB** | **2.7223 (4.927)** | **2.5554 (5.540)** | **2.4778 (5.898)** | **2.4268 (6.191)** |
+| `0.9.4` (`order=1` MLE, 64T) | 213.9 s / 6.19 GB | 2.7223 (4.927) | 2.5554 (5.540) | 2.4778 (5.898) | 2.4268 (6.191) |
+| **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$, 64T)** | **240.5 s / 5.25 GB** | **2.7213 (4.927)** | **2.5548 (5.540)** | **2.4763 (5.900)** | **2.4264 (6.189)** |
 
-- **100% bit-exact multi-tier == single-tier parity**: Forking in-flight at the first growth milestone with $`V \ge 1.5 K_i`$ makes **every exported tier 100% bit-identical to standalone training with zero extra scans** (10 GB 50k standalone and 200k multi-tier export both give `4.927 / 2.7223`, vs. legacy `0.9.1`'s `4.604 / 2.7364` vs. `4.611 / 2.7304`); 200k reaches **`6.191 B/Tok`** (ZH/EN/Code `5.592 / 6.278 / 6.829`, BPB `2.7216 / 2.3941 / 2.1643`) at **81.6% less memory** than `0.9.2`.
+- **100% bit-exact multi-tier == single-tier parity**: Forking in-flight at the first growth milestone with $`V \ge 1.5 K_i`$ makes **every exported tier 100% bit-identical to standalone training with zero extra scans** (on 10 GB, standalone 50k and the 50k tier of the 4-tier export both yield `49,994` pieces at `4.927 B/Tok`, vs. legacy `0.9.1`'s `4.604 / 2.7364` vs. `4.611 / 2.7304`); 200k reaches **`6.189 B/Tok`** (ZH/EN/Code `5.589 / 6.279 / 6.824`, BPB `2.7224 / 2.3928 / 2.1635`), edging out `0.9.4` on BPB across all four tiers while cutting peak RSS by **15.2%** vs. `0.9.4` (6.19 GB) and **84.4%** vs. `0.9.2` (33.6 GB).
 - **Shortest token sequence $`\ne`$ minimum-entropy coding**: Tuned SP-BPE `0.2.3` has worse Mixed BPB (96/300 MB `2.9543 / 2.9465`) than SP-Unigram (`2.8675 / 2.8461`); even `SP-BPE-Raw` trails BytePiece badly on Mixed BPB (`2.8583` vs. `2.7197` at 96 MB) while losing on both compression and BPB at 300 MB / 900 MB.
 - **EM & vocabulary scaling**: Hard-EM on a fixed 50k vocab leaves compression unchanged while lowering BPB (`2.9798 → 2.9724`, ~-0.25%); scaling 50k → 200k on 10 GB shows zero vocabulary-bloat penalty (`-0.167 → -0.078 → -0.051 bit/byte`).
 
@@ -397,7 +398,7 @@ Cross-version comparison on identical open slices (`ensure_unicode=True`, 32 thr
 | | `0.9.1` | 50,000 | 8.39 s | 4.456 | 4.472 | 4.881 | 4.595 | 2.7493 |
 | | `0.9.2` / `0.9.3` (L2R) | 50,000 | 4.89 s | 4.496 | 4.512 | 5.011 | 4.661 | 2.7530 |
 | | `0.9.4` (MLE) | 50,000 | **3.12 s** | 4.555 | 4.826 | 5.264 | 4.864 | 2.7277 |
-| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 49,995 | 3.83 s | **4.582** | **4.863** | **5.265** | **4.887** | **2.7197** |
+| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 49,995 | 3.96 s | **4.582** | **4.863** | **5.265** | **4.887** | **2.7197** |
 | **Open 300 MB** (50k) | `0.8.0` | 49,931 | 10.22 s | 4.255 | 4.392 | 4.985 | 4.523 | 2.9646 |
 | | `0.8.1` | 49,930 | 10.36 s | 4.285 | 4.391 | 4.980 | 4.532 | 2.9543 |
 | | `0.8.2` | 49,947 | 8.20 s | 4.351 | 4.434 | 5.148 | 4.618 | 2.9311 |
@@ -406,7 +407,7 @@ Cross-version comparison on identical open slices (`ensure_unicode=True`, 32 thr
 | | `0.9.1` | 50,000 | 19.49 s | 4.471 | 4.486 | 5.018 | 4.645 | 2.7270 |
 | | `0.9.2` / `0.9.3` (L2R) | 50,000 | 12.59 s | 4.496 | 4.492 | 5.030 | 4.659 | 2.7279 |
 | | `0.9.4` (MLE) | 50,000 | **6.86 s** | 4.565 | 4.894 | **5.385** | 4.925 | 2.7074 |
-| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 49,995 | 8.50 s | **4.572** | **4.908** | 5.384 | **4.932** | **2.7049** |
+| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 49,995 | 8.54 s | **4.572** | **4.908** | 5.384 | **4.932** | **2.7049** |
 | **Open 900 MB** (100k) | `0.8.0` | 99,867 | 29.59 s | 4.894 | 4.664 | 5.389 | 4.964 | 2.8246 |
 | | `0.8.1` | 99,870 | 30.32 s | 4.903 | 4.666 | 5.385 | 4.967 | 2.8179 |
 | | `0.8.2` | 99,939 | 24.36 s | 4.962 | 4.681 | 5.479 | 5.019 | 2.8069 |
@@ -415,7 +416,7 @@ Cross-version comparison on identical open slices (`ensure_unicode=True`, 32 thr
 | | `0.9.1` | 100,000 | 55.19 s | 5.014 | 5.163 | 5.702 | 5.276 | 2.5634 |
 | | `0.9.2` / `0.9.3` (L2R) | 100,000 | 39.99 s | 5.050 | 5.122 | 5.701 | 5.276 | 2.5615 |
 | | `0.9.4` (MLE) | 100,000 | **24.27 s** | 5.140 | 5.528 | 6.057 | 5.550 | 2.5407 |
-| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 99,999 | 28.41 s | **5.145** | **5.548** | **6.066** | **5.561** | **2.5386** |
+| | **`1.0.0` (`order=1`, $`\Phi_{\text{LOO}}`$)** | 99,999 | 28.91 s | **5.145** | **5.548** | **6.066** | **5.561** | **2.5386** |
 
 Compared with `0.8.0`, `1.0.0 (order=1)` cuts Mixed BPB cumulatively by **9.84% / 8.76% / 10.13%** across 96 / 300 / 900 MB; compared with `0.9.4` (MLE), it simultaneously improves held-out Mixed `B/Tok` (`+0.47% / +0.14% / +0.20%`) and `BPB` (`-0.29% / -0.09% / -0.08%`) at every scale.
 

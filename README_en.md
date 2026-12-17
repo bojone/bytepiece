@@ -140,7 +140,7 @@ Measured on open datasets (Xeon 8575C, 32 MB each of Chinese Wikipedia, English 
 | HF `tokenizers` Unigram `0.23.3` | 44.72 s | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
 > [!TIP]
-> **1st-order scaling & inference**: At 300 MB (50k) / 900 MB (100k), BytePiece `1.0.0 (order=1)` finishes in **8.54 / 28.91 s** using **1.02 / 2.19 GB** peak memory, reaching **4.932 / 5.561** mixed compression (surpassing tuned `SP-BPE-Raw`'s `4.904 / 5.544`) and **2.7049 / 2.5386** Mixed `BPB-1`; single-run 4-tier export (`200k / 150k / 100k / 50k`) on 10 GB takes just **213.9 s / 6.19 GB** (100% bit-identical to standalone training, reaching `6.191 B/Tok` and `2.4268 BPB-1` at 200k). Zero-copy 32-thread `encode_batch_flat` hits **606 / 326 / 649 MB/s** across ZH/EN/Code; single-thread perfect sampling runs **4.6–6.3×** faster than SP `0.2.3` full-lattice sampling with strict cross-thread reproducibility.
+> **1st-order scaling & inference**: At 300 MB (50k) / 900 MB (100k), BytePiece `1.0.0 (order=1)` finishes in **8.54 / 28.91 s** using **1.02 / 2.19 GB** peak memory, reaching **4.932 / 5.561** mixed compression (surpassing tuned `SP-BPE-Raw`'s `4.904 / 5.544`) and **2.7049 / 2.5386** Mixed `BPB-1`; single-run 4-tier export (`200k / 150k / 100k / 50k`) on 10 GB takes just **240.5 s / 5.25 GB** (100% bit-identical to standalone training, reaching `6.189 B/Tok` and `2.4264 BPB-1` at 200k). Zero-copy 32-thread `encode_batch_flat` hits **606 / 326 / 649 MB/s** across ZH/EN/Code; single-thread perfect sampling runs **4.6–6.3×** faster than SP `0.2.3` full-lattice sampling with strict cross-thread reproducibility.
 
 ### 2. High-Order Language-Model Pruning (`order=1` vs. `order=6` vs. `order='inf'`)
 
