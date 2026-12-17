@@ -26,7 +26,7 @@ BytePiece 是一个纯粹的 Byte-based Unigram 分词器：直接以 UTF-8 字�
 > **v1.0.0 里程碑更新 — 全阶文档级留一法（LOO）训练与固定最小压缩率自动定词表**
 > - **1 阶默认模式（零外部依赖）**：引入精确文档级 LOO 闭式（$`\Phi_{\text{LOO}}`$）自动清理单文档过拟合词，在 96 MB / 300 MB / 900 MB 上同时刷新压缩率与 `BPB-1`。
 > - **高阶语言模型剪枝（可选 `any-gram>=0.1.3`）**：启用 `order=6` / `'inf'` 在 300 MB / 900 MB 上将混合 $`\text{BPB-}\infty`$ 降低 **5.04% / 5.81%**（900 MB 降至 **`1.6082`**，代码分域降至 **`1.1950`** / **-7.43%**），`order=6` 刷新 900 MB $`\text{BPB-6}`$ 最低纪录（**`1.6423`**）。
-> - **固定最小压缩率（`min_compression`）**：全阶统一按留一目标拐点自动确定最优词表大小——900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表领先所有第三方 64k 库与 200k `tiktoken`。同步带来 **4.2×** NumPy 零拷贝解码与 **2.7×** C++ 字符偏移加速（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
+> - **固定最小压缩率（`min_compression`）**：全阶统一按留一目标拐点自动确定最优词表大小——900 MB `min_compression=4.0, order='inf'` 自动收敛至 **`35,467` 词**，在 `3.878 B/Tok` 留出压缩率下达 **`1.6257` BPB-$`\infty`$**，以约一半词表在高阶 `BPB` 上领先所有第三方 64k 库与 200k `tiktoken`。同步带来 **4.2×** NumPy 零拷贝解码与 **2.7×** C++ 字符偏移加速（详见[更新日志](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md)）。
 
 ## 核心特性
 
