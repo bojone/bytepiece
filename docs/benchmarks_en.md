@@ -83,12 +83,12 @@ When downstream evaluation targets higher-order conditional cross-entropy ($`\te
 
 | Scale (Target Vocab, Threads) | `order` | Train Time↓ | Peak RSS↓ | Actual Vocab | Mixed B/Tok | Mixed BPB-1↓ | Mixed BPB-3↓ | Mixed BPB-6↓ | Mixed BPB-$`\infty`$↓ | Code BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | **7.47 s** | **1.08 GB** | 31,998 | **4.411** | **2.9063** | **1.9704** | 1.8978 | 1.8882 | 1.5623 |
-| | `6` | 24.00 s | 3.41 GB | 25,561 | 3.348 | 3.2394 | 1.9760 | 1.8269 | 1.8108 | 1.4842 |
-| | **`'inf'`** | 24.67 s | 3.65 GB | 20,425 | 2.962 | 3.4401 | 2.0150 | **1.8212** | **1.7930 (-5.04%)** | **1.4647** |
-| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | **23.55 s** | **2.30 GB** | 63,999 | **4.985** | **2.7346** | **1.7987** | 1.7203 | 1.7074 | 1.2909 |
-| | `6` | 76.91 s | 9.14 GB | 38,776 | 3.712 | 3.0746 | 1.8168 | **1.6423** | 1.6217 | 1.2154 |
-| | **`'inf'`** | 76.55 s | 9.99 GB | 29,188 | 3.170 | 3.2998 | 1.8902 | 1.6505 | **1.6082 (-5.81%)** | **1.1950** |
+| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | **7.47 s** | **0.86 GB** | 31,998 | **4.411** | **2.9063** | **1.9704** | 1.8978 | 1.8882 | 1.5623 |
+| | `6` | 24.66 s | 3.19 GB | 25,561 | 3.348 | 3.2394 | 1.9760 | 1.8269 | 1.8108 | 1.4842 |
+| | **`'inf'`** | 24.91 s | 3.48 GB | 20,425 | 2.962 | 3.4401 | 2.0150 | **1.8212** | **1.7930 (-5.04%)** | **1.4647** |
+| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | **23.04 s** | **1.96 GB** | 63,999 | **4.985** | **2.7346** | **1.7987** | 1.7203 | 1.7074 | 1.2909 |
+| | `6` | 76.39 s | 8.52 GB | 38,776 | 3.712 | 3.0746 | 1.8168 | **1.6423** | 1.6217 | 1.2154 |
+| | **`'inf'`** | 79.66 s | 9.47 GB | 29,188 | 3.170 | 3.2998 | 1.8902 | 1.6505 | **1.6082 (-5.81%)** | **1.1950** |
 | **10 GB*** ($`\le 50\text{k}`$, 64T) | `1` (default) | **170.3 s** | **4.50 GB** | 49,994 | **4.927** | **2.7207** | **1.4144** | 1.1728 | 1.1458 | 0.5588 |
 | | `6` | 722.0 s | 74.02 GB | 49,992 | 4.492 | 2.8247 | 1.4304 | **1.1493** | 1.1218 | 0.5500 |
 | | **`'inf'`** | 786.1 s | 120.18 GB | 34,203 | 3.591 | 3.1302 | 1.5969 | 1.1837 | **1.1089 (-3.22%)** | **0.5310** |
@@ -134,8 +134,8 @@ Passing `Trainer(min_compression=C, order=...)` without `max_vocab_size` monitor
 | | `min_compression=4.0, order=3` | 45.7 s | 154,006 | 5.490 | 4.760 | 2.7756 | **1.9322** | 1.8918 | 1.8846 |
 | | `min_compression=4.0, order=6` | 30.7 s | 31,281 | **4.053** | 3.707 | 3.0866 | 1.9443 | 1.8278 | 1.8150 |
 | | `min_compression=4.0, order='inf'` | **30.0 s** | 31,956 | **4.051** | 3.686 | 3.0829 | 1.9467 | **1.8265** | **1.8119** |
-| **900 MB** | `min_compression=4.0, order=1` | **66.5 s** | 920,902 | 7.964 | **7.116** | **2.3133** | 1.8616 | 1.8432 | 1.8348 |
-| | **`min_compression=4.0, order='inf'`** | 100.1 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
+| **900 MB** | `min_compression=4.0, order=1` | **67.0 s** | 920,902 | 7.964 | **7.116** | **2.3133** | 1.8616 | 1.8432 | 1.8348 |
+| | **`min_compression=4.0, order='inf'`** | 100.8 s | **35,467** | **4.048** | 3.878 | 3.0157 | 1.8118 | **1.6472** | **1.6257** |
 | | `min_compression=4.4, order='inf'` | 94.4 s | 69,378 | **4.453** | 4.217 | 2.8771 | **1.7859** | 1.6530 | 1.6348 |
 | **10 GB*** (64T) | **`min_compression=4.0, order='inf'`** | 1061.3 s | **56,511** | **4.062** | 4.056 | 2.9211 | 1.5200 | 1.1642 | **1.1121** |
 
@@ -152,7 +152,7 @@ Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix,
 
 | Train Size | Target Vocab | Library / Algorithm | Train Time↓ | Peak RSS↓ | ZH B/Tok↑ | EN B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed Bit/B↓ |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **96 MB** | 50k | **BytePiece `1.0.0` (`order=1`)** | **3.83 s** | **770 MB** | 4.582 | **4.863** | 5.265 | 4.887 | **2.7197** |
+| **96 MB** | 50k | **BytePiece `1.0.0` (`order=1`)** | **3.96 s** | **640 MB** | 4.582 | **4.863** | 5.265 | 4.887 | **2.7197** |
 | | | SP-Unigram `0.2.3` (default) | 70.32 s | 1,885 MB | 4.184 | 3.932 | 2.357 | 3.269 | 3.0984 |
 | | | SP-Unigram `0.2.3` (compression-tuned, §3.2) | 91.79 s | 2,417 MB | 4.505 | 4.331 | 4.473 | 4.435 | 2.8675 |
 | | | SP-BPE `0.2.3` (default) | 13.27 s | 1,686 MB | 4.266 | 4.243 | 2.473 | 3.431 | 3.1758 |
@@ -162,7 +162,7 @@ Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix,
 | | | HF `tokenizers` BPE `0.23.3` | 28.00 s | 2,931 MB | 4.025 | 4.075 | 3.614 | 3.893 | 3.0644 |
 | | | HF `tokenizers` Unigram `0.23.3` | 44.72 s | 2,842 MB | 3.986 | 3.095 | 3.031 | 3.319 | 3.2428 |
 | | | *Ref: tiktoken `o200k_base` `0.14.0` (200k pretrained)* | - | - | 3.118 | 4.301 | 4.094 | 3.762 | - |
-| **300 MB** | 50k | **BytePiece `1.0.0` (`order=1`)** | **8.50 s** | **1,208 MB** | 4.572 | **4.908** | **5.384** | **4.932** | **2.7049** |
+| **300 MB** | 50k | **BytePiece `1.0.0` (`order=1`)** | **8.54 s** | **1,045 MB** | 4.572 | **4.908** | **5.384** | **4.932** | **2.7049** |
 | | | SP-Unigram `0.2.3` (default) | 227.44 s | 5,675 MB | 4.193 | 3.965 | 2.369 | 3.287 | 3.0860 |
 | | | SP-Unigram `0.2.3` (compression-tuned) | 350.99 s | 6,665 MB | 4.518 | 4.369 | 4.568 | 4.483 | 2.8461 |
 | | | SP-BPE `0.2.3` (default) | 26.05 s | 3,933 MB | 4.238 | 4.261 | 2.484 | 3.436 | 3.1688 |
@@ -170,7 +170,7 @@ Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix,
 | | | SP-BPE-Raw `0.2.3` (default) | 70.76 s | 9,945 MB | 4.157 | 4.628 | 3.820 | 4.176 | 3.0434 |
 | | | SP-BPE-Raw `0.2.3` (compression-tuned) | 91.07 s | 12,737 MB | 4.576 | 4.849 | 5.347 | 4.904 | 2.8475 |
 | | | HF BPE / Unigram `0.23.3` | 63.61 / 92.73 s | 6,145 / 3,330 MB | 4.007 / 3.973 | 4.091 / 2.982 | 3.633 / 2.893 | 3.900 / 3.216 | 3.0576 / 3.2884 |
-| **900 MB** | 100k | **BytePiece `1.0.0` (`order=1`)** | **28.41 s** | **2,563 MB** | 5.145 | **5.548** | **6.066** | **5.561** | **2.5386** |
+| **900 MB** | 100k | **BytePiece `1.0.0` (`order=1`)** | **28.91 s** | **2,247 MB** | 5.145 | **5.548** | **6.066** | **5.561** | **2.5386** |
 | | | SP-Unigram `0.2.3` (default, 32-line chunks) | 201.47 s | 10,035 MB | 4.371 | 4.128 | 2.301 | 3.313 | 2.9795 |
 | | | SP-Unigram `0.2.3` (tuned, 2 KB chunks) | 528.03 s | 11,286 MB | 4.976 | 4.833 | 5.040 | 4.948 | 2.7293 |
 | | | SP-BPE `0.2.3` (default) | 79.12 s | 11,239 MB | 4.687 | 4.553 | 2.543 | 3.631 | 3.0454 |
@@ -180,7 +180,7 @@ Comparing current stable releases on the same open shards (1:1:1 ZH/EN/Code mix,
 | | | HF BPE / Unigram `0.23.3` | 203.39 / 259.79 s | 18,598 / 8,250 MB | 4.398 / 4.247 | 4.327 / 2.787 | 3.735 / 2.737 | 4.131 / 3.126 | 2.9389 / 3.3246 |
 | **10 GB** | 50k / 200k | **BytePiece `0.9.4` (64T, 4-tier export)** | **213.9 s** | **6.19 GB** | 4.495 / **5.592** | 4.941 / **6.278** | 5.437 / **6.829** | 4.927 / **6.191** | 2.7223 / **2.4268** |
 
-- **Near-linear scaling & BPE speed/memory attribution**: From 96 MB → 300 MB → 900 MB, BytePiece `1.0.0 (order=1)` scales **3.83 → 8.50 → 28.41 s** and **0.75 → 1.18 → 2.50 GB** in peak memory (single-run 4-tier export on 10 GB takes `213.9 s / 6.19 GB` at 64 threads). At 900 MB / 100k, it is **8.8× faster** than tuned `SP-BPE-Raw 0.2.3` (**7.1%** of its memory) while beating it on EN, Code, Mixed `B/Tok` (**5.561** vs. `5.544`), and Mixed `BPB` (**2.5386** vs. `2.6784`), **7.2× faster** than `HF BPE 0.23.3` (**13.8%** memory), and **18.6× faster** than tuned `SP-Unigram 0.23.3` (**22.7%** memory). This order-of-magnitude gap stems from two **structural algorithmic differences**: (1) standard BPE is strictly sequential single-pair merging (~100,000 dependent steps), whereas BytePiece leverages global Viterbi to grow geometrically at $`1.5\times`$ in just **13–15 embarrassingly parallel read-only passes**; (2) without whitespace splitting, standard BPE maintains corpus-wide doubly linked lists and inverted position indices (36.3 GB RAM + random jumps), whereas BytePiece executes purely sequential read-only scans (full-document exact decoding + 8-byte packed hash maps + `pread` spill). *(Caveat: specialized BPE trainers that first collapse text into a tiny unique-word frequency table via strict language regexes can also run fast, at the cost of binding to hand-crafted regexes and forbidding cross-space/punctuation/line merges.)*
+- **Near-linear scaling & BPE speed/memory attribution**: From 96 MB → 300 MB → 900 MB, BytePiece `1.0.0 (order=1)` scales **3.96 → 8.54 → 28.91 s** and **0.62 → 1.02 → 2.19 GB** in peak memory (single-run 4-tier export on 10 GB takes `213.9 s / 6.19 GB` at 64 threads). At 900 MB / 100k, it is **8.7× faster** than tuned `SP-BPE-Raw 0.2.3` (**6.2%** of its memory) while beating it on EN, Code, Mixed `B/Tok` (**5.561** vs. `5.544`), and Mixed `BPB` (**2.5386** vs. `2.6784`), **7.0× faster** than `HF BPE 0.23.3` (**12.1%** memory), and **18.3× faster** than tuned `SP-Unigram 0.2.3` (**19.9%** memory). This order-of-magnitude gap stems from two **structural algorithmic differences**: (1) standard BPE is strictly sequential single-pair merging (~100,000 dependent steps), whereas BytePiece leverages global Viterbi to grow geometrically at $`1.5\times`$ in just **13–15 embarrassingly parallel read-only passes**; (2) without whitespace splitting, standard BPE maintains corpus-wide doubly linked lists and inverted position indices (36.3 GB RAM + random jumps), whereas BytePiece executes purely sequential read-only scans (full-document exact decoding + 8-byte packed hash maps + `pread` spill). *(Caveat: specialized BPE trainers that first collapse text into a tiny unique-word frequency table via strict language regexes can also run fast, at the cost of binding to hand-crafted regexes and forbidding cross-space/punctuation/line merges.)*
 - **Both metrics improve with scale**: Mixed compression climbs **4.887 (96 MB, 50k) → 4.932 (300 MB, 50k) → 5.561 (900 MB, 100k) → 6.191 (10 GB, 200k)** while Mixed BPB drops **2.7197 → 2.7049 → 2.5386 → 2.4268**; with just a 50k vocab, BytePiece beats the 200k `o200k_base` on ZH (32% fewer tokens), EN (12% fewer), and Code (22% fewer).
 - **Note on SP BPB at 900 MB**: Native `input=file` strips `\n` and inflates default SP-Unigram BPB to 3.7722; for fairness, we evaluate the **streaming 32-line-chunk model** preserving internal newlines (2,020 newline-containing pieces). Compression-tuned SP-Unigram with 2 KB streaming chunks (528.03 s / 11,286 MB) achieves ZH/EN/Code/Mixed BPB of `2.9108 / 2.7062 / 2.5706 / 2.7293` vs. BytePiece `1.0.0 (order=1)`'s **`2.7873 / 2.5418 / 2.2861 / 2.5386`**.
 

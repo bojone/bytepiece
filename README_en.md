@@ -129,7 +129,7 @@ Measured on open datasets (Xeon 8575C, 32 MB each of Chinese Wikipedia, English 
 
 | Library / Algorithm | Train Time↓ | Peak Memory↓ | ZH B/Tok↑ | Code B/Tok↑ | Mixed B/Tok↑ | Mixed BPB-1↓ | ZH 1-thread↑ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **BytePiece `1.0.0` (`order=1`)** | **3.83 s** | **770 MB** | 4.582 | 5.265 | 4.887 | **2.7197** | **56.2 MB/s** |
+| **BytePiece `1.0.0` (`order=1`)** | **3.96 s** | **640 MB** | 4.582 | 5.265 | 4.887 | **2.7197** | **56.2 MB/s** |
 | SP-Unigram `0.2.3` (default) | 70.32 s | 1,885 MB | 4.184 | 2.357 | 3.269 | 3.0984 | 26.5 MB/s |
 | SP-Unigram `0.2.3` (compression-tuned) | 91.79 s | 2,417 MB | 4.505 | 4.473 | 4.435 | 2.8675 | 26.9 MB/s |
 | SP-BPE `0.2.3` (default) | 13.27 s | 1,686 MB | 4.266 | 2.473 | 3.431 | 3.1758 | 15.0 MB/s |
@@ -140,7 +140,7 @@ Measured on open datasets (Xeon 8575C, 32 MB each of Chinese Wikipedia, English 
 | HF `tokenizers` Unigram `0.23.3` | 44.72 s | 2,842 MB | 3.986 | 3.031 | 3.319 | 3.2428 | 2.1 MB/s |
 
 > [!TIP]
-> **1st-order scaling & inference**: At 300 MB (50k) / 900 MB (100k), BytePiece `1.0.0 (order=1)` finishes in **8.50 / 28.41 s** using **1.18 / 2.50 GB** peak memory, reaching **4.932 / 5.561** mixed compression (surpassing tuned `SP-BPE-Raw`'s `4.904 / 5.544`) and **2.7049 / 2.5386** Mixed `BPB-1`; single-run 4-tier export (`200k / 150k / 100k / 50k`) on 10 GB takes just **213.9 s / 6.19 GB** (100% bit-identical to standalone training, reaching `6.191 B/Tok` and `2.4268 BPB-1` at 200k). Zero-copy 32-thread `encode_batch_flat` hits **606 / 326 / 649 MB/s** across ZH/EN/Code; single-thread perfect sampling runs **4.6–6.3×** faster than SP `0.2.3` full-lattice sampling with strict cross-thread reproducibility.
+> **1st-order scaling & inference**: At 300 MB (50k) / 900 MB (100k), BytePiece `1.0.0 (order=1)` finishes in **8.54 / 28.91 s** using **1.02 / 2.19 GB** peak memory, reaching **4.932 / 5.561** mixed compression (surpassing tuned `SP-BPE-Raw`'s `4.904 / 5.544`) and **2.7049 / 2.5386** Mixed `BPB-1`; single-run 4-tier export (`200k / 150k / 100k / 50k`) on 10 GB takes just **213.9 s / 6.19 GB** (100% bit-identical to standalone training, reaching `6.191 B/Tok` and `2.4268 BPB-1` at 200k). Zero-copy 32-thread `encode_batch_flat` hits **606 / 326 / 649 MB/s** across ZH/EN/Code; single-thread perfect sampling runs **4.6–6.3×** faster than SP `0.2.3` full-lattice sampling with strict cross-thread reproducibility.
 
 ### 2. High-Order Language-Model Pruning (`order=1` vs. `order=6` vs. `order='inf'`)
 
@@ -148,13 +148,13 @@ Conventional tokenizers optimize only uniform compression or 1st-order `BPB-1` (
 
 | Scale (Constraint, Threads) | `order` | Actual Vocab | Train Time↓ | Peak Memory↓ | BPB-6↓ | BPB-$`\infty`$↓ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | 31,998 | **7.47 s** | **1.08 GB** | 1.8978 | 1.8882 |
-| | `6` | 25,561 | 24.00 s | 3.41 GB | 1.8269 | 1.8108 |
-| | **`'inf'`** | 20,425 | 24.67 s | 3.65 GB | **1.8212** | **1.7930 (-5.04%)** |
-| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | 63,999 | **23.55 s** | **2.30 GB** | 1.7203 | 1.7074 |
-| | `6` | 38,776 | 76.91 s | 9.14 GB | **1.6423** | 1.6217 |
-| | **`'inf'`** | 29,188 | 76.55 s | 9.99 GB | 1.6505 | **1.6082 (-5.81%)** |
-| **900 MB** (`min_compression=4.0`, 32T) | **`'inf'`** | 35,467 | 100.05 s | 9.18 GB | **1.6472** | **1.6257** |
+| **300 MB** ($`\le 32\text{k}`$, 32T) | `1` (default) | 31,998 | **7.47 s** | **0.86 GB** | 1.8978 | 1.8882 |
+| | `6` | 25,561 | 24.66 s | 3.19 GB | 1.8269 | 1.8108 |
+| | **`'inf'`** | 20,425 | 24.91 s | 3.48 GB | **1.8212** | **1.7930 (-5.04%)** |
+| **900 MB** ($`\le 64\text{k}`$, 32T) | `1` (default) | 63,999 | **23.04 s** | **1.96 GB** | 1.7203 | 1.7074 |
+| | `6` | 38,776 | 76.39 s | 8.52 GB | **1.6423** | 1.6217 |
+| | **`'inf'`** | 29,188 | 79.66 s | 9.47 GB | 1.6505 | **1.6082 (-5.81%)** |
+| **900 MB** (`min_compression=4.0`, 32T) | **`'inf'`** | 35,467 | 100.77 s | 8.40 GB | **1.6472** | **1.6257** |
 
 ![Compression vs. High-Order BPB-∞ Pareto Frontier (900 MB Cross-Library)](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pareto_bpb_compression.svg)
 

@@ -3111,7 +3111,8 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             })) return false;
         } else {
             struct FlatBatch { BigVec<uint32_t> toks; std::vector<uint32_t> lens; };
-            const size_t kRamBatch = std::max<size_t>(256, nc / std::max<size_t>(1, size_t(n_workers) * 4));
+            const size_t kRamBatch = std::clamp(nc / std::max<size_t>(1, size_t(n_workers) * 8),
+                                                size_t(64), size_t(4096));
             const size_t n_ram_batches = (nc + kRamBatch - 1) / kRamBatch;
             std::vector<FlatBatch> batches(cache.in_ram ? n_ram_batches : cache.in_spill ? cache.spill_batches.size() : 0);
             if (cache.cached()) {

@@ -39,20 +39,20 @@
   <line x1="413.2" y1="340" x2="413.2" y2="345" stroke="#94A3B8"/>
   <text x="413.2" y="357.0" font-size="10.0" fill="#334155" font-weight="700" text-anchor="middle">10 GB</text>
   <text x="413.2" y="370.0" font-size="9.0" fill="#64748B" font-weight="500" text-anchor="middle">(4 tiers)</text>
-  <polyline points="94.8,336.6 172.5,332.4 247.4,314.4 413.2,147.5" fill="none" stroke="#2563EB" stroke-width="2.5"/>
-  <polyline points="94.8,319.8 172.5,308.1 247.4,272.5 413.2,172.9" fill="none" stroke="#059669" stroke-width="2.5" stroke-dasharray="6,3"/>
-  <circle cx="94.8" cy="336.6" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
-  <circle cx="94.8" cy="319.8" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="102.8" y="330.6" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">3.8s</text>
-  <text x="94.8" y="309.8" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">0.75GB</text>
-  <circle cx="172.5" cy="332.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
-  <circle cx="172.5" cy="308.1" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="180.5" y="341.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">8.5s</text>
-  <text x="168.5" y="298.1" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">1.18GB</text>
-  <circle cx="247.4" cy="314.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
-  <circle cx="247.4" cy="272.5" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
-  <text x="255.4" y="320.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">28.4s</text>
-  <text x="241.4" y="262.5" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">2.50GB</text>
+  <polyline points="94.8,336.4 172.5,332.3 247.4,314.0 413.2,147.5" fill="none" stroke="#2563EB" stroke-width="2.5"/>
+  <polyline points="94.8,323.3 172.5,312.5 247.4,280.9 413.2,172.9" fill="none" stroke="#059669" stroke-width="2.5" stroke-dasharray="6,3"/>
+  <circle cx="94.8" cy="336.4" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="94.8" cy="323.3" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="102.8" y="330.4" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">4.0s</text>
+  <text x="94.8" y="313.3" font-size="9.4" fill="#047857" font-weight="700" text-anchor="middle">0.62GB</text>
+  <circle cx="172.5" cy="332.3" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="172.5" cy="312.5" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="180.5" y="341.3" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">8.5s</text>
+  <text x="168.5" y="302.5" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">1.02GB</text>
+  <circle cx="247.4" cy="314.0" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="247.4" cy="280.9" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="255.4" y="320.0" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="start">28.9s</text>
+  <text x="241.4" y="270.9" font-size="9.4" fill="#047857" font-weight="700" text-anchor="end">2.19GB</text>
   <circle cx="413.2" cy="147.5" r="4.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
   <circle cx="413.2" cy="172.9" r="4.0" fill="#059669" stroke="#FFFFFF" stroke-width="1.5"/>
   <text x="407.2" y="137.5" font-size="9.4" fill="#1D4ED8" font-weight="700" text-anchor="end">213.9s</text>
@@ -114,11 +114,11 @@
   <line x1="716" y1="340.5" x2="734" y2="340.5" stroke="#2563EB" stroke-width="2.4"/>
   <text x="740.0" y="344.0" font-size="9.6" fill="#1D4ED8" font-weight="700" text-anchor="start">Mixed B/Tok ↑ (right)</text>
   <rect x="516.0" y="358" width="138.0" height="50" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/>
-  <text x="585.0" y="378.0" font-size="10.0" fill="#1D4ED8" font-weight="700" text-anchor="middle">19.7× Faster Train</text>
-  <text x="585.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">75.4 s → 3.83 s</text>
+  <text x="585.0" y="378.0" font-size="10.0" fill="#1D4ED8" font-weight="700" text-anchor="middle">19.0× Faster Train</text>
+  <text x="585.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">75.4 s → 3.96 s</text>
   <rect x="660.0" y="358" width="138.0" height="50" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
-  <text x="729.0" y="378.0" font-size="10.0" fill="#047857" font-weight="700" text-anchor="middle">55× Lower Tree RSS</text>
-  <text x="729.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">42.4 GB → 0.77 GB</text>
+  <text x="729.0" y="378.0" font-size="10.0" fill="#047857" font-weight="700" text-anchor="middle">66× Lower Tree RSS</text>
+  <text x="729.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">42.4 GB → 0.64 GB</text>
   <rect x="804.0" y="358" width="138.0" height="50" rx="6" fill="#F5F3FF" stroke="#DDD6FE"/>
   <text x="873.0" y="378.0" font-size="10.0" fill="#6D28D9" font-weight="700" text-anchor="middle">14.4× Faster Encode</text>
   <text x="873.0" y="395.0" font-size="9.4" fill="#334155" font-weight="600" text-anchor="middle" class="mono">3.9 → 56.2 MB/s</text>
