@@ -163,7 +163,7 @@ $$
 \end{aligned}
 $$
 
-Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed in one lightweight self-consistent histogram pass and reused across halving steps to avoid corpus rescans; external corpus-free `Tokenizer(..., drop_dead=True)` uses $`\varepsilon = 0,\; \delta\Phi(w) = 0`$, recovering pure MLE). Setting smoothed totals $`\tilde{T} = T + \varepsilon |V|`$ and $`\tilde{C}_u = C_u + \varepsilon`$, and grouping $`C_w \ln \tilde{T}`$ with $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ to prevent catastrophic cancellation yields the numerically stable 1st-order document-level LOO deletion loss (in nats):
+Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed in one lightweight self-consistent histogram pass and reused across halving steps to avoid corpus rescans; external corpus-free `Tokenizer(..., drop_dead=True)` uses $`\varepsilon = 0,\; \delta\Phi(w) = 0`$, recovering pure MLE). Setting smoothed totals $`\tilde{T} = T + \varepsilon |V|`$ and $`\tilde{C}_u = C_u + \varepsilon`$, and grouping $`C_w \ln \tilde{T}`$ with $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ to prevent catastrophic cancellation yields a numerically stable approximation to the 1st-order document-level LOO deletion loss (in nats):
 
 $$
 \begin{aligned}
@@ -172,6 +172,8 @@ $$
 &\quad - \sum_u \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]
 \end{aligned}
 $$
+
+With only `min_compression` set, the Grow stopping probe recomputes the full leave-one-out objective on the current segmentation: $`\sum_d T_d\ln(T-T_d+\varepsilon |V|)-\sum_w \Phi_{\text{LOO}}(w)`$, where $`T_d`$ is the token count of document $`d`$. Prune applies the leave-one-out correction to the candidate itself and estimates the subpiece and length changes from pooled counts.
 
 All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| \gt K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributing counts and removing dead pieces; once $`|V| \le K`$, it runs up to 2 equally split constrained cleanup rounds to clear any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) \lt 0`$.
 

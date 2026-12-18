@@ -3005,9 +3005,10 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     // storage tiers share one deterministic pass independent of thread scheduling.
     auto encode_stream = [&](const PieceCounts& vocab, TokenStream* out, std::vector<uint64_t>* counts,
                              DoubleArrayTrie* out_trie = nullptr,
-                             std::vector<double>* out_phi_loo = nullptr) -> bool {
+                             std::vector<double>* out_phi_loo = nullptr, double* out_loo_nll = nullptr) -> bool {
         const size_t Vn = vocab.size(), nc = cache.n_chunks();
         const bool want_phi = (out_phi_loo != nullptr);
+        std::vector<std::unordered_map<size_t, uint64_t>> length_hist(out_loo_nll ? n_workers : 0);
         const bool want_cnt = (counts != nullptr || want_phi);
         DoubleArrayTrie enc_trie;
         {
@@ -3097,7 +3098,8 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
         if (!out) {
             if (!scan_corpus([&](const uint8_t* ptr, size_t len, int tid, Segmentation& seg, Ids& ids) {
                 thread_local std::vector<uint32_t> doc_ids;
-                encode_span(ptr, len, nullptr, want_cnt ? thr_cnt[tid].data() : nullptr, tid, doc_ids, seg, ids);
+                size_t n = encode_span(ptr, len, nullptr, want_cnt ? thr_cnt[tid].data() : nullptr, tid, doc_ids, seg, ids);
+                if (out_loo_nll && n) ++length_hist[tid][n];
             })) return false;
         } else {
             struct FlatBatch { BigVec<uint32_t> toks; std::vector<uint32_t> lens; };
@@ -3251,6 +3253,17 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                 }
                 (*out_phi_loo)[id] = p;
             });
+            if (out_loo_nll) {
+                // Merge before taking logs so the stopping decision is independent of scheduling.
+                std::map<size_t, uint64_t> lengths;
+                for (const auto& local : length_hist)
+                    for (auto [len, freq] : local) lengths[len] += freq;
+                uint64_t total = std::accumulate(cnt_ref.begin(), cnt_ref.end(), uint64_t(0));
+                double nll = -std::accumulate(out_phi_loo->begin(), out_phi_loo->end(), 0.0);
+                for (auto [len, freq] : lengths)
+                    nll += double(freq * len) * std::log(double(total - len) + kLooEps * double(Vn));
+                *out_loo_nll = nll;
+            }
         }
         if (out_trie) *out_trie = std::move(enc_trie);
         return true;
@@ -3654,15 +3667,8 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
             strip_incomplete_utf8(probe);
             double cur_loo = std::numeric_limits<double>::infinity();
             if (!ag.enabled()) {
-                std::vector<uint64_t> c1;
-                std::vector<double> phi1;
-                if (!encode_stream(probe, nullptr, &c1, nullptr, &phi1)) return nullptr;
-                double t_tot = 0.0, sum_phi = 0.0;
-                for (size_t id = 0; id < probe.size(); ++id) {
-                    t_tot += double(c1[id]);
-                    sum_phi += phi1[id];
-                }
-                cur_loo = t_tot > 0.0 ? (t_tot * std::log(t_tot + kLooEps * double(probe.size())) - sum_phi) : 0.0;
+                std::vector<double> phi;
+                if (!encode_stream(probe, nullptr, nullptr, nullptr, &phi, &cur_loo)) return nullptr;
             } else if (ag.score_loo) {
                 TokenStream st;
                 if (!encode_stream(probe, &st, nullptr)) return nullptr;

@@ -163,7 +163,7 @@ $$
 \end{aligned}
 $$
 
-其中 $`\delta\Phi(w) \le 0`$ 就是词 $`w`$ 的文档级 LOO 修正量（通过单遍自洽直方图流扫算得，多轮剪枝中沿用初值避免重扫全语料；外部无语料 `Tokenizer(..., drop_dead=True)` 时取 $`\varepsilon = 0,\; \delta\Phi(w) = 0`$ 退化为纯 MLE）。记平滑总词次 $`\tilde{T} = T + \varepsilon |V|`$、平滑子词频次 $`\tilde{C}_u = C_u + \varepsilon`$，将 $`C_w \ln \tilde{T}`$ 与 $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ 配对提出以消除大数相减误差，即得精确的全局 1 阶文档级 LOO 删除熵损（单位：nat）：
+其中 $`\delta\Phi(w) \le 0`$ 就是词 $`w`$ 的文档级 LOO 修正量（通过单遍自洽直方图流扫算得，多轮剪枝中沿用初值避免重扫全语料；外部无语料 `Tokenizer(..., drop_dead=True)` 时取 $`\varepsilon = 0,\; \delta\Phi(w) = 0`$ 退化为纯 MLE）。记平滑总词次 $`\tilde{T} = T + \varepsilon |V|`$、平滑子词频次 $`\tilde{C}_u = C_u + \varepsilon`$，将 $`C_w \ln \tilde{T}`$ 与 $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ 配对提出以消除大数相减误差，得到 1 阶文档级 LOO 删除熵损的近似（单位：nat）：
 
 $$
 \begin{aligned}
@@ -172,6 +172,8 @@ $$
 &\quad - \sum_u \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]
 \end{aligned}
 $$
+
+只指定 `min_compression` 时，Grow 停止探针会在当前分词上重新计算完整的留一目标：$`\sum_d T_d\ln(T-T_d+\varepsilon |V|)-\sum_w \Phi_{\text{LOO}}(w)`$，其中 $`T_d`$ 是第 $`d`$ 篇的 token 数。Prune 的逐词估计只对候选词自身做留一修正，子词与总长度的增量使用汇总计数。
 
 所有 256 个单字节恒取 $`+\infty`$ 保底保留。当 $`|V| \gt K`$ 时，每轮按上式（并结合 3.5 节约束求解器）逐轮减半至 $`\max(K, \lfloor |V| / 2 \rfloor)`$、回流频次并消除死词，到达 $`|V| \le K`$ 后再执行至多 2 轮等分约束清理，清除剩余 $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) \lt 0`$ 的过拟合词。
 

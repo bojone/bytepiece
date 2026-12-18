@@ -111,6 +111,12 @@ def test_first_order_constraints_and_loo():
     p_spl = _core.train(df1_docs, [800], workers=4, cache_mb=1, verbose=False)[0]
     p_str = _core.train(df1_docs, [800], workers=4, cache_mb=0, verbose=False)[0]
     assert sorted(p_ram) == sorted(p_spl) == sorted(p_str), 'Phi_LOO RAM/spill/stream mismatch'
+    # The compression-only growth probe uses document lengths as well as token frequencies.
+    skew = docs[:80] + [docs[-1] * 200, '', 'x']
+    auto = _core.train(skew, [0], min_compressions=[1.5], workers=1, cache_mb=64, verbose=False)
+    for mb in (0, 1):
+        other = _core.train(skew[::-1], [0], min_compressions=[1.5], workers=4, cache_mb=mb, verbose=False)
+        assert sorted(other[0]) == sorted(auto[0])
     # Verify encode(iter=True, return_offsets=True) parity on NFC and non-NFC inputs.
     ids_nfc, off_nfc = t_df1_1t.encode('hello world', iter=True, return_offsets=True)
     ids_nfd, off_nfd = t_df1_1t.encode('cafe\u0301', iter=True, return_offsets=True)
