@@ -46,7 +46,8 @@ def _added_entries(tokens, lstrip=False, rstrip=False, atomic=True, special=True
 
 
 def _assign_ids(entries, existing=(), start_id=3, overwrite=True):
-    current = {e[0]: list(e) for e in existing}
+    """Return the complete table and the entries assigned in this call, both in input order."""
+    current = {e[0]: tuple(e) for e in existing}
     used = {e[1] for e in current.values()}
     added, next_id = [], start_id
     for content, tid, *rest in entries:
@@ -56,7 +57,7 @@ def _assign_ids(entries, existing=(), start_id=3, overwrite=True):
             while next_id in used:
                 next_id += 1
             tid = next_id
-        entry = [content, int(tid), *rest]
+        entry = (content, int(tid), *rest)
         current[content] = entry
         used.add(tid)
         added.append(entry)
@@ -80,10 +81,31 @@ class _Encoded:
         offs = self.offsets + (other.offsets or []) if self.offsets is not None else None
         return _Encoded(self.ids + other.ids, self.type_ids + other.type_ids, offs)
 
-    def padded(self, target, pad_id, side):
-        n = max(0, target - len(self))
+    def truncate(self, limit, side, stride=None):
+        if limit is None or len(self) <= limit:
+            return self, []
+        left = side == 'left'
+        main = self[len(self) - limit:] if left else self[:limit]
+        if stride is None:
+            return main, []
+
+        # Window positions are distances from the retained end of the sequence.
+        step = limit - stride
+        shifts = range(step, len(self) - limit + step, step)
+        if left:
+            ends = (len(self) - shift for shift in shifts)
+            return main, [self.ids[max(0, end - limit):end] for end in ends]
+        return main, [self.ids[start:start + limit] for start in shifts]
+
+    def pad_and_mask(self, target, pad_id, side):
+        mask = [1] * len(self)
+        n = target - len(self)
+        if n <= 0:
+            return self, mask
         pads = _Encoded([pad_id] * n, [0] * n, [(0, 0)] * n if self.offsets is not None else None)
-        return pads + self if side == 'left' else self + pads
+        if side == 'left':
+            return pads + self, [0] * n + mask
+        return self + pads, mask + [0] * n
 
 
 def _parse_template(template):

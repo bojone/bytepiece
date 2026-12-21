@@ -109,7 +109,7 @@ where $`\mathrm{PMI}(u, v) = \ln \frac{p(u, v)}{p(u)\, p(v)} = \ln \frac{f \cdot
 
 Let $`K_1, K_2, \dots`$ be the requested piece budgets (after reserving `<pad>`, `<bos>`, `<eos>`, and any training-time special tokens), with per-tier overshoot thresholds $`K_{\text{grow}, i} = \lceil 1.5 K_i \rceil`$ (pure single-byte tiers $`K_i \le 256`$ export directly from Round 0 single-byte counts) and maximum threshold $`K_{\text{grow}} = \max_i K_{\text{grow}, i}`$. Training grows $`V_0`$ along the fixed $`1.5\times`$ geometric trajectory (without clamping step sizes to any intermediate $`K_i`$) until $`|V_r| \ge K_{\text{grow}}`$:
 
-1. **Round 0 (dense 256-byte pass)**: Skips Viterbi completely; a single pass over raw bytes populates a dense $`256 \times 256`$ pair table, scores $`\Delta\mathrm{NLL}_{\text{merge}}`$, and adds the top 256 pairs (reaching 512 pieces).
+1. **Round 0 (byte pairs)**: Each byte is one piece. A single pass over the corpus populates a dense $`256 \times 256`$ table of adjacent byte counts. Rank eligible pairs with positive $`\Delta\mathrm{NLL}_{\text{merge}}`$ by decreasing gain and add up to 256 of them, for at most 512 pieces.
 2. **Round $`r`$ ($`|V_r| \lt K_{\text{grow}}`$, geometric step $`g = 1.5`$):**
    - Runs a **single-pass global Viterbi scan** over the corpus under $`V_r`$, accumulating token counts $`C_x`$ and adjacent pair counts $`C_{uv}`$ simultaneously;
    - Drops multi-byte "ghost" pieces whose Viterbi count hit zero (completely shadowed by better segmentations) to obtain the surviving set $`V_r^{\text{alive}}`$ (recording them as tried so they are never re-added; since zero-count pieces appear in zero pairs, removing them immediately does not affect pair counts);
@@ -225,7 +225,7 @@ $$
 
 Let $`T_0`$ be the total corpus token count under candidate vocabulary $`V_0`$, and let $`w_1, \dots, w_M`$ be the multi-byte candidate pieces. Introduce binary variables $`x_i \in \{0, 1\}`$ ($`x_i = 1`$ deletes $`w_i`$), deletion losses $`\Delta_i = \Delta\mathrm{NLL}^{(n)}_{\text{del}}(w_i)`$, and 1st-order token increases $`\delta_i = (k_i - 1) C_{w_i}`$. For any deletion subset $`S \subseteq \{1, \dots, M\}`$, define $`\Delta(S) = \sum_{i \in S} \Delta_i`$ and $`T(S) = \sum_{i \in S} \delta_i`$. The task is to minimize $`\Delta(S)`$ while deleting at least $`D = \max(0,\, |V_0| - K)`$ pieces and keeping token growth within the budget $`B_{\text{tok}} = \max(0,\, B / C - T_0)`$ ($`+\infty`$ when $`C`$ is unset).
 
-1. **Lagrangian relaxation & monotone bisection**: Attach a non-negative penalty (Lagrange multiplier) $`\lambda \ge 0`$ to the compression constraint $`T(S) \le B_{\text{tok}}`$ to form the unconstrained subproblem:
+1. **Fix the price of one extra token.** Attach a non-negative penalty (Lagrange multiplier) $`\lambda \ge 0`$ to the compression constraint $`T(S) \le B_{\text{tok}}`$, keeping the minimum deletion count as a constraint:
 
 $$
 S^\ast(\lambda) = \mathop{\arg\min}_{|S| \ge D}\thinspace \Big[\Delta(S) + \lambda\thinspace T(S)\Big] = \mathop{\arg\min}_{|S| \ge D} \sum_{i \in S} (\Delta_i + \lambda\thinspace \delta_i)
@@ -252,17 +252,17 @@ This monotonicity allows a one-dimensional binary search. The three budgets diff
 | C only | After reaching C, monitor LOO loss. Grow two more rounds after the first increase. | Select beneficial deletions within budget. Compression may remain above C. |
 | K and C | Use the growth threshold for K. | Prioritize the vocabulary cap, then the compression floor. |
 
-2. **Nested-split conservative upper bound & 2-round equally split loop**: Simple 1st-order summation $`\sum_{w \in S} (k_w - 1) C_w`$ assumes deletions act independently and underestimates **cascading splits**—for instance, deleting `machine learning` may split into `machine + learning` (+1 token), but if `machine` is deleted in the same batch it further splits into `mach + ine + learning` (+2 tokens).
+2. **Check the entire set against the budget.** Removing `abc` alone might yield `ab + c`, adding one token per occurrence. If the same batch removes `ab`, the best remaining split may be `a + b + c`, adding two tokens instead.
 
-   To avoid heuristic overshoot constants, when testing a candidate deletion set $`S`$ during bisection, the pruner temporarily disables $`S`$ in the existing trie and runs parallel mini-Viterbi only on the deleted piece strings themselves (~2 ms, zero corpus rescan). Letting $`k_w(V \setminus S)`$ denote the resulting token count of $`w`$ under the remaining vocabulary $`V \setminus S`$ gives a **nested-split conservative upper bound** on true token growth:
+   `eval_nested_inc` temporarily masks all members of $`S`$ and runs Viterbi on each deleted piece using the surviving vocabulary $`V \setminus S`$. Let $`k_w(V \setminus S)`$ denote the resulting number of pieces. With original boundaries and counts held fixed, the token increase for the set is:
 
 $$
 \widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\thinspace C_w
 $$
 
-With $`m=2-r`$ rounds left at the start of round $`r`$, allocate $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$. The acceptance check is $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$.
+Higher-order pruning takes two rounds. With $`m=2-r`$ rounds left at the start of round $`r`$, allocate $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$. The acceptance check is $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$.
 
-> The monotonicity proof applies to the linear subproblem with fixed candidate costs. The full algorithm re-tokenizes and updates counts, so it does not guarantee a global optimum over all vocabularies.
+> The monotonicity proof applies to the unrounded linear subproblem. The implementation rounds costs to the nearest millionth and checks the budget using the nested-split estimate. Piece boundaries can move during full-document decoding, so the actual token increase is measured by re-tokenizing the corpus.
 
 ### 3.6 Fundamental Differences from Classic BPE
 

@@ -17,6 +17,25 @@ Trace `encode()` in the [tokenization engine](#1-tokenization-engine) or follow 
 
 See [pyproject.toml](../pyproject.toml) and [setup.py](../setup.py) for the build. The C++17 extension handles computation; NumPy is the only required Python dependency.
 
+### Reading `_core.cpp`
+
+The source follows dependency order. Search for `// [N]` or `// [N.M]` to jump to a chapter or section. Two paths give an overview:
+
+- **One encoding call**: Start at `encode_text` in `[3.5]`. For ordinary spans, `[2.3]` enumerates piece edges. The two recurrences in `[2.2]` determine which predecessor to keep, and `[2.4]` reconstructs the sequence of pieces.
+- **One training run**: Start at `TrainingPlan::train` in `[8.4]`. Each round counts pieces in `[5.3]`, proposes merges in `[5.2]` and exports tiers that have reached their thresholds in `[8.3]`. For pruning, `[7.1]` and `[7.2]` supply unigram and higher-order evidence. Sections `[6.1]` and `[6.2]` select the deletion set.
+
+| Source chapter | Question | Entry points |
+| :--- | :--- | :--- |
+| `[1]` Foundations | Who owns the buffers, workers and random streams? | `BigVec`, `PyRef`, `SplitMix64`, `parallel_for` |
+| `[2]` Segmentation | How does one graph support optimal paths, sampling and alternative splits? | `DoubleArrayTrie`, `forward_scores`, `traceback` |
+| `[3]` Tokenizer model | How are pieces stored, added tokens matched and models saved? | `TokenizerCore`, `BinLayout` |
+| `[4]` Corpus traversal | How do parallel reads and counts preserve document order? | `CorpusReader`, `TokenStream`, `TokenCounts` |
+| `[5]` Vocabulary growth | Which adjacent pieces should merge? | `PairRun`, `MergeRanking`, `Growth` |
+| `[6]` Constrained pruning | How do we balance loss, vocabulary size and token count? | `DeletionCost`, `PruneTarget`, `solve_prune`, `UnigramPruner` |
+| `[7]` Leave-one-out scoring | How do we estimate split costs while excluding a document? | `UnigramLoo`, `SplitBatch`, `Pruner` |
+| `[8]` Training schedule | When should growth stop and each tier be exported? | `TrainingTier`, `TrainingPlan` |
+| `[9]` CPython interface | How do Python arguments and results connect to the engine? | `py_encode`, `PyTokenizer_decode`, `py_train` |
+
 ## 1. Tokenization engine
 
 ### 1. Double-Array Trie (`DoubleArrayTrie`, `_core.cpp`)
@@ -32,17 +51,18 @@ Unigram Viterbi decoding requires enumerating all vocabulary prefix matches at e
 - **L1 root table & forward score array**: `alignas(32) RootEntry root[256]` (32-byte power-of-two alignment, addressable by a bit shift) caches `score / node / id / base / has_long` for each first byte. `fwd_score[size]` (8-byte `double`, `NEG_INF` for non-terminals) replaces 16-byte `TrieVal` reads during forward scanning, halving lookup bandwidth. Both are built once in `init_root()` and read lock-free during encoding.
 - **Dual storage modes**: `base_vec/check_vec/val_vec` own memory for dynamically built Tries, while `set_view()` binds pointers directly to a binary buffer or `mmap` region for zero-copy loading.
 
-### 2. Forward Viterbi & Perfect Sampling (`unigram_decode<Sample>`, `_core.cpp`)
+### 2. Forward Viterbi & Perfect Sampling (`unigram_decode`, `_core.cpp`)
 
 #### 2.1 Why Forward DP by Start Position?
 
 Compared with enumerating suffix matches by end position, scanning forward from each start position $`s = 0 \dots n - 1`$ along the Trie provides several advantages:
 
 - Every candidate edge $`(s, e)`$ is visited exactly once, operating purely on C++ arrays with zero Python object allocations.
-- **Main/tail split scan**: Start positions are split at `safe_end = max(0, n - max_len + 1)`. In the main region, `s + max_len <= n` always holds, so `limit = text + s + max_len` is used directly—eliminating per-byte `std::min` clamps and `s + 1 >= n` branches. The tail region (at most `max_len - 1` bytes) uses `text + n` as the limit.
+- **Edge bounds**: An edge from $`s`$ ends at $`s \lt e \le s+\min(M,n-s)`$, where $`M`$ is the maximum allowed piece length and $`n-s`$ is the number of remaining bytes. The same bound covers the last byte.
 - **First-hop peeling & short-circuiting**: Single-byte tokens are relaxed directly from `root[text[s]]`; if `!has_long`, the Trie is skipped entirely. Otherwise, the second-byte slot is computed from `root`'s embedded `base`, saving one `base[node]` load, and deeper nodes advance via `base/check + fwd_score`.
 - **Deterministic tie-breaking**: For a fixed end position $`e`$, start positions $`s`$ are visited in increasing order—meaning token lengths are visited from longest to shortest. Combined with strict `if (sc > scores[e])` updates, ties deterministically keep the longest token.
-- **Compile-time dual mode**: Deterministic Viterbi and perfect sampling share one template `unigram_decode<Sample>`, using `if constexpr` to eliminate branches at compile time.
+- **One graph, two recurrences**: `forward_scores` visits edges in order of their start positions. `Viterbi` keeps the best score and its predecessor. `SamplePath` accumulates the log of the total path weight and samples one predecessor in proportion to its weight. Both use `traceback` to recover the path.
+- **Alternative splits for pruning**: For an $`n`$-byte candidate, only the edge $`0\to n`$ spans the entire piece. By capping edge length at $`n-1`$, `alt_viterbi_split` uses the same `Viterbi` recurrence to find the best segmentation excluding the candidate itself.
 - **Python boundary caches**: `get_py_id` lazily caches `PyLong` objects per token ID (using `Py_INCREF` for Python 3.8+ compatibility), and single-text encoding reuses `thread_local` `Ids/Offsets/Segmentation` buffers to avoid repeated heap allocations.
 
 #### 2.2 Ring-Buffer Scores & Adaptive Backpointers
@@ -69,27 +89,37 @@ This avoids intermediate byte-slice copies and dictionary lookups, keeping the e
 
 #### 2.3 Perfect Sampling & RNG
 
-When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsumexp` and performs reservoir sampling with probability $`\exp(x - \mathrm{lse})`$. Randomness comes from `SplitMix64` (`_core.cpp`): seeded from a high-resolution clock when unset, or reproducible after `set_seed(k)`. Batch encoding derives an independent sub-seed per document index (`derive_seed`), making sampling results independent of thread scheduling.
+When `alpha >= 0`, `SamplePath` maintains the log-partition via `logsumexp` and performs reservoir sampling with probability $`\exp(x - \mathrm{lse})`$. Randomness comes from `SplitMix64` (`_core.cpp`): seeded from a high-resolution clock when unset, or reproducible after `set_seed(k)`. Batch encoding derives an independent sub-seed per document index (`derive_seed`), making sampling results independent of thread scheduling.
 
 ![Full-Segment Deterministic Viterbi and Linear-Time Perfect Sampling](assets/viterbi_sampling_en.svg)
 
 ### 3. Text Preprocessing & Special Tokens (`TokenizerCore::encode_text`, `_core.cpp`)
 
 - **NFC fast path (RAII `Utf8Text`)**: Pure-ASCII inputs bypass NFC and read CPython's internal buffer directly. Non-ASCII inputs invoke a cached `unicodedata.normalize` C function via `PyObject_Vectorcall` (zero tuple allocation on Python 3.9+) and reuse `PyUnicode`'s cached UTF-8 representation. `Utf8Text` always holds a strong reference to the buffer owner, keeping temporary ASCII / bytes from generators alive until batch decoding finishes; destruction releases the reference without copying text.
-- **Full-segment decoding with a 1 GB safety cap (`segment_range`)**: Newlines are treated as ordinary bytes, and each plain-text segment between special tokens is decoded in a single `decode_chunk` call (full-length exact for both Viterbi and perfect sampling). Only segments exceeding 1 GB (`kMaxSegmentBytes`) are split by backtracking `max_len` along the optimal path, preventing `int32_t` index overflow and bounding backpointer memory on extreme inputs.
+- **Full-segment decoding with a 1 GB safety cap (`segment_range`)**: Newlines are treated as ordinary bytes, and each plain-text segment between special tokens is decoded in a single `unigram_decode` call (full-length exact for both Viterbi and perfect sampling). Only segments exceeding 1 GB (`kMaxSegmentBytes`) are split by backtracking `max_len` along the optimal path, preventing `int32_t` index overflow and bounding backpointer memory on extreme inputs.
 - **Orthogonal two-flag added tokens (`set_added_tokens` / `find_special`)**: Unlike SentencePiece's single enum or HuggingFace's dual APIs, BytePiece decomposes added tokens into two orthogonal switches—`atomic` (match atomically in raw text) and `special` (skip during decoding):
   - `atomic=True, special=True`: Chat/FIM control tokens (matched atomically, skipped on decode);
   - `atomic=True, special=False`: Domain atomic words (matched atomically, kept on decode);
   - `atomic=False, special=True`: Pure structural control tokens (never inserted into the matching Trie—zero overhead and immune to text injection; inserted programmatically by ID only).
   Only `atomic=True` tokens enter `special_trie` and mark `special_first_byte[256]`, so registering no atomic tokens incurs zero overhead. When all atomic tokens share the same first byte (e.g., `<s>` and `<|im_start|>` both start with `<`, giving `special_first_count == 1`), the pre-scanner jumps directly between candidate positions using the C standard library's SIMD-optimized `memchr`, eliminating per-byte call overhead. Registration validates ID collisions upfront in C++ (forbidding overwriting normal pieces, clobbering non-identical built-in IDs `0/1/2`, or sharing an ID across distinct tokens) and leaves state untouched on failure. `allowed_special` / `disallowed_special` masks index into `added_str2idx` by token name; a blocklist hit reports the exact token ID and byte offset via `EncodeError`, and batch encoding records the smallest failing batch index so errors point directly to the offending input line.
-- **Batch encoding**: `encode_batch` and `encode_batch_flat` reuse `thread_local` result vectors. The first hardware thread count query is cached. The document count and input size limit parallelism, with one additional thread allowed per 16 KiB of input. `encode_batch_flat` writes offsets directly into the returned buffer. The calling thread copies outputs below 1 MiB; each additional MiB allows one more copy thread, up to the encoding thread count.
-- **Batch decoding**: `decode` and `decode_batch` read contiguous 1D native 32/64-bit integer buffers (NumPy, `array.array`, `memoryview`) directly via `PyObject_GetBuffer`. Other iterables go through `PySequence_Fast`. Both paths share ID validation, special-token filtering and UTF-8 assembly. `decode_batch` reuses a single string buffer within each call and returns a separate Python string for each row.
+- **Batch encoding**: `Utf8Text` holds the normalized input. `EncodedText` stores one document's IDs, offsets and error. `encode_rows` derives a seed from each input index and fills the rows in parallel. A failure skips only rows with larger indices. Even if row 128 fails first, an error in row 1 takes precedence.
+- **Flat output**: `pack_flat` computes offsets by summing row lengths, then copies each row into its assigned range. Encoding allows one additional thread per 16 KiB of input. Copying allows one additional thread per MiB of output, up to the encoding thread count.
+- **Batch decoding**: `decode` and `decode_batch` request a contiguous view via `PyObject_GetBuffer`. `native_id_buffer` checks whether the view holds a 1D array of native 32- or 64-bit integers (NumPy, `array.array`, `memoryview`). Other iterables go through `PySequence_Fast`. Both paths share ID validation, special-token filtering and UTF-8 assembly. `decode_batch` reuses a single string buffer within each call and returns a separate Python string for each row.
 
 ### 4. Binary Format, Lazy Construction & mmap
 
-- **Binary layout (`BinHeader` / `BinReader`)**: Magic `BPC20002` + a fixed 64-byte header, followed by 8-byte-aligned piece length tables, `is_str` flags, a `float64` log-score array, a `uint64_t` raw-count array (`0` when unavailable), a string blob, added-token metadata (`BinSpecMeta` stores `kFlagAtomic / kFlagSpecial` flags, defaulting `flags=0` to both enabled for backward compatibility), and a full memory image of the Double-Array Trie. The layout with the count array uses `version = 3`; the loader also accepts legacy `version = 2` files (defaulting counts to `0`), keeping `JSON ↔ BPK` conversion strictly lossless.
-- **Millisecond loading (`load_binary`)**: After `mmap`-ing the file, Trie pointers reference the mapped pages directly (page alignment guarantees safe access to all 8-byte-aligned sections). The vocabulary records only lightweight `PieceSlot { const char* ptr; uint32_t len; bool is_str; }` entries; `PyBytes`/`PyUnicode` objects (`get_py_piece`) and the reverse hash map (`ensure_piece2id`) are **built lazily**, so loading a 240k vocabulary for `encode` takes ~1 ms.
-- **Pickle support (`__reduce__` / `__setstate__` in `tokenizer.py`)**: `Tokenizer.__init__` natively accepts a binary buffer, so `to_bytes()` serves directly as the cross-process serialization payload with no Trie rebuilding.
+**One layout for both directions.** A `.bpk` file starts with a 64-byte `BinHeader`, whose first eight bytes are the magic string `BPC20002`. `BinLayout::init` computes each section's offset from the header, aligning sections to eight bytes. `serialize` uses the layout to size and populate the output. `load_binary` checks the same layout against the file length before creating views.
+
+| Storage order | Contents | Ownership after loading |
+| :--- | :--- | :--- |
+| Piece lengths and `is_str` | Byte length and type per ID | Combined into `PieceSlot` records |
+| `scores` and `counts` | `float64` log scores and `uint64_t` raw frequencies | Copied into model arrays; version 2 omits counts, which default to zero |
+| `blob` and `added` | Piece bytes and added-token attributes | `PieceSlot` refers to the original bytes; `register_added` restores the added tokens |
+| Regular and special tries | Two sets of `base`, `check` and `val` | `BinTrie::map` refers directly to the buffer |
+
+**Mapping lifetime.** The extension holds a buffer view for the lifetime of the model. `get_py_piece` creates Python objects on first access to each ID, and `ensure_piece2id` builds the reverse map on first lookup. The writer emits version 3. A zero `BinSpecMeta::flags` field in a legacy model enables both `atomic` and `special`.
+
+**Passing models between processes.** In `tokenizer.py`, `__reduce__` passes the result of `to_bytes()` to the constructor and `__setstate__` restores the Python configuration. The receiving process uses the two tries stored in the model.
 
 ## 2. Training engine
 
@@ -100,69 +130,105 @@ When `alpha >= 0`, `unigram_decode<true>` maintains the log-partition via `logsu
 ### 1. Grow · Input and byte-pair counts
 
 - **Single-producer, multi-consumer pipeline**: The main thread (holding the GIL) iterates over Python texts and applies NFC normalization; when `isolate_digits=True`, `split_training_chunks` splits decimal digits via `Py_UNICODE_ISDECIMAL` (in which case subsequent LOO statistics use non-digit chunks as boundaries). Batches flush into a bounded `BatchQueue` every 1,000 chunks or 4 MiB while GIL-free worker threads process them concurrently.
-- **Zero-Viterbi, zero-hash initial round**: Round 0 operates on the 256 raw bytes, requiring neither Viterbi nor hash tables. Each worker counts all $`256 \times 256`$ adjacent byte pairs (with non-overlapping same-byte runs) into a 512 KiB L2-resident dense array `uint64_t[65536]` alongside `byte_cnt[256]`, then immediately selects the top 512 pieces by $`\Delta\mathrm{NLL}_{\text{merge}}`$.
+- **Round 0 counts bytes directly**: With only the 256 single bytes in the vocabulary, each text has one segmentation. Each worker uses `ByteCounts` to collect byte frequencies and a dense $`256 \times 256`$ matrix of pair counts (512 KiB) in one pass. `MergeRanking::seed` adds up to 256 pieces by merge gain. Unseen bytes get a count of one in the vocabulary. Compression uses the actual number of bytes.
+- **One rule for repeated pieces**: `PairRun` handles runs of equal bytes in Round 0 and equal pieces in later rounds. For `aaaab`, it counts two disjoint occurrences of `aa` and one occurrence of `ab`. The two candidate merges are evaluated independently.
 - **Dual-tier zero-overhead corpus cache (`CorpusCache`: 16 MiB RAM slabs / anonymous `SpillFile` `pread` spill)**:
   - For corpora $`\le \text{cache\_mb}`$ (default 4,096 MiB), normalized bytes are stored in fixed **16 MiB RAM slabs** allocated via `BigAlloc` (`mmap` / `VirtualAlloc` + Linux Transparent Huge Pages, returning freed pages directly to the kernel with zero `malloc` arena retention), eliminating `std::vector` 2× reallocation spikes, and scheduled in descending length order (LPT) so all subsequent rounds run purely in C++ memory with zero GIL contention;
   - Above `cache_mb` (e.g., 10–30 GB corpora), POSIX builds spill automatically to an anonymous `SpillFile` (`mkstemp` + immediate `unlink`, leaving zero files even on crash, freeing each RAM slab right after writing it). Subsequent rounds read pre-grouped **~1 MiB contiguous byte batches** via `::pread` into small per-thread buffers—**avoiding repeated Python JSON/NFC passes while also eliminating the multi-GB `VmHWM` page-table bloat of `mmap(MAP_SHARED)`** (falling back cleanly to zero-disk `feed_texts_pipeline` on Windows or when `cache_mb=0`).
 
 ### 2. Grow · Segmentation and UTF-8 checks
 
-From Round 1 onward, the vocabulary grows along the fixed geometric schedule (`kGrowth = 1.5`, without clamping to intermediate targets; ~12–15 rounds for 32k–100k vocabs) until `V >= grow_target`, with each round running **strictly one decoding pass**:
+`TrainingPlan::train` calls `seed` to initialize the vocabulary, then alternates `Growth::step` with `export_from` for tiers that have reached their thresholds. Each growth step scans the corpus once for token and pair counts and proposes additions at a fixed factor of `kGrowth = 1.5`. Intermediate outputs take a snapshot, leaving the growth trajectory intact.
 
-- **Full-document exact decode & reverse-free backtracking**: Each chunk is decoded with a `kWin = 16 MiB` safety cap via `unigram_decode<false, false, false, false>` (`Checked=false` skips bounds checks; `Reverse=false` avoids `std::reverse`), matching inference's exact full-segment Viterbi on all realistic documents ($`\le 64`$ KiB uses O(1) `best_node` backtracking; longer docs switch automatically to 1-byte `best_len`), with `prev_tail` stitching pairs seamlessly on pathological >16 MiB single strings. Because `ids` is emitted in reverse, forward adjacent pairs are simply `(ids[j], ids[j - 1])`.
-- **Simultaneous counting & zero-cost ghost cleanup**: The same loop updates per-thread dense token counts `thr_tok[tid][id]` and adjacent pair counts. Multi-byte ghost pieces with zero Viterbi count cannot appear in any pair, so they are dropped directly and recorded in `tried_set` without an extra re-decoding pass.
+- **Scheduling and output order**: `CorpusReader::scan` presents in-memory slabs, temporary files and streaming input as batches of byte spans. For counts alone, the in-memory path schedules long spans first. Higher-order models also need the original order, so workers publish results by batch index. `TokenStream::join` uses prefix sums to locate each batch's tokens and document lengths in the output.
+- **Windows and traceback**: Growth and pruning share `TrainingDecoder::decode`. Spans up to 16 MiB use a single Viterbi pass. Longer spans use successive windows. Windows advance left to right, but traceback emits `ids` from right to left within a window. Pair counting reads `(ids[j], ids[j - 1])` and carries the last piece and pairing state across windows. The token stream stores IDs in forward order.
+- **Counting and compaction**: `TokenCounts::reduce` combines the workers' counts. A multi-byte piece with zero frequency cannot occur in a pair. Keep the current IDs until pair ranking finishes, then remove these pieces. Their byte strings stay in `Growth::tried` to prevent reintroduction.
 - **6-state UTF-8 merge gating (`utf8_piece_kind` / `utf8_merge_ok`)**: Each round packs piece byte length and the 3-bit UTF-8 state into one array `pmeta[id] = (plen << 3) | ukind` (`ukind`: `0=COMPLETE`, `1=CONT`, `2..4=NEED1..3`, `5=INVALID`). The inner loop checks `(ku == 0 && kv == 0) || (ku >= 2 && ku <= 4 && kv == 1)` in a single instruction, letting valid multi-byte characters close cleanly while blocking all cross-character partial-byte merges before they enter the hash table.
 
 ### 3. Grow · Sharded counts and multiple outputs
 
 - **8-byte single-word slots**: For $`V \lt 2^{20}`$, `(u << 20) | v` (high 40 bits) and a 24-bit saturating count (low 24 bits, spilling `0xFFFFFF` to a tiny `overflow` map) pack into a single `uint64_t`. Compared to conventional 16-byte `(key, count)` slots, pair-table memory is **cut in half** and cache-line density doubles.
-- **Reused locals + 256-shard reduction**: Workers reuse cache-line-aligned `thr_loc[tid]` (`1 << 18` slots = 2 MiB/thread, cleared rather than reallocated across rounds), checking load every 128 inserts and flushing into 256 cache-line-aligned mutex-sharded tables (eliminating cross-thread false sharing).
-- **Lossless pigeonhole cap & deterministic tie-breaking**: Local aggregation (`flush_local`) reuses per-thread 8-byte packed scratch buffers with thread-staggered shard lock ordering; after scanning, `parallel_for(256, n_workers)` scores $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) \gt 0`$ pairs across all 256 shards in parallel while freeing each shard's hash table immediately; any shard exceeding `max(3 * need + 512, 4096)` entries truncates in-place via `std::nth_element` (guaranteed lossless by the pigeonhole principle), preventing memory spikes on huge corpora. Integer addition is commutative/associative and ties break by `(gain, cnt, str_u, str_v)`, ensuring **bit-identical results across 1/32/64 threads and across RAM / `pread` spill / streaming modes**.
-- **In-flight milestone branching (bit-exact multi-tier == single-tier)**: Whenever a round's pre-scan size `V` first satisfies $`V \ge \lceil 1.5 K_i \rceil`$, that round has already computed the full-corpus Viterbi counts for free. Once the 256 pair shards are freed, a snapshot of the surviving pieces (with any unclosed UTF-8 transitional prefixes folded back to raw bytes) enters the Prune phase (`unigram_prune` for `order=1`, `anygram_prune` for higher orders) to export $`K_i`$, while the main trajectory keeps growing toward the largest tier. Because every tier hits the exact same growth milestone and counts as standalone training, **every exported tier is 100% bit-identical to training it alone at zero extra scan cost** (for both 1st-order and high-order modes).
+- **Reused locals + 256-shard reduction**: Workers reuse cache-line-aligned `Growth::Worker::pairs` (`1 << 18` slots = 2 MiB/thread, cleared rather than reallocated across rounds), checking load every 128 inserts and flushing into 256 cache-line-aligned mutex-sharded tables (eliminating cross-thread false sharing).
+- **From counts to gains**: `MergeRanking::score` applies the same formula to dense and sharded counts. `decrease(x, f)` implements $`A(x,f)=\phi(x)-\phi(x-f)`$ from Algorithm §3.1. Merging `uu` consumes two copies of `u`, so the cost is $`A(C_u,2f)`$. Only pairs with at least two occurrences and positive gain qualify.
+- **Rank pairs, then deduplicate byte strings**: Sort by decreasing gain, then decreasing frequency, then lexicographically by the left and right byte strings. `select` keeps the top `max(3 * need + 512, 4096)` pairs per shard and releases the shard. The global top $`k`$ pairs lie in the union of the per-shard top $`k`$ pairs. `append` joins pieces in rank order and skips previously tried strings. For example, `a + bc` and `ab + c` yield just one `abc`. If necessary, it fills the remaining slots from the retained candidates.
+
+**Export before adding new pieces.** Suppose a round starts with $`V`$ pieces and a tier requests $`K_i`$ pieces after reserving special tokens. `TrainingPlan::take_due` selects this tier when $`V \ge \lceil 1.5 K_i \rceil`$. The counts belong to the vocabulary just scanned, so take a snapshot of the surviving pieces before appending candidates. If there are no candidates, all remaining tiers enter pruning together.
+
+For example, with just the three built-in symbols, a request for `[803, 259, 403, 403]` gets its second output from the initial byte vocabulary. The last two tiers prune independently once the vocabulary reaches 600 pieces, and the first tier waits for 1200. `TrainingTier::index` restores the requested order. With `ensure_unicode=True`, `strip_incomplete_utf8` folds incomplete prefixes back into bytes in the snapshot. They remain available for extension in the next growth round.
 
 <details>
 <summary>When does Grow stop with a compression floor alone?</summary>
 
-**Any-order LOO inflection detection & unified structural ceiling**: Round 0 sums `byte_cnt` for exact total bytes $`B`$, and each Grow round sums full-corpus Viterbi counts for exact live compression $`C_{\text{cur}} = B / T`$. For compression-only tiers (unbounded `max_vocab_size`), once $`C_{\text{cur}} \ge C`$ holds and `pair_table` is freed, every order probes document-level LOO $`\mathrm{NLL}_{n,\text{LOO}}`$ (`encode_stream` + $`\Phi_{\text{LOO}}`$ for `order=1`, `ag_score_loo` for higher orders), tracking `tier_prev_loo[i]` independently per tier for strict multi-tier == single-tier bit-parity; once LOO NLL first worsens, growth continues 2 more rounds ($`1.5^3`$ headroom past the optimum) before entering the unified 2-round KKT pruner (or exporting directly if merges saturate or reach the 8-byte packed pair map's $`2^{20} - 1`$ structural ceiling).
+Each compression-only tier tracks its own leave-one-out loss. Once the compression ratio $`B/T`$ reaches a tier's floor, `TrainingPlan::probe` measures the loss of the current snapshot. All qualifying tiers share this measurement. `TrainingTier::observe` compares the result with the tier's previous loss. The first increase sets a threshold of $`\lceil 1.5^2 V\rceil`$, allowing room for two more growth steps. If candidates run out or the vocabulary reaches the $`2^{20}-1`$ piece limit first, export the current vocabulary.
 
 </details>
 
 ### 4. Prune · Scoring and selecting deletions
 
-After leaving the growth loop, if the latest round added new pieces, one count-only `Final Sync` pass refreshes Viterbi frequencies, releases growth-phase buffers eagerly via `release_grow_state`, and dispatches remaining targets to one of two symmetric pruners (across all orders, corpus caches are released via `release_caches` right after `export_from` finishes encoding and pruning):
+Once the final tier reaches its threshold, `Final Sync` refreshes token frequencies without building a pair table. If a round runs out of candidates, its counts are already available. Before the last export, `TrainingPlan::train` releases the `Growth` workspace and keeps the corpus available for re-tokenization. `export_from` selects the scorer by order:
 
 | Entry point | Input | Deletion cost |
 | :--- | :--- | :--- |
 | `unigram_prune` | Counts and LOO corrections | Compute first-order loss for each replacement. |
 | `anygram_prune` | Token sequences by document | Use `any-gram` to estimate changes for the split and its following context. |
 
-Both paths select deletions with `solve_prune` and use `eval_nested_inc` to check token growth from nested splits. They finish by refreshing counts and running `drop_dead`.
+Both scorers write a `DeletionCost` for each vocabulary ID. `loss` is the loss after the split minus the original loss, in nats for unigrams or bits for higher orders. `extra_tokens` is the token increase for that split alone. Single bytes always have infinite deletion cost.
+
+`PruneTarget` holds two limits: $`K`$ usable pieces after reserving IDs, and $`B/C`$ tokens in the training corpus. An omitted constraint has no upper bound. With $`r`$ rounds left in this stage, `share` converts the deletion quota $`D`$ and remaining budget $`B_{\text{tok}}`$ from Algorithm §3.5 into $`\lceil D/r\rceil`$ and $`B_{\text{tok}}/r`$ for this round. For example, with five deletions required, nine extra tokens available and two rounds left, the first round must delete at least three pieces with a budget of 4.5 tokens. The next round recalculates both limits from the surviving vocabulary and its counts.
+
+Start at `UnigramPruner::prune_to` in `[6.8]`. During training, each tier shrinks its own snapshot to the cap, then uses the LOO correction for up to two further rounds of optional deletions. For external count tables, `prune_counts` takes successive snapshots along one pruning path. Consider the split `aba → a + b + a`:
+
+1. **Score the split.** Four occurrences of `aba` add eight copies of `a` and four of `b`, increasing the corpus length by eight tokens. `UnigramLoss::evaluate` in `[6.4]` combines repeated subpieces before scoring. Because the logarithm is nonlinear, scoring two independent increments of four for `a` would give the wrong loss.
+2. **Update the vocabulary.** If `aba` is selected, `compact` in `[6.5]` removes it and `reindex` updates the mapping between surviving IDs and trie terminals.
+3. **Redistribute counts.** `redistribute` in `[6.6]` segments removed pieces under the surviving vocabulary and transfers their counts to the replacements. `drop_dead` re-segments survivors and removes zero counts until the vocabulary size stabilizes. `refine` in `[6.7]` combines these operations into a pruning round.
+
+`PruneRanking::select` picks pieces at a fixed token price. It rounds costs to the nearest millionth, breaking ties by shorter length and then by ascending byte string. `solve_prune` checks token growth for the entire set with `eval_nested_inc`: mask all selected pieces, segment their byte strings, then restore their scores. The returned IDs directly identify the pieces to remove.
 
 <details>
 <summary>Order 1: counts and document histograms</summary>
 
-**1st-order document-level LOO pruner (`unigram_prune`)**: Powers both `Trainer(order=1)` and external dead-piece cleanup (`Tokenizer(pieces, drop_dead=True)`, where `max_vocab_sizes=None` skips size truncation). Before pruning, `Trainer(order=1)` runs one pass via the shared three-tier `scan_corpus` scheduler that collects exact piece counts, `df1` ($`c_d = 1`$ document counts), and a `ShardedPackedPairs` histogram of $`(w, c_d)`$ ($`c_d \ge 2`$) sharded by low 8 bits of piece ID (256 disjoint shards writing directly into one `phi_acc` array with zero 2D reduction buffer) from the exact same segmentation to compute strictly self-consistent document-level LOO corrections $`\delta\Phi(w) = \min(0,\, \Phi_{\text{LOO}}(w) - f_0 \ln f_0)`$ (fixed-point `q1e6` accumulation ensures strict cross-thread bit-determinism with zero external dependencies and zero stale-count mismatch). Pruning reuses a single `DoubleArrayTrie` instance in place across rounds, alternating `drop_dead` and `deletion_costs` (`f * ln(f) + delta_phi` combining exact document-level LOO with global renormalization plus token increase $`\delta_i = (k_i - 1) c_i`$), dispatching to the unified KKT solver `solve_prune` + nested-split bound `eval_nested_inc` for vocab-capped, compression-capped, or dual-constrained pruning.
+`unigram_loo` collects the total count $`C_w`$ and the histogram $`H(w,c)`$ from the same segmentation. The histogram counts documents containing exactly $`c`$ copies of piece $`w`$. For example, if two documents contain 2 and 3 copies, holding out each in turn leaves 3 and 2 copies respectively. `UnigramLoo::finish` groups contributions by within-document frequency:
+
+$$
+\Phi_{\mathrm{LOO}}(w)=\sum_{c\ge 1} H(w,c)\thinspace c\ln(C_w-c+\varepsilon).
+$$
+
+`record` stores three cases separately. For $`c=1`$, increment `singles`. For $`2\le c\lt 2^{20}`$, pack the ID and count into a key and shard by the low eight bits of the ID. Store larger counts separately. Each piece belongs to one shard. For $`c\ge 2`$, `q1e6` rounds each document's contribution to the nearest millionth of a nat before integer reduction.
+
+- **Pruning**: `UnigramPruner` computes $`\delta\Phi(w)=\min(0,\thinspace\Phi_{\mathrm{LOO}}(w)-C_w\ln C_w)`$ once and reuses it across rounds. `compact` moves each correction together with its piece. Given only external counts, `Tokenizer(pieces, drop_dead=True)` uses maximum likelihood.
+- **Growth stopping probe**: `UnigramLoo::loss` also uses document lengths $`T_d`$ for the denominator. The result is $`\sum_d T_d\ln(T-T_d+\varepsilon |V|)-\sum_w\Phi_{\mathrm{LOO}}(w)`$. Merging the length histograms before summing in increasing length order keeps floating-point reduction independent of worker scheduling.
 
 </details>
 
 <details>
 <summary>Higher orders: replacements and C interface</summary>
 
-**High-order LOO perturbation pruner (`anygram_prune`, `order >= 2` / `'inf'`)**: `_build_anygram_config()` in `trainer.py` fetches four C function pointers (`ag_fit_trainer`, `ag_score_delete_words`, `ag_score_loo`, `ag_free`) from `any-gram>=0.1.3` via `ctypes` and passes them into C++ (zero compile-time coupling, zero Python loop overhead; `order=1` never imports `any-gram`). Growth-phase buffers are released eagerly via `release_grow_state` to lower peak RSS before running a **unified 2-round equally split loop**: (1) `encode_stream` runs full-corpus document-level exact Viterbi encoding into contiguous `(tokens, lens)` across all three input tiers (RAM / `pread` / streaming) via parallel `FlatBatch` merging; (2) corpus frequencies refresh the same `DoubleArrayTrie` in place (retaining terminal node indices `word_node`), and `alt_viterbi_split` computes optimal 1st-order alternative splits in parallel for all multi-byte candidates ($`k \ge 2`$); (3) with the GIL released, `ag_fit_trainer` and `ag_score_delete_words(..., loo=1.0)` compute all left/right perturbation gains in one call, and `solve_prune` + `eval_nested_inc` solve the equally split remaining targets $`(D_r, B_r)`$ (`min_compression=None` is strictly equivalent to $`B_{\text{tok}} = +\infty`$, clearing all harmful $`\Delta_i \lt 0`$ pieces), followed by a frequency refresh, `unigram_prune` fixed-point dead-piece cleanup, and cache release.
+At order 2 and above, including `'inf'`, `_build_anygram_config()` in `trainer.py` connects the trainer to `any-gram>=0.1.3`. `Pruner::probe` calls `ag_score_loo` for the whole corpus, while `Pruner::anygram_prune` needs a gain per candidate. Both use `AnyGramConfig::train` to call `ag_fit_trainer`. The handle calls `ag_free` automatically when it goes out of scope.
+
+Higher-order pruning runs for at most two rounds. Each round has four steps:
+
+1. **Re-tokenize**. `encode_stream` produces `(tokens, lens)` in document order while counting tokens. `apply_counts` keeps at least one count for each byte. `refresh_scores` updates scores in the existing trie.
+2. **Find alternative splits**. `SplitBatch` computes replacements for multi-byte pieces in parallel, then packs them in ID order. Candidate `i` has original ID `words[i]` and replacement `pieces[offsets[i]:offsets[i+1]]`.
+3. **Convert gains to costs**. `ag_score_delete_words` returns left and right gains and occurrence counts with `loo=1`. `AnyGramConfig::deletions` negates the sum of the gains and writes the `DeletionCost` at the original ID. Splitting $`c`$ occurrences into $`k`$ pieces each adds $`(k-1)c`$ tokens.
+4. **Apply the budgets**. Unused multi-byte pieces count toward the deletion quota. `PruneTarget::share` computes this round’s quota and token budget for `solve_prune`. After the last deletion, refresh counts and run `unigram_prune` to remove dead pieces. If higher-order fitting or deletion scoring fails, pruning falls back to unigrams. Corpus read errors propagate to Python.
 
 </details>
 
 ## 3. Python pipeline
 
-`Tokenizer` (`tokenizer.py`) subclasses `_core.CoreTokenizer`. With default arguments and no `post_processor`, `encode` / `encode_batch` dispatch straight to C++ with a single boolean check. When advanced features are enabled, `_Options.pop_from` extracts Python-side options; for right truncation, `_early_truncate_length` lets C++ stop early to avoid wasted work. Both single and batch paths then go through `_apply_pipeline` and `_Encoded` for assembly, truncation, and padding:
+`Tokenizer` (`tokenizer.py`) subclasses `_core.CoreTokenizer`. With default options and no post-processor, `encode` and `encode_batch` dispatch straight to C++. For structured output, follow these steps:
+
+1. `_Options.pop_from` extracts the Python options. For right truncation without overflow windows, `_early_truncate_length` reserves space for special tokens so C++ can return just the required prefix.
+2. `_apply_pipeline` combines tokens and offsets into `_Encoded` rows, applies a template or joins the pair, then calls `truncate` to slice IDs, types and offsets together. Sliding windows advance by `max_length - stride` in opposite directions for left and right truncation.
+3. `_pack_batch` determines the padding width from the truncated rows. `pad_and_mask` builds the padded sequence and its attention mask together. Even unpadded masks follow the actual token count of each row. `_pack_output` then formats the result.
 
 | Component | Location | Key Implementation Details |
 | :--- | :--- | :--- |
 | `_Options` / `_pack_output` | `tokenizer.py` | Dataclass absorbing 12 truncation/padding/tensor options; `_pack_output` formats tuple / dict / NumPy / PyTorch outputs |
 | Offset mapping | `tokenizer.py` / `_core.cpp` | C++ records byte spans; for pure `return_offsets=True` on NFC-unchanged text, C++ `to_char_offsets` converts to char indices in place (2.7× faster at 32 threads); when NFC alters the text, C++ returns `NotImplemented` and Python falls back to `_align_nfc_chars`, while other cases use vectorized `_byte_offsets_to_char_offsets` |
 | `AddedToken` / `add_tokens` / `add_special_tokens` | `pipeline.py` / `tokenizer.py` | Unified entry point: lists auto-assign IDs, dicts set explicit IDs; `atomic × special` orthogonally controls matching and decoding |
-| `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` wraps `ids`, `type_ids`, `offsets` through the pipeline (supporting slicing and `padded`), generating `attention_mask` only at the output boundary; `TemplateProcessor` precompiles template steps for single/pair inputs |
+| `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` slices and joins `ids`, `type_ids` and `offsets` together. `TemplateProcessor` precompiles single and pair templates and gives inserted special tokens `(0, 0)` offsets |
 | `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | PSM/SPM code infilling; streaming decode calls C++ `utf8_valid_prefix_len` (checking at most the last 3 bytes) to buffer incomplete UTF-8 tails |
 | `apply_chat_template` | `tokenizer.py` | Jinja2 sandbox or Python callable rendering; string templates cache compilation by content (up to 32 entries), with fresh message/parameter contexts for every render, no output caching or pickle changes, and lazy Jinja2 imports; native AST extension `GenerationExtension` parses `{% generation %}` without regex rewriting or sentinel strings, producing `assistant_masks` in one pass from streamed char spans and `_Encoded.offsets` |
-| `Trainer` reserved special tokens | `trainer.py` | `special_tokens` occupy fixed slots `3..3+K-1`, deducting `K` from the pruning budget so final vocab size never exceeds `max_vocab_size` and IDs stay stable across sizes; `train()` returns a ready-to-use `Tokenizer` directly |
+| `Trainer` reserved special tokens | `trainer.py` | `_training_tiers` broadcasts singleton constraints across tiers. `_assign_ids` reserves registered IDs first, and `_make_tokenizer` assigns the remaining IDs in order of piece length and bytes. All tiers share the same reservations |
 | Ecosystem export | `converters.py` | `to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical across full segments); `to_transformers` wraps `PreTrainedTokenizerFast` |

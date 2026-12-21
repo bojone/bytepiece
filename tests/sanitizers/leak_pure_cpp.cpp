@@ -20,7 +20,9 @@ int main() {
         Segmentation seg; Ids ids; Offsets offs;
         std::string s;
         for (int i = 0; i < 800; ++i) s += "hello 今天天气\n    ";
-        unigram_decode<false, true, false, true>(trie, (const uint8_t*)s.data(), int32_t(s.size()), seg, ids, &offs);
+        SplitMix64 rng;
+        unigram_decode(trie, reinterpret_cast<const uint8_t*>(s.data()), int32_t(s.size()),
+                       seg, ids, &offs, 0, -1.0, rng, true);
 
         ShardedPackedPairs pairs;
         PackedPairMap local;
@@ -38,7 +40,7 @@ int main() {
         pool.emplace_back("今天天气", 800);
         pool.emplace_back("今天", 400);
         pool.emplace_back("天气", 400);
-        unigram_prune(std::move(pool), {261}, 36, 4);
+        prune_counts(std::move(pool), {261}, 36, 4);
     }
     printf("Pure C++ loop done.\n");
     return 0;

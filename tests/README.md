@@ -22,7 +22,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
-| [`test_docs.py`](test_docs.py) | 检查 Markdown 的公式、锚点、表格和中英文档一致性。 |
+| [`test_docs.py`](test_docs.py) | 检查公式、锚点、表格和中英文档一致性，核对 `_core.cpp` 的目录、章节、入口及两份阅读指南。 |
 | [`run_guide_examples.py`](run_guide_examples.py) | 独立运行中英文指南中的全部 Python 示例。 |
 
 ### 训练与分词
@@ -67,6 +67,18 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | `test_regression.py` | **回归锚点**（1,500 条开源三域样本 `.bpk` SHA256 与 `spawn` 多进程 pickle；旧版 80k JSON 模型在开源样本上的推理 SHA256；开源 5,000 篇切片训练：`isolate_digits` × `ensure_unicode` 共 4 组的纯 C++ 词频与 `.bpk` SHA256，以及 `Trainer` 封装逐字节一致性）；全部哈希跨 Python / NumPy 版本逐位一致 |
 
 </details>
+
+### C++ 数学对照
+
+[`test_core.cpp`](test_core.cpp) 用等分路径检验平局规则、回溯方向、偏移及替代切分。随后逐篇扣除计数，核对一阶留一的逐词贡献和总损失，覆盖单次出现、重复频次及 20 位打包边界。剪枝测试把 `aba` 拆为 `a + b + a`，直接重算损失以核对重复子词的贡献。随后穷举小词表的所有删除子集，核对固定惩罚系数下的最优代价，并验证嵌套拆分与预算冲突。多档测试覆盖乱序和重复目标、压缩率停止条件及 UTF-8 前缀的字节计数回填。用 Python 开发头文件和 C++17 编译器在仓库根目录单独运行：
+
+```bash
+mkdir -p build
+g++ -O2 -std=c++17 -pthread $(python3-config --includes) tests/test_core.cpp \
+    -o build/test_core $(python3-config --embed --ldflags) \
+    -Wl,-rpath,"$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
+./build/test_core
+```
 
 ## 3. Sanitizer 压测（Linux + GCC）
 

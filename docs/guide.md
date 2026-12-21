@@ -376,7 +376,7 @@ print(batch['offset_mapping'][0][0])  # [0 1]：第一个字符的区间
 - **截断开关与方向**：由 `Tokenizer(truncation_side='right' | 'left')` 控制；直接传 `max_length` 默认启用截断，显式传 `truncation=False` 则只把 `max_length` 用作填充目标而不截断，传 `truncation=True` 时必须提供 `max_length`；
 - **`max_length` 含特殊符号**：长度上限包含 `add_bos/add_eos` 及 `TemplateProcessor` 插入的特殊符号。右截断在 `max_length >= 特殊符号数` 时保留全部特殊符号并截断正文；左截断始终保留完整序列末尾的 `max_length` 个 token；当 `max_length` 小于特殊符号数时，两侧均严格截取前/后 `max_length` 个 token；
 - **滑窗溢出**：传入 `return_overflowing_tokens=True, stride=4`（需满足 `0 <= stride < max_length`）可返回重叠窗口。右截断时主序列为首窗口、溢出窗口向右推进；左截断时与 HuggingFace 一致，主序列为末尾窗口、溢出窗口向左回退；
-- **Padding 方向与填充 ID**：由 `Tokenizer(padding_side='right' | 'left', pad_token_id=0)` 控制，批量 Padding 使用 `pad_token_id`；内置 `bos_token_id` / `eos_token_id` 固定为 `1` / `2`，显式传入其他值会抛出 `ValueError`；
+- **填充与掩码**：`padding_side` 控制左填充或右填充，`pad_token_id` 默认为 `0`。批量输出的 `attention_mask` 与每行的 `input_ids` 逐项对应：实际 token 为 `1`，填充位置为 `0`。关闭填充时，各行可以不同长，空文档的掩码是 `[]`。内置 `bos_token_id` 和 `eos_token_id` 固定为 `1` 和 `2`；
 - **Offset 类型**：`offset_type='char'`（默认，映射回原字符串字符区间）或 `'byte'`（NFC 后 UTF-8 字节区间），传入其他值会抛出 `ValueError`。
 
 ### 3. Fill-in-the-Middle（FIM）
@@ -477,7 +477,9 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> 加载 `.bpk` 时默认使用 `mmap` 只读映射（多进程共享物理内存）；如需读入普通内存，传 `Tokenizer('x.bpk', mmap=False)`。`.bpk` 与 JSON 均完整保留词表的**原始整数频数**（可通过 `piece_count()` 查询），因此无论从 `Trainer`、`.bpk`、`pickle` 还是 JSON 出发，导出的 JSON 文件完全相同，加载时按原始频数确定性归一化为对数得分，`JSON ↔ BPK` 往返后的词片、ID、频数与对数得分均**严格逐位一致**。JSON 采用**每行一个词条**的紧凑排版，仅保存 Unigram 词表（不含后加的 Added Token 与后处理器，完整保存请用 `.bpk` 或 `save_pretrained`）；当从浮点权重或不含频数的旧版 `.bpk` 构建时，JSON 第三列回退为归一化概率 $`p_w`$，加载时自动兼容。
+**映射与内存。** `Tokenizer('x.bpk')` 默认以只读方式映射文件，多个进程可共享物理页。需要把文件读入普通内存时，用 `Tokenizer('x.bpk', mmap=False)`。若自行将 `mmap` 对象传给 `Tokenizer.from_bytes()`，请先释放引用该映射的分词器，再关闭映射。
+
+**频数与得分。** `.bpk` 和 JSON 都能保留训练得到的原始整数频数，可用 `piece_count()` 查询。JSON 每行保存一个词条，加载时由频数恢复对数得分。对于浮点权重或缺少频数的旧模型，JSON 第三列保存归一化概率 $`p_w`$。JSON 只保存 Unigram 词表；保存注册符号用 `.bpk`，连同后处理器配置一起保存用 `save_pretrained()`。
 
 ### 2. 导出 HuggingFace 与 SentencePiece
 

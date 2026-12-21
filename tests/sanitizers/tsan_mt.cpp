@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     if (argc > 1) {
         std::ifstream mf(argv[1], std::ios::binary);
         bin.assign(std::istreambuf_iterator<char>(mf), std::istreambuf_iterator<char>());
-        if (bin.empty() || !core.load_binary(bin.data(), bin.size(), nullptr)) return 1;
+        if (bin.empty() || !core.load_binary(bin.data(), bin.size())) return 1;
     } else {
         TrieEntries entries;
         for (int i = 0; i < 256; ++i)

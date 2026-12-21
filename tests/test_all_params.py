@@ -180,6 +180,11 @@ def test_trainer_params(tmp):
         p_bin = os.path.join(tmp, f'multi.{s}.bpk')
         tok.save(p_bin)
         assert Tokenizer(p_bin).vocab_size <= s
+    # Early byte-only outputs and duplicate caps must keep the caller's order.
+    caps = [400, 259, 300, 400]
+    mixed = Trainer(max_vocab_size=caps).train(docs, workers=2, verbose=False)
+    expected = [toks[0], Trainer(max_vocab_size=259).train(docs, verbose=False), toks[1], toks[0]]
+    assert [t.to_bytes() for t in mixed] == [t.to_bytes() for t in expected]
     ok('Trainer multi-vocab list[Tokenizer] & Tokenizer.save & workers=-1')
 
     from bytepiece import _core
@@ -327,7 +332,16 @@ def test_encode_and_options():
 
     plain_batch = t(['hello', 'hello world'])
     assert plain_batch['input_ids'] == [t.encode('hello'), t.encode('hello world')]
+    assert plain_batch['attention_mask'] == [[1] * len(row) for row in plain_batch['input_ids']]
     assert t([])['input_ids'] == []
+    batch = t(['', 'abc', 'a'], max_length=2, return_offsets=True)
+    assert batch['attention_mask'] == [[], [1, 1], [1]]
+    assert [len(row) for row in batch['offset_mapping']] == [0, 2, 1]
+    ids, mask = t.encode_batch(['a', ''], return_attention_mask=True)
+    assert ids == [t.encode('a'), []] and mask == [[1], []]
+    dense = t(['ab', 'cd'], return_tensors='np')
+    assert dense['attention_mask'].shape == dense['input_ids'].shape == (2, 2)
+    assert dense['attention_mask'].all()
     b = t(['hello', 'hello world'],
           padding='max_length',
           max_length=8,

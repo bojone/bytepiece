@@ -8,6 +8,7 @@ Blogs:
 
 import json
 import math
+import mmap
 import os
 import pickle
 import random
@@ -133,7 +134,18 @@ def test_tokenizer_loading_and_serialization(tmp):
     tok_ba = Tokenizer.from_bytes(bytearray(raw_bpk))
     for t in (tok_mm, tok_bytes, tok_ba):
         assert t.encode(text) == tok_path.encode(text)
-    ok("save / load_mmap / from_bytes (bytes & bytearray)")
+        assert t.to_bytes() == raw_bpk
+    with open(bpk, 'rb') as f:
+        mapping = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    mapped = Tokenizer.from_bytes(mapping)
+    try:
+        mapping.close()
+        raise AssertionError('the model must retain the exported buffer')
+    except BufferError:
+        assert mapped.encode(text) == tok_bytes.encode(text)
+    del mapped
+    mapping.close()
+    ok("save / load_mmap / from_bytes (bytes, bytearray & mmap lifetime)")
 
     tok_cp = pickle.loads(pickle.dumps(tok_mm))
     assert tok_cp.encode(text) == tok_path.encode(text)

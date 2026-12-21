@@ -376,7 +376,7 @@ print(batch['offset_mapping'][0][0])  # [0 1]: first character span
 - **Truncation switch & side**: Controlled by `Tokenizer(truncation_side='right' | 'left')`. Passing `max_length` directly enables truncation by default; passing `truncation=False` explicitly uses `max_length` only as a padding target without truncating; passing `truncation=True` requires `max_length`.
 - **`max_length` includes special tokens**: The length cap includes tokens added by `add_bos/add_eos` and `TemplateProcessor`. Right truncation keeps all special tokens when `max_length >= number of special tokens` and truncates the body; left truncation always keeps the last `max_length` tokens of the full sequence. When `max_length` is smaller than the number of special tokens, both sides strictly take the first/last `max_length` tokens.
 - **Sliding-window overflow**: Pass `return_overflowing_tokens=True, stride=4` (requires `0 <= stride < max_length`) to get overlapping windows. With right truncation, the main sequence is the first window and overflow windows advance rightward; with left truncation (matching HuggingFace), the main sequence is the final window and overflow windows step backward.
-- **Padding side & pad ID**: Controlled by `Tokenizer(padding_side='right' | 'left', pad_token_id=0)`. Built-in `bos_token_id` / `eos_token_id` are fixed at `1` / `2`; passing any other value raises `ValueError`.
+- **Padding and masks**: `padding_side` selects left or right padding. The default `pad_token_id` is `0`. Each `attention_mask` row matches the corresponding `input_ids` row, with `1` for actual tokens and `0` for padding. Unpadded rows can differ in length, and an empty sequence has mask `[]`. The built-in `bos_token_id` and `eos_token_id` are fixed at `1` and `2`.
 - **Offset type**: `offset_type='char'` (default, spans in the original string) or `'byte'` (UTF-8 byte spans after NFC); any other value raises `ValueError`.
 
 ### 3. Fill-in-the-Middle (FIM)
@@ -477,7 +477,9 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-> `.bpk` files are loaded via read-only `mmap` by default (sharing physical pages across processes). Pass `Tokenizer('x.bpk', mmap=False)` to load into regular heap memory instead. Both `.bpk` and JSON preserve the vocabulary's **exact raw integer counts** (queryable via `piece_count()`), so exporting JSON from a `Trainer`, `.bpk`, `pickle`, or JSON yields the exact same file, and deterministic log-score normalization on load keeps pieces, IDs, counts, and log-scores **strictly bit-identical** across `JSON ↔ BPK` round-trips. JSON uses a **one-entry-per-line** layout and stores only the Unigram vocabulary (excluding added tokens and post-processors; use `.bpk` or `save_pretrained` for full checkpoints). When built from float weights or legacy `.bpk` files without counts, the third column falls back to normalized probabilities $`p_w`$, which load seamlessly.
+**Mapping and memory.** `Tokenizer('x.bpk')` maps the file read-only by default, allowing processes to share physical pages. Use `Tokenizer('x.bpk', mmap=False)` to read it into regular memory. If you pass your own `mmap` object to `Tokenizer.from_bytes()`, release the tokenizers using it before closing the mapping.
+
+**Counts and scores.** Both `.bpk` and JSON preserve the original integer training counts, available via `piece_count()`. JSON stores one entry per line and reconstructs log scores from counts on load. For floating-point weights and older models without counts, the third column stores the normalized probability $`p_w`$. JSON contains only the Unigram vocabulary. Use `.bpk` to include added tokens, or `save_pretrained()` to include the post-processor configuration as well.
 
 ### 2. Exporting to HuggingFace & SentencePiece
 

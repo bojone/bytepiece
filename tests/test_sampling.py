@@ -74,6 +74,22 @@ def test_perfect_sampling_distribution(n_samples=40000):
         print(f'  PASS alpha={alpha}: {len(segs)} segs, TVD={tvd:.4f}, KL={kl:.6f}')
 
 
+def test_backpointer_parity():
+    # Both paths a|bc and ab|c have equal scores. The longer final piece wins ties.
+    counts = {b'a': 1, b'ab': 1, b'bc': 1, b'c': 1}
+    # An unused piece changes only the backpointer layout on inputs longer than 64 KiB.
+    short, wide = [Tokenizer({**counts, b'x' * n: 1}) for n in (255, 256)]
+    assert short.tokenize(b'abc') == [b'a', b'bc']
+    for n in (65536, 65537):
+        text = b'a' * (n % 3) + b'abc' * (n // 3)
+        for alpha in (-1., 0., 0.5):
+            short.set_seed(42)
+            wide.set_seed(42)
+            opts = dict(alpha=alpha, return_offsets=True, offset_type='byte')
+            assert short.encode(text, **opts) == wide.encode(text, **opts)
+    print('  PASS Viterbi ties and sampled paths across both backpointer layouts')
+
+
 def test_seed_and_thread_determinism():
     tok = Tokenizer(TOY_COUNTS)
     docs = [b'abcabcabca', b'cabcbca', b'abc', b'a'] * 20
@@ -90,6 +106,15 @@ def test_seed_and_thread_determinism():
         flat, offs = tok.encode_batch_flat(docs, alpha=alpha, num_threads=16)
         flat_split = [flat[offs[i]:offs[i + 1]].tolist() for i in range(len(docs))]
         assert flat_split == r1
+    # Ensure the input spans multiple scheduling chunks, including multi-byte offsets.
+    tok = Tokenizer({**TOY_COUNTS, '中文'.encode(): 25, '中'.encode(): 12, '文'.encode(): 13})
+    batch = ['abc中文abc' * 100, '', '文abc中' * 40] * 64
+    for offsets in ('byte', 'char'):
+        opts = dict(alpha=0.5, return_offsets=True, offset_type=offsets)
+        tok.set_seed(42)
+        serial = tok.encode_batch(batch, num_threads=1, **opts)
+        tok.set_seed(42)
+        assert serial == tok.encode_batch(batch, num_threads=4, **opts)
     tok.set_seed(None)
     print('  PASS seed & thread determinism (1T == 16T == Flat16T, repeatable)')
 
@@ -166,6 +191,7 @@ def test_sentencepiece_export_edge_cases():
 
 if __name__ == '__main__':
     test_perfect_sampling_distribution()
+    test_backpointer_parity()
     test_seed_and_thread_determinism()
     test_extreme_alpha()
     test_sentencepiece_export_edge_cases()

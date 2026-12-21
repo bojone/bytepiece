@@ -366,6 +366,15 @@ def _ref_bottom_up_train(docs, vocab_size, ensure_unicode):
 
 
 def test_bottom_up_reference():
+    # Counting overlapping pairs in either the byte pass or a later pass changes the
+    # surviving runs of 'a'. Non-overlapping counts retain aaaaaa with frequency two.
+    runs = ['bbabbaa', 'y' * 11 + 'b', 'bb', 'yyyyb', 'bbab', 'y' * 9 + 'b', 'ababab',
+            'a' * 11, 'a' * 7, 'aa']
+    expected = _ref_bottom_up_train(runs, 400, True)
+    assert expected[b'aaaaaa'] == 2
+    actual = Trainer(max_vocab_size=400).train(runs, workers=2, verbose=False)
+    assert actual.to_bytes() == Tokenizer(expected).to_bytes()
+
     base = [
         '今天天气不错，我们一起去公园散步。',
         '今天的天气真好！',
@@ -451,11 +460,15 @@ def test_symmetry_spill_and_utf8_safety():
         t1 = Trainer(**kw).train(docs, workers=1, verbose=False)
         t2 = Trainer(**kw).train(docs, workers=8, verbose=False)
         assert [t.to_bytes() for t in t1] == [t.to_bytes() for t in t2]
-        # Verify RAM == pread spill == pure streaming parity
-        r_ram = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=4096)
-        r_sp = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=1)
-        r_st = _core.train(docs, [350, 280], isolate_digits=iso, ensure_unicode=True, workers=4, cache_mb=0)
-        assert r_ram == r_sp == r_st
+        # Cross the 1 MiB spill threshold after at least one batch has entered RAM.
+        corpus = ['x'] * 1000 + docs * 16
+        assert sum(len(d.encode()) for d in corpus) > 1 << 20
+
+        def train(cache_mb):
+            return _core.train(corpus, [350, 280], isolate_digits=iso, ensure_unicode=True,
+                               workers=4, cache_mb=cache_mb)
+
+        assert train(64) == train(1) == train(0)
         for i in range(3, t1[0].vocab_size):
             p = t1[0].id_to_piece(i)
             if isinstance(p, bytes) and len(p) > 1:

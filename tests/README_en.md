@@ -22,7 +22,7 @@ To check only the docs, run `python tests/run_all.py test_docs.py run_guide_exam
 
 | Script | Coverage |
 | :--- | :--- |
-| [`test_docs.py`](test_docs.py) | Check math, links, tables, and bilingual parity. |
+| [`test_docs.py`](test_docs.py) | Check math, links, tables and bilingual parity. Verify the `_core.cpp` contents, headings, entry points and both reading guides. |
 | [`run_guide_examples.py`](run_guide_examples.py) | Run every Python example from both user guides independently. |
 
 ### Training and tokenization
@@ -67,6 +67,18 @@ To check only the docs, run `python tests/run_all.py test_docs.py run_guide_exam
 | `test_regression.py` | **Regression anchors** (SHA256 over 1,500 open ZH/EN/Code `.bpk` samples and `spawn` multiprocessing pickling; legacy 80k JSON model inference SHA256 on open docs; pure-C++ piece-count and `.bpk` SHA256 for 4 training configurations on an open 5,000-doc slice—`isolate_digits` × `ensure_unicode`—plus byte-identical `Trainer` wrapping); all hashes are bit-exact across Python and NumPy versions |
 
 </details>
+
+### Native mathematical checks
+
+[`test_core.cpp`](test_core.cpp) uses equal-scoring paths to check tie-breaking, path order, offsets and alternative splits. It then explicitly excludes each document to check per-piece terms and the total unigram LOO loss. It covers single occurrences, repeated counts and the 20-bit packing boundary. For pruning, it recomputes loss after splitting `aba` into `a + b + a` to check repeated subpieces. It also enumerates every deletion subset of a small vocabulary to verify optimal costs at fixed token prices, then tests nested splits and conflicting budgets. Tier checks cover unordered and duplicate targets, the compression stopping rule and byte counts recovered from UTF-8 prefixes. Run it separately from the repository root with Python development headers and a C++17 compiler:
+
+```bash
+mkdir -p build
+g++ -O2 -std=c++17 -pthread $(python3-config --includes) tests/test_core.cpp \
+    -o build/test_core $(python3-config --embed --ldflags) \
+    -Wl,-rpath,"$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
+./build/test_core
+```
 
 ## 3. Sanitizer Stress Tests (Linux + GCC)
 

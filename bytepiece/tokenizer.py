@@ -55,6 +55,18 @@ class _Options:
     def truncate_to(self) -> int | None:
         return None if self.truncation is False else self.max_length
 
+    def padding_width(self, rows):
+        if not self.padding:
+            return 0
+        if self.padding == 'max_length':
+            if self.max_length is None:
+                raise ValueError("padding='max_length' requires max_length")
+            width = self.max_length
+        else:
+            width = max(map(len, rows), default=0)
+        multiple = self.pad_to_multiple_of
+        return width + (-width % multiple) if multiple else width
+
     @classmethod
     def pop_from(cls, kwargs):
         opts = cls(**{k: kwargs.pop(k) for k in cls.__dataclass_fields__.keys() & kwargs.keys()})
@@ -126,18 +138,19 @@ def _byte_offsets_to_char_offsets(text, byte_offsets):
     return list(zip(starts.tolist(), ends.tolist()))
 
 
-def _split_overflow(seq, max_length, stride, side='right'):
-    step, n = max_length - stride, len(seq)
-    if side == 'left':
-        first, rest, end = seq[n - max_length:], [], n - step
-        while end > 0:
-            rest.append(seq.ids[max(0, end - max_length):end])
-            if end <= max_length:
-                break
-            end -= step
-        return first, rest
-    last = (n - max_length + step - 1) // step * step
-    return seq[:max_length], [seq.ids[s:s + max_length] for s in range(step, last + 1, step)]
+def _native_offset_type(kwargs):
+    if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
+        mode = kwargs.get('offset_type', 'char')
+        if mode in ('char', 'byte'):
+            return mode
+    return None
+
+
+def _encoded(text, raw, offset_type, type_id=0):
+    ids, offsets = raw if isinstance(raw, tuple) else (raw, None)
+    if offsets is not None and offset_type == 'char':
+        offsets = _byte_offsets_to_char_offsets(text, offsets)
+    return _Encoded(ids, [type_id] * len(ids), offsets)
 
 
 def _to_tensor(data, return_tensors):
@@ -156,8 +169,8 @@ def _pack_output(seq, overflowing, opts, iter=False, mask=None):
     out = {'input_ids': seq.ids}
     if opts.return_token_type_ids:
         out['token_type_ids'] = seq.type_ids
-    if opts.return_attention_mask:
-        out['attention_mask'] = mask if mask is not None else [1] * len(seq.ids)
+    if mask is not None or opts.return_attention_mask:
+        out['attention_mask'] = mask if mask is not None else [1] * len(seq)
     if opts.return_offsets and seq.offsets is not None:
         out['offset_mapping'] = seq.offsets
     if opts.return_overflowing_tokens:
@@ -170,6 +183,26 @@ def _pack_output(seq, overflowing, opts, iter=False, mask=None):
     if len(out) == 1:
         return _iter(seq.ids) if iter else seq.ids
     return tuple(out.values())
+
+
+def _pack_batch(processed, opts, pad_id, side):
+    rows, overflow = [], []
+    for row, windows in processed:
+        rows.append(row)
+        if opts.return_overflowing_tokens:
+            overflow.append(windows)
+
+    masks = None
+    if opts.padding or opts.return_attention_mask:
+        width = opts.padding_width(rows)
+        masks = []
+        for i, row in enumerate(rows):
+            rows[i], mask = row.pad_and_mask(width, pad_id, side)
+            masks.append(mask)
+
+    batch = _Encoded([row.ids for row in rows], [row.type_ids for row in rows],
+                     [row.offsets for row in rows] if opts.return_offsets else None)
+    return _pack_output(batch, overflow, opts, mask=masks)
 
 
 def _merge_counts(items):
@@ -414,8 +447,8 @@ class Tokenizer(_core.CoreTokenizer):
         entries = _added_entries(tokens, lstrip, rstrip, atomic, special)
         old = self.get_added_tokens()
         specs, added = _assign_ids(entries, old, self.vocab_size)
-        if added and [tuple(e) for e in specs] != old:
-            self._set_added_tokens([tuple(e) for e in specs])
+        if added and specs != old:
+            self._set_added_tokens(specs)
         return len(added)
 
     def add_special_tokens(self,
@@ -437,51 +470,34 @@ class Tokenizer(_core.CoreTokenizer):
         return opts.truncate_to - added
 
     def _apply_pipeline(self, text, raw, opts, pair=None, raw_pair=None):
-
-        def to_enc(src, val):
-            ids, offs = val if isinstance(val, tuple) else (val, None)
-            if offs is not None and opts.offset_type == 'char':
-                offs = _byte_offsets_to_char_offsets(src, offs)
-            return _Encoded(ids, [0] * len(ids), offs)
-
-        enc_a = to_enc(text, raw)
-        enc_b = to_enc(pair, raw_pair) if raw_pair is not None else None
-        pp = self.post_processor
-        if isinstance(pp, TemplateProcessor):
-            enc = pp(enc_a, enc_b, self.special_tokens)
-        elif pp is not None:
-            ids = pp(enc_a.ids, enc_b.ids if enc_b else None)
-            enc = _Encoded(ids, [0] * len(ids), enc_a.offsets)
-        elif enc_b is not None:
-            enc = enc_a + enc_b
-            enc.type_ids = [0] * len(enc_a) + [1] * len(enc_b)
+        a = _encoded(text, raw, opts.offset_type)
+        b = _encoded(pair, raw_pair, opts.offset_type, 1) if raw_pair is not None else None
+        processor = self.post_processor
+        if isinstance(processor, TemplateProcessor):
+            seq = processor(a, b, self.special_tokens)
+        elif processor is not None:
+            ids = processor(a.ids, b.ids if b else None)
+            seq = _Encoded(ids, [0] * len(ids), a.offsets)
         else:
-            enc = enc_a
-        overflowing, limit = None, opts.truncate_to
-        if limit is not None and len(enc) > limit:
-            if opts.return_overflowing_tokens:
-                enc, overflowing = _split_overflow(enc, limit, opts.stride, self.truncation_side)
-            else:
-                enc = enc[-limit:] if self.truncation_side == 'left' and limit else enc[:limit]
-        return enc, overflowing
+            seq = a if b is None else a + b
+        stride = opts.stride if opts.return_overflowing_tokens else None
+        return seq.truncate(opts.truncate_to, self.truncation_side, stride)
 
     def encode(self, text, add_bos=False, add_eos=False, alpha=-1, iter=False, **kwargs):
         if self.post_processor is None:
             if not kwargs:
                 return _c_encode(self, text, add_bos, add_eos, alpha, iter)
-            if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
-                ot = kwargs.get('offset_type', 'char')
-                if ot in ('char', 'byte'):
-                    raw = _c_encode(self,
-                                    text,
-                                    add_bos,
-                                    add_eos,
-                                    alpha,
-                                    iter,
-                                    return_offsets=True,
-                                    char_offsets=(ot == 'char'))
-                    if raw is not NotImplemented:
-                        return raw
+            if mode := _native_offset_type(kwargs):
+                raw = _c_encode(self,
+                                text,
+                                add_bos,
+                                add_eos,
+                                alpha,
+                                iter,
+                                return_offsets=True,
+                                char_offsets=(mode == 'char'))
+                if raw is not NotImplemented:
+                    return raw
         return self._encode_with_options(text,
                                          add_bos=add_bos,
                                          add_eos=add_eos,
@@ -507,60 +523,38 @@ class Tokenizer(_core.CoreTokenizer):
         if self.post_processor is None:
             if not kwargs:
                 return _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads)
-            if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
-                ot = kwargs.get('offset_type', 'char')
-                if ot in ('char', 'byte'):
-                    texts = list(texts)
-                    raw = _c_encode_batch(self,
-                                          texts,
-                                          add_bos,
-                                          add_eos,
-                                          alpha,
-                                          num_threads,
-                                          return_offsets=True,
-                                          char_offsets=(ot == 'char'))
-                    if raw is not NotImplemented:
-                        return raw
+            if mode := _native_offset_type(kwargs):
+                # NFC realignment may need to replay a one-shot iterable in Python.
+                texts = list(texts)
+                raw = _c_encode_batch(self,
+                                      texts,
+                                      add_bos,
+                                      add_eos,
+                                      alpha,
+                                      num_threads,
+                                      return_offsets=True,
+                                      char_offsets=(mode == 'char'))
+                if raw is not NotImplemented:
+                    return raw
         opts = _Options.pop_from(kwargs)
-        texts = list(texts)
+        if not isinstance(texts, (tuple, list)):
+            texts = list(texts)
         c_max = self._early_truncate_length(opts, add_bos, add_eos, False)
         c_opts = dict(return_offsets=opts.return_offsets, max_length=c_max, **kwargs)
-        res = _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads, **c_opts)
-        batch_ids, batch_offs = res if opts.return_offsets else (res, [None] * len(res))
-        pairs = [
-            self._apply_pipeline(t, (i, o) if opts.return_offsets else i, opts)
-            for t, i, o in zip(texts, batch_ids, batch_offs)
-        ]
-        encs = [p[0] for p in pairs]
-        batch_over = [p[1] or [] for p in pairs]
-        masks = None
-        if opts.padding:
-            if opts.padding == 'max_length' and opts.max_length is None:
-                raise ValueError("padding='max_length' requires max_length")
-            longest = max(map(len, encs), default=0)
-            target = opts.max_length if opts.padding == 'max_length' else longest
-            if (m := opts.pad_to_multiple_of) and target % m:
-                target += m - target % m
-            masks = []
-            for e in encs:
-                pad = [0] * max(0, target - len(e))
-                masks.append(pad + [1] * len(e) if self.padding_side == 'left' else [1] * len(e) +
-                             pad)
-            encs = [e.padded(target, self.pad_token_id, self.padding_side) for e in encs]
-            opts.return_attention_mask = True
-        batch_enc = _Encoded([e.ids for e in encs], [e.type_ids for e in encs],
-                             [e.offsets for e in encs] if opts.return_offsets else None)
-        return _pack_output(batch_enc, batch_over, opts, mask=masks)
+        raw = _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads, **c_opts)
+        rows = zip(*raw) if opts.return_offsets else raw
+        processed = (self._apply_pipeline(t, row, opts) for t, row in zip(texts, rows))
+        return _pack_batch(processed, opts, self.pad_token_id, self.padding_side)
 
     def __call__(self, text, text_pair=None, **kwargs):
-        if isinstance(text, (list, tuple)) and text_pair is None:
-            kwargs.setdefault('return_dict', True)
-            kwargs.setdefault('return_attention_mask', True)
-            return self.encode_batch(text, **kwargs)
-        if text_pair is None and self.post_processor is None and not _DICT_KEYS & kwargs.keys():
+        batch = text_pair is None and isinstance(text, (list, tuple))
+        if not batch and text_pair is None and self.post_processor is None and _DICT_KEYS.isdisjoint(
+                kwargs):
             return self.encode(text, **kwargs)
         kwargs.setdefault('return_dict', True)
         kwargs.setdefault('return_attention_mask', True)
+        if batch:
+            return self.encode_batch(text, **kwargs)
         return self._encode_with_options(text, text_pair, **kwargs)
 
     def encode_fim(self, prefix, suffix, middle=None, fim_processor=None, **kwargs):

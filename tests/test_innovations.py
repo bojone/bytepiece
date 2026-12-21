@@ -58,13 +58,16 @@ def test_actionable_errors():
         assert "'<b>'" in msg and 'byte offset 3' in msg and 'allowed_special' in msg
         print('  single:', msg)
 
-    batch = ['clean', 'also clean', 'bad <b> here', 'later <a> here']
-    for _ in range(5):
-        try:
-            tok.encode_batch(batch, num_threads=4, disallowed_special='all')
-            raise AssertionError('should raise')
-        except ValueError as e:
-            assert "'<b>' at batch index 2" in str(e), str(e)
+    # A slow first row lets another worker discover the later error first.
+    batch = ['clean'] * 256
+    batch[0], batch[1], batch[128] = 'x' * (128 * 1024), 'bad <b> here', 'later <a> here'
+    for encode in (tok.encode_batch, tok.tokenize_batch, tok.encode_batch_flat):
+        for threads in (1, 4):
+            try:
+                encode(batch, num_threads=threads, disallowed_special='all')
+                raise AssertionError('should raise')
+            except ValueError as e:
+                assert "'<b>' at batch index 1 (byte offset 4)" in str(e), str(e)
     print('PASS 2. Actionable error with token, byte offset & deterministic batch index')
 
 
@@ -112,7 +115,18 @@ def test_orthogonal_flags_and_serialization():
     str_len = (num_pieces * 1 + 7) & ~7
     sc_len = (num_pieces * 8 + 7) & ~7
     blob_len = (hdr[9] + 7) & ~7
-    off_spec = 64 + lens_len + str_len + 2 * sc_len + blob_len
+    # Version 2 places the string blob immediately after scores, omitting raw counts.
+    count_start = 64 + lens_len + str_len + sc_len
+    v2 = raw[:count_start] + raw[count_start + sc_len:]
+    struct.pack_into('<I', v2, 8, 2)
+    restored = Tokenizer.from_bytes(v2)
+    assert restored.get_added_tokens() == tok.get_added_tokens()
+    assert restored.encode('<ctrl> OpenAI o3 <|struct|>') == ids
+    assert restored.piece_count(b'h') == 0
+    upgraded = restored.to_bytes()
+    assert upgraded == raw[:count_start] + bytes(sc_len) + raw[count_start + sc_len:]
+
+    off_spec = count_start + sc_len + blob_len
     for k in range(num_special):
         raw[off_spec + k * 12 + 10] = 0
     legacy = Tokenizer.from_bytes(bytes(raw))

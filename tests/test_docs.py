@@ -251,6 +251,32 @@ def self_test():
     return len(bad_cases)
 
 
+def check_core_navigation(root):
+    source = (root / 'bytepiece' / '_core.cpp').read_text(encoding='utf-8')
+    contents = re.findall(r'^// +(\d+)\. (.+?) {2,}(.+)$', source.partition('#include')[0], re.M)
+    headings = re.findall(r'^ *// \[(\d+(?:\.\d+)?)\] (.+)$', source, re.M)
+    chapters = [(number, title) for number, title in headings if '.' not in number]
+    errors = []
+    if not contents or [(n, title) for n, title, _ in contents] != chapters:
+        errors.append('_core.cpp: contents and chapter headings disagree')
+    labels = [number for number, _ in headings]
+    if len(set(labels)) != len(labels):
+        errors.append('_core.cpp: duplicate chapter or section number')
+    bodies = re.split(r'^// \[\d+\] .+\n', source, flags=re.M)[1:]
+    for (number, _, names), body in zip(contents, bodies):
+        for name in names.split(', '):
+            if not re.search(rf'\b{re.escape(name)}\b', body):
+                errors.append(f'_core.cpp: missing {name} in chapter [{number}]')
+    for name in ('implementation.md', 'implementation_en.md'):
+        guide = (root / 'docs' / name).read_text(encoding='utf-8')
+        references = re.findall(r'`\[(\d+(?:\.\d+)?)\]`', guide)
+        for number in set(references) - set(labels):
+            errors.append(f'{name}: missing _core.cpp section [{number}]')
+        if [n for n in references if '.' not in n] != [n for n, _ in chapters]:
+            errors.append(f'{name}: reading guide and chapter order disagree')
+    return errors
+
+
 def check_repo(root=REPO):
     errors = []
     parsed, meta_map = {}, {}
@@ -315,6 +341,7 @@ if __name__ == '__main__':
     n_bad = self_test()
     print(f'PASS doc linter self-test (valid doc + {n_bad} bad patterns)')
     issues, n_docs = check_repo()
+    issues.extend(check_core_navigation(REPO))
     for msg in issues:
         print('  FAIL', msg)
     if issues:
