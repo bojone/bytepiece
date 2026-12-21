@@ -10,8 +10,8 @@ Trace `encode()` in the [tokenization engine](#1-tokenization-engine) or follow 
 | :--- | :--- |
 | [`__init__.py`](../bytepiece/__init__.py) | Expose public classes and functions. |
 | [`trainer.py`](../bytepiece/trainer.py) | Validate constraints, allocate reserved IDs, and return tokenizers. |
-| [`tokenizer.py`](../bytepiece/tokenizer.py) | Handle encoding, decoding, batches, offsets, and model files. |
-| [`pipeline.py`](../bytepiece/pipeline.py) | Define added tokens, sequence templates, FIM, and incremental decoding. |
+| [`tokenizer.py`](../bytepiece/tokenizer.py) | Manage model files and configuration, and expose encoding, decoding, batch and export methods. |
+| [`pipeline.py`](../bytepiece/pipeline.py) | Assign IDs and handle offsets, templates, truncation, padding, output formats and incremental decoding. |
 | [`converters.py`](../bytepiece/converters.py) | Export Hugging Face and SentencePiece models. |
 | [`_core.cpp`](../bytepiece/_core.cpp) | Implement the double-array Trie, Viterbi decoding, sampling, and Grow-and-Prune. |
 
@@ -123,7 +123,7 @@ When `alpha >= 0`, `SamplePath` maintains the log-partition via `logsumexp` and 
 
 ## 2. Training engine
 
-`Trainer.train()` validates inputs and calls `_core.train`. C++ runs Grow and Prune, returning pieces and counts. Python combines them with reserved tokens via `_assign_ids` and builds a `Tokenizer` without an intermediate JSON file. With `verbose=True`, `Progress` reports stage timings to `stderr`.
+`Trainer.train()` validates inputs and calls `_core.train`. C++ runs Grow and Prune, returning pieces and counts. Python uses `_number_pieces` to assign ordinary IDs around the reserved ones and constructs a `Tokenizer` directly. With `verbose=True`, `Progress` reports stage timings to `stderr`.
 
 ![BytePiece 1.0.0 Unified Any-Order Grow-and-Prune Architecture](assets/architecture_en.svg)
 
@@ -216,19 +216,24 @@ Higher-order pruning runs for at most two rounds. Each round has four steps:
 
 ## 3. Python pipeline
 
-`Tokenizer` (`tokenizer.py`) subclasses `_core.CoreTokenizer`. With default options and no post-processor, `encode` and `encode_batch` dispatch straight to C++. For structured output, follow these steps:
+Start with `encode` or `encode_batch` in [`tokenizer.py`](../bytepiece/tokenizer.py) §5. Both call C++ directly with default options and no post-processor. For concatenation, truncation or structured output, continue to `_Pipeline` in [`pipeline.py`](../bytepiece/pipeline.py) §5. Each request parses its options once. Single texts, pairs and batches share one row transformation.
 
-1. `_Options.pop_from` extracts the Python options. For right truncation without overflow windows, `_early_truncate_length` reserves space for special tokens so C++ can return just the required prefix.
-2. `_apply_pipeline` combines tokens and offsets into `_Encoded` rows, applies a template or joins the pair, then calls `truncate` to slice IDs, types and offsets together. Sliding windows advance by `max_length - stride` in opposite directions for left and right truncation.
-3. `_pack_batch` determines the padding width from the truncated rows. `pad_and_mask` builds the padded sequence and its attention mask together. Even unpadded masks follow the actual token count of each row. `_pack_output` then formats the result.
+### 1. From a single row to a batch
 
-| Component | Location | Key Implementation Details |
+1. **Prepare arguments.** `_Options.pop_from` extracts Python options and leaves the remaining arguments for the native methods. For right truncation without overflow windows, `native_limit` reserves space for BOS, EOS and template tokens before limiting the prefix returned by C++.
+2. **Align one row.** `_row` assembles IDs, types and offsets via `_Encoded.from_native`, then applies `TemplateProcessor` or concatenates a pair. `truncate` slices the three fields together. Left and right windows advance in opposite directions with the same step, `max_length - stride`.
+3. **Align multiple rows.** `single` can return this row directly. `batch` processes all rows before computing a width from their truncated lengths. `pad_and_mask` creates padding and attention masks together. `_pack` returns the requested fields as lists, tuples, dictionaries or tensors.
+
+For example, apply `<bos> $A <eos>` to `['a', 'abc']` with the default byte vocabulary and pad on the right to the longest row. The first row becomes `<bos> a <eos> <pad> <pad>` with the mask `[1, 1, 1, 0, 0]`. Template tokens and padding both have `(0, 0)` offsets, but the template tokens participate in attention. The mask therefore uses the row length before padding.
+
+### 2. Where to look next
+
+Section numbers below refer to the `# [number]` markers in each Python file.
+
+| Question | Source | Implementation |
 | :--- | :--- | :--- |
-| `_Options` / `_pack_output` | `tokenizer.py` | Dataclass absorbing 12 truncation/padding/tensor options; `_pack_output` formats tuple / dict / NumPy / PyTorch outputs |
-| Offset mapping | `tokenizer.py` / `_core.cpp` | C++ records byte spans; for pure `return_offsets=True` on NFC-unchanged text, C++ `to_char_offsets` converts to char indices in place (2.7× faster at 32 threads); when NFC alters the text, C++ returns `NotImplemented` and Python falls back to `_align_nfc_chars`, while other cases use vectorized `_byte_offsets_to_char_offsets` |
-| `AddedToken` / `add_tokens` / `add_special_tokens` | `pipeline.py` / `tokenizer.py` | Unified entry point: lists auto-assign IDs, dicts set explicit IDs; `atomic × special` orthogonally controls matching and decoding |
-| `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` slices and joins `ids`, `type_ids` and `offsets` together. `TemplateProcessor` precompiles single and pair templates and gives inserted special tokens `(0, 0)` offsets |
-| `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | PSM/SPM code infilling; streaming decode calls C++ `utf8_valid_prefix_len` (checking at most the last 3 bytes) to buffer incomplete UTF-8 tails |
-| `apply_chat_template` | `tokenizer.py` | Jinja2 sandbox or Python callable rendering; string templates cache compilation by content (up to 32 entries), with fresh message/parameter contexts for every render, no output caching or pickle changes, and lazy Jinja2 imports; native AST extension `GenerationExtension` parses `{% generation %}` without regex rewriting or sentinel strings, producing `assistant_masks` in one pass from streamed char spans and `_Encoded.offsets` |
-| `Trainer` reserved special tokens | `trainer.py` | `_training_tiers` broadcasts singleton constraints across tiers. `_assign_ids` reserves registered IDs first, and `_make_tokenizer` assigns the remaining IDs in order of piece length and bytes. All tiers share the same reservations |
-| Ecosystem export | `converters.py` | `to_sentencepiece`; `to_hf_tokenizer` achieves lossless HF Unigram export via GPT-2 byte-to-Unicode mapping + regex-free `ByteLevel` (token-identical across full segments); `to_transformers` wraps `PreTrainedTokenizerFast` |
+| How are IDs assigned? | `pipeline.py` §1, `trainer.py` §4 | `_assign_ids` registers tokens and `_number_pieces` orders ordinary pieces by length and bytes. Both use `_available_ids` to skip occupied IDs. |
+| How do byte offsets map back to the input? | `pipeline.py` §3 | For offset-only requests, C++ returns character positions directly when NFC preserves the text. If NFC changes the text, Python aligns the positions to the original string with `_align_nfc_chars`. |
+| Which tokens belong to an assistant reply? | `pipeline.py` §6 | Jinja2 loads on demand and caches up to 32 compiled templates. `_render_chat` records the character spans of `{% generation %}` blocks and `_assistant_mask` marks overlapping tokens. |
+| How are incomplete characters handled? | `pipeline.py` §7 | `IncrementalDecoder` uses `utf8_valid_prefix_len` to find the prefix ready to emit and retains the trailing bytes for the next token. |
+| How do exporters share a vocabulary? | `converters.py` §1–4 | Both exporters iterate in ID order. SentencePiece uses byte fallback, while Hugging Face uses the GPT-2 byte mapping and `ByteLevel` with regex splitting disabled. |

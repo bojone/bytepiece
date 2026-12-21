@@ -6,7 +6,7 @@ Evaluates a trained BytePiece tokenizer on three axes:
 3. Boundary stability: F1 agreement between sampled segmentations (alpha > 0) and Viterbi decoding.
 
 Usage:
-    python tests/eval_high_order.py --model model.bpk --train train_mix.jsonl --eval-dir eval/
+    python benchmarks/eval_high_order.py --model model.bpk --train train_mix.jsonl --eval-dir eval/
 where eval/ contains eval_{zh,en,code}.jsonl (or pass a single JSONL via --eval-dir).
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from bytepiece import Tokenizer
-from bytepiece.tokenizer import FIRST_PIECE_ID
+from bytepiece.pipeline import FIRST_PIECE_ID
 
 
 def iter_jsonl(path: Path, max_docs: int = 0):

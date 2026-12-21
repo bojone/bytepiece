@@ -7,9 +7,9 @@ Blogs:
 - https://kexue.fm/archives/5476
 """
 
-from .trainer import Trainer
-from .tokenizer import Tokenizer
 from .pipeline import AddedToken, TemplateProcessor, FIMProcessor, IncrementalDecoder
+from .tokenizer import Tokenizer
+from .trainer import Trainer
 
 __version__ = '1.0.0'
 __all__ = [

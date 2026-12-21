@@ -92,12 +92,11 @@ The script builds the C++ extension with `-fsanitize=address,undefined` in a tem
 
 ## 4. Benchmarks & External Large-File Workspace
 
-- Reproducible open-corpus training/tokenization benchmarks: see [`docs/benchmarks_en.md`](../docs/benchmarks_en.md) (`python docs/run_benchmark.py`).
-
-Higher-order evaluation requires external JSONL data and is not in the default suite. This command also checks vocabulary and segmentation stability.
+- [`run_benchmark.py`](../benchmarks/run_benchmark.py) compares training and tokenization on public corpora. See [Benchmarks](../docs/benchmarks_en.md) for reproduction commands.
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) evaluates BPB-n on held-out JSONL data. This command also checks vocabulary and segmentation stability.
 
 ```bash
-python tests/eval_high_order.py --model model.bpk \
+python benchmarks/eval_high_order.py --model model.bpk \
     --train train.jsonl --eval-dir eval/ --audit --stability-docs 200
 ```
 

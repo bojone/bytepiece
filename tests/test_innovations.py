@@ -158,8 +158,9 @@ def test_trainer_reservation():
     words = sorted({''.join(rand_chr() for _ in range(3)) for _ in range(600)})
     docs = [' '.join(rng.choice(words) for _ in range(15)) for _ in range(500)]
     specials = ['<|im_start|>', '<|im_end|>', AddedToken('<|eot|>', atomic=False)]
-    t400, t200 = Trainer(max_vocab_size=[500, 300],
-                         special_tokens=specials).train(docs, workers=4, verbose=False)
+    t400, t200 = Trainer(max_vocab_size=[500, 300], special_tokens=specials).train(docs,
+                                                                                   workers=4,
+                                                                                   verbose=False)
     assert t400.vocab_size == 500 and t200.vocab_size == 300
     for t in (t400, t200):
         assert t.special_tokens['<|im_start|>'] == 3
@@ -178,6 +179,11 @@ def test_trainer_reservation():
         assert b400.special_tokens == t400.special_tokens
         assert b400.encode(docs[0]) == t400.encode(docs[0])
 
+    sparse = Trainer(max_vocab_size=261, special_tokens={'<x>': 4, '<y>': 9})
+    tok = sparse.train(['hello'], verbose=False)
+    expected = [i for i in range(3, 261) if i not in (4, 9)]
+    assert [tok.piece_to_id(bytes([b])) for b in range(256)] == expected
+    assert tok.encode('<x><y>') == [4, 9]
     print('PASS 4. Trainer special token ID reservation (exact vocab_size, stable IDs)')
 
 
@@ -248,9 +254,7 @@ def test_unicode_rare_chars():
     # Rare chars sharing prefixes ('个'/'不'/'一' share E4 B8) + orphan continuation bytes in raw bytes:
     # every learned multi-byte piece must be valid standalone UTF-8 and raw bytes roundtrip losslessly.
     raw_docs = [t.encode() for t in corpus] + [b'\x80\x81abc', '今天天气不错'.encode()] * 5
-    tk = Trainer(max_vocab_size=1000, ensure_unicode=True).train(raw_docs,
-                                                                 workers=4,
-                                                                 verbose=False)
+    tk = Trainer(max_vocab_size=1000, ensure_unicode=True).train(raw_docs, workers=4, verbose=False)
     for i in range(3, tk.vocab_size):
         p = tk.id_to_piece(i)
         if isinstance(p, bytes) and len(p) > 1:
@@ -262,9 +266,36 @@ def test_unicode_rare_chars():
     print('PASS 6. ensure_unicode UTF-8 merge gating & lossless raw-byte roundtrip')
 
 
+def test_pipeline_rows():
+    texts = ['', 'e\u0301中', 'hello world' * 3]
+    tok = make_tok()
+    tok.post_processor = TemplateProcessor('<bos> $A <eos>', '<bos> $A <eos> $B:1 <eos>:1')
+    options = dict(return_dict=True,
+                   return_offsets=True,
+                   return_attention_mask=True,
+                   return_token_type_ids=True,
+                   return_overflowing_tokens=True,
+                   max_length=6,
+                   stride=2)
+    for side in ('left', 'right'):
+        tok.padding_side = tok.truncation_side = side
+        batch = tok.encode_batch(iter(texts), padding=True, pad_to_multiple_of=4, **options)
+        for i, text in enumerate(texts):
+            row = tok.encode(text, **options)
+            mask = batch['attention_mask'][i]
+            assert len(mask) == 8 and sum(mask) == len(row['input_ids'])
+            for field in ('input_ids', 'token_type_ids', 'offset_mapping'):
+                values = batch[field][i]
+                assert len(values) == len(mask)
+                assert [v for v, valid in zip(values, mask) if valid] == row[field]
+            assert batch['overflowing_tokens'][i] == row['overflowing_tokens']
+            assert tok.encode_pair(text, 'world', **options) == tok(text, 'world', **options)
+    print('PASS 7. Single, paired and padded rows agree across truncation directions')
+
+
 def test_chat_template_cache():
     from jinja2.exceptions import SecurityError
-    from bytepiece.tokenizer import _compile_chat_template
+    from bytepiece.pipeline import _compile_chat_template
 
     tok = make_tok()
     tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
@@ -299,7 +330,7 @@ def test_chat_template_cache():
         except SecurityError:
             assert messages == []
     _compile_chat_template.cache_clear()
-    print('PASS 7. Template cache preserves dynamic args, masks, pickle & sandboxing')
+    print('PASS 8. Template cache preserves dynamic args, masks, pickle & sandboxing')
 
 
 if __name__ == '__main__':
@@ -309,5 +340,6 @@ if __name__ == '__main__':
     test_trainer_reservation()
     test_assistant_masks()
     test_unicode_rare_chars()
+    test_pipeline_rows()
     test_chat_template_cache()
     print('ALL INNOVATION TESTS PASSED!')

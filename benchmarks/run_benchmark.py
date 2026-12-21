@@ -9,8 +9,8 @@ Usage:
     pip install . pyarrow huggingface_hub requests
     # Optional baselines:
     pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
-    python docs/run_benchmark.py --quick     # fast smoke run (~2 min)
-    python docs/run_benchmark.py             # full benchmark (default 32 MB/domain)
+    python benchmarks/run_benchmark.py --quick     # fast smoke run (~2 min)
+    python benchmarks/run_benchmark.py             # full benchmark (default 32 MB/domain)
 """
 
 from __future__ import annotations

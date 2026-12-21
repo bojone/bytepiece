@@ -92,12 +92,11 @@ bash tests/sanitizers/run_sanitizers.sh
 
 ## 4. 性能基准与外部大文件工作区
 
-- 开源可复现训练/分词对比：见 [`docs/benchmarks.md`](../docs/benchmarks.md)（`python docs/run_benchmark.py`）。
-
-高阶评测需要外部 JSONL 语料，不在默认套件中。下面的命令同时检查词表与切分边界的稳定性。
+- [`run_benchmark.py`](../benchmarks/run_benchmark.py) 比较公开语料上的训练与分词性能，复现命令见[性能基准](../docs/benchmarks.md)。
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) 用独立的 JSONL 语料评测 BPB-n。下面的命令还会检查词表与切分边界的稳定性。
 
 ```bash
-python tests/eval_high_order.py --model model.bpk \
+python benchmarks/eval_high_order.py --model model.bpk \
     --train train.jsonl --eval-dir eval/ --audit --stability-docs 200
 ```
 

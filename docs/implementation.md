@@ -10,8 +10,8 @@
 | :--- | :--- |
 | [`__init__.py`](../bytepiece/__init__.py) | 导出公开类和函数。 |
 | [`trainer.py`](../bytepiece/trainer.py) | 校验训练约束、分配预留 ID 并返回分词器。 |
-| [`tokenizer.py`](../bytepiece/tokenizer.py) | 处理编码、解码、批处理、偏移映射和模型文件。 |
-| [`pipeline.py`](../bytepiece/pipeline.py) | 定义注册符号、序列模板、FIM 与增量解码器。 |
+| [`tokenizer.py`](../bytepiece/tokenizer.py) | 管理模型文件和配置，提供编解码、批处理与导出接口。 |
+| [`pipeline.py`](../bytepiece/pipeline.py) | 分配 ID，处理偏移、模板、截断、填充、输出格式与增量解码。 |
 | [`converters.py`](../bytepiece/converters.py) | 导出 Hugging Face 和 SentencePiece 模型。 |
 | [`_core.cpp`](../bytepiece/_core.cpp) | 实现双数组 Trie、Viterbi、采样和 Grow-and-Prune。 |
 
@@ -123,7 +123,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ## 二、训练引擎
 
-`Trainer.train()` 校验参数后调用 `_core.train`。C++ 先执行 Grow，再执行 Prune，返回词片与频数。Python 用 `_assign_ids` 合并预留符号并构造 `Tokenizer`，中间不经过 JSON。设置 `verbose=True` 时，`Progress` 将各步骤耗时写入 `stderr`。
+`Trainer.train()` 校验参数后调用 `_core.train`。C++ 先执行 Grow，再执行 Prune，返回词片与频数。Python 用 `_number_pieces` 为普通词片分配 ID，跳过预留位置，直接构造 `Tokenizer`。设置 `verbose=True` 时，`Progress` 将各步骤耗时写入 `stderr`。
 
 ![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
 
@@ -216,19 +216,24 @@ $$
 
 ## 三、Python 管线
 
-`Tokenizer`（`tokenizer.py`）继承自 `_core.CoreTokenizer`。使用默认选项且没有后处理器时，`encode` 和 `encode_batch` 直接调用 C++。请求结构化输出时，按以下顺序阅读：
+从 [`tokenizer.py`](../bytepiece/tokenizer.py) 第 5 节的 `encode` 或 `encode_batch` 读起。默认选项且没有后处理器时，两者直接调用 C++。需要拼接、截断或结构化输出时，转到 [`pipeline.py`](../bytepiece/pipeline.py) 第 5 节的 `_Pipeline`。每次请求只解析一次参数，单句、句对与批量共用同一个行处理函数。
 
-1. `_Options.pop_from` 提取 Python 侧选项。右截断且无需溢出窗口时，`_early_truncate_length` 先为特殊符号预留位置，让 C++ 只返回需要的正文部分。
-2. `_apply_pipeline` 将原始分词结果与偏移组装成 `_Encoded`，应用模板或拼接句对，再由 `truncate` 对齐截取 ID、类型和偏移。滑窗步长为 `max_length - stride`，左右截断按相反方向取窗。
-3. `_pack_batch` 按各行截断后的长度确定填充宽度。`pad_and_mask` 同时计算填充位置和注意力掩码，未填充的行也按实际 token 数生成掩码。`_pack_output` 最后按请求组织返回值。
+### 1. 一行文本怎样变成一批输入
 
-| 组件 | 位置 | 实现要点 |
+1. **准备参数**。`_Options.pop_from` 取出 Python 选项，其余参数交给原生接口。右截断且无需溢出窗口时，`native_limit` 为首尾符号和模板预留位置，提前限制 C++ 返回的正文长度。
+2. **对齐一行**。`_row` 用 `_Encoded.from_native` 组装 ID、类型和偏移，应用 `TemplateProcessor` 或直接拼接句对。`truncate` 同步切片三个字段，左右截断以相反方向取窗，步长均为 `max_length - stride`。
+3. **对齐多行**。`single` 可直接输出这一行。`batch` 先处理完各行，再根据截断后的长度决定批宽。`pad_and_mask` 同时生成填充和注意力掩码。`_pack` 将所需字段组织成列表、元组、字典或张量。
+
+例如，给默认的字节词表配上模板 `<bos> $A <eos>`，将 `['a', 'abc']` 右填充到批内最长长度。第一行得到 `<bos> a <eos> <pad> <pad>`，注意力掩码是 `[1, 1, 1, 0, 0]`。模板符号与填充的偏移都是 `(0, 0)`，但前者参与注意力。因此，掩码依据填充前的行长生成。
+
+### 2. 按问题查找实现
+
+下表的节号指各 Python 文件内的 `# [节号]` 标记。
+
+| 问题 | 源码入口 | 实现要点 |
 | :--- | :--- | :--- |
-| `_Options` / `_pack_output` | `tokenizer.py` | 数据类统一吸收截断、填充、张量等 12 个选项；`_pack_output` 统一输出 tuple / dict / NumPy / PyTorch |
-| Offset Mapping | `tokenizer.py` / `_core.cpp` | C++ 记录字节区间；纯 `return_offsets=True` 且 NFC 未改文本时由 C++ `to_char_offsets` 原地换算字符下标（32 线程提速 2.7×），NFC 改变文本时 C++ 返回 `NotImplemented` 回退 `_align_nfc_chars` 对齐原串，其余场景经 `_byte_offsets_to_char_offsets` 向量化映射 |
-| `AddedToken` / `add_tokens` / `add_special_tokens` | `pipeline.py` / `tokenizer.py` | 统一入口支持列表自动分配 ID 或字典指定 ID；`atomic × special` 正交控制匹配与解码行为 |
-| `_Encoded` / `TemplateProcessor` | `pipeline.py` | `_Encoded` 让 `ids`、`type_ids` 和 `offsets` 共用切片与拼接规则。`TemplateProcessor` 预编译单句和句对模板，插入的特殊符号使用 `(0, 0)` 偏移 |
-| `FIMProcessor` / `IncrementalDecoder` | `pipeline.py` | 支持 PSM/SPM 代码填充；流式解码调用 C++ `utf8_valid_prefix_len`（仅检查末尾至多 3 字节）缓存残余 UTF-8 字节 |
-| `apply_chat_template` | `tokenizer.py` | 支持 Jinja2 沙箱渲染或 Python callable；字符串模板按内容缓存编译结果（最多 32 个），每次独立渲染消息与参数，不缓存输出、不影响 pickle，Jinja2 仍按需导入；内置原生 AST 扩展 `GenerationExtension`，无需正则替换或哨兵字符串即可解析 `{% generation %}`，结合流式渲染字符区间与 `_Encoded.offsets` 一次生成 `assistant_masks` |
-| `Trainer` 预留特殊符号 | `trainer.py` | `_training_tiers` 将单个约束广播到多档。`_assign_ids` 先为注册符号预留 ID，`_make_tokenizer` 按长度和字节序为普通词片分配剩余 ID。各档共用同一份预留表 |
-| 生态导出 | `converters.py` | `to_sentencepiece`；`to_hf_tokenizer` 通过 GPT-2 字节到 Unicode 映射 + 无正则 `ByteLevel` 实现无损 HF Unigram 导出（整段逐 token 一致）；`to_transformers` 包装为 `PreTrainedTokenizerFast` |
+| 词片 ID 怎样确定？ | `pipeline.py` §1、`trainer.py` §4 | `_assign_ids` 注册符号，`_number_pieces` 按长度和字节序排列普通词片。两者用 `_available_ids` 跳过已占用的位置。 |
+| 字节偏移怎样还原到原文？ | `pipeline.py` §3 | 只请求偏移且 NFC 保持原文时，C++ 直接换算字符位置。若 NFC 改写了文本，Python 用 `_align_nfc_chars` 将位置对齐回原串。 |
+| 如何区分聊天中的回答？ | `pipeline.py` §6 | Jinja2 按需加载，缓存至多 32 个编译模板。`_render_chat` 记录每个 `{% generation %}` 块的字符区间，`_assistant_mask` 标记与之相交的 token。 |
+| 如何处理未完成的字符？ | `pipeline.py` §7 | `IncrementalDecoder` 通过 `utf8_valid_prefix_len` 找到可以输出的前缀，保留尾部字节等待下一个 token。 |
+| 如何导出到其他生态？ | `converters.py` §1–4 | 各导出器按同一 ID 顺序遍历词表。SentencePiece 使用字节回退，Hugging Face 使用 GPT-2 字节映射与关闭正则切分的 `ByteLevel`。 |

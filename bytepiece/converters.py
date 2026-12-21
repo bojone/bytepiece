@@ -6,15 +6,12 @@ Blogs:
 - https://kexue.fm/archives/9752
 """
 
+from .pipeline import BOS_ID, BUILTIN_TOKENS, EOS_ID, FIRST_PIECE_ID, PAD_ID
 
-def gpt2_bytes_to_unicode():
-    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
-    rest = [b for b in range(256) if b not in bs]
-    return dict(zip(bs + rest, map(chr, bs + list(range(256, 256 + len(rest))))))
+# [1] Vocabulary traversal in token ID order
 
 
 def _iter_pieces(tok, start=0):
-    from .tokenizer import FIRST_PIECE_ID
     added = {tid: at for _, tid, _, _, at, _ in tok.get_added_tokens()}
     for i in range(start, tok.vocab_size):
         p = tok.id_to_piece(i)
@@ -26,13 +23,15 @@ def _iter_pieces(tok, start=0):
             yield i, p, tok.piece_score(p), None
 
 
+# [2] SentencePiece
+
+
 def to_sentencepiece(tok, path):
     try:
         from sentencepiece.sentencepiece_model_pb2 import TrainerSpec, NormalizerSpec, ModelProto
     except ImportError as e:
         raise ImportError('convert_to_sentencepiece requires `sentencepiece` and `protobuf` '
                           '(`pip install sentencepiece protobuf`)') from e
-    from .tokenizer import FIRST_PIECE_ID
     SP = ModelProto.SentencePiece
     byte_names = {b: f'<0x{b:02X}>' for b in range(256)}
     seen = {'<unk>', '<s>', '</s>', *byte_names.values()}
@@ -92,6 +91,18 @@ def to_sentencepiece(tok, path):
         f.write(model.SerializeToString())
 
 
+# [3] Hugging Face ByteLevel Unigram
+
+
+def gpt2_bytes_to_unicode() -> dict:
+    """Preserve printable bytes and map the others to consecutive code points above 255."""
+    printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    table = {b: chr(b) for b in printable}
+    rest = [b for b in range(256) if b not in table]
+    table.update((b, chr(i)) for i, b in enumerate(rest, 256))
+    return table
+
+
 def to_hf_tokenizer(tok):
     from tokenizers import (Tokenizer as HFTokenizer, AddedToken as HFAddedToken, models,
                             pre_tokenizers, normalizers, decoders)
@@ -104,7 +115,7 @@ def to_hf_tokenizer(tok):
             vocab.append((f'<unused_{i}>', -100.0))
         else:
             vocab.append((''.join(b2u[b] for b in p), score))
-    specials = [HFAddedToken(s, special=True) for s in ('<pad>', '<bos>', '<eos>')]
+    specials = [HFAddedToken(s, special=True) for s in BUILTIN_TOKENS]
     words = []
     for c, _, ls, rs, _, sp in tok.get_added_tokens():
         item = HFAddedToken(c, lstrip=ls, rstrip=rs, special=sp)
@@ -118,11 +129,14 @@ def to_hf_tokenizer(tok):
     return hf
 
 
+# [4] Transformers
+
+
 def to_transformers(tok, **kwargs):
     from transformers import PreTrainedTokenizerFast
-    defaults = dict(bos_token='<bos>',
-                    eos_token='<eos>',
-                    pad_token='<pad>',
+    defaults = dict(bos_token=BUILTIN_TOKENS[BOS_ID],
+                    eos_token=BUILTIN_TOKENS[EOS_ID],
+                    pad_token=BUILTIN_TOKENS[PAD_ID],
                     unk_token=None,
                     padding_side=tok.padding_side,
                     chat_template=tok.chat_template)

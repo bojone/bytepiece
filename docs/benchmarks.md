@@ -57,20 +57,20 @@
 pip install . pyarrow huggingface_hub requests psutil
 pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
 
-python docs/run_benchmark.py --quick
-python docs/run_benchmark.py
-python docs/run_benchmark.py --train-mb 100 --vocab-size 50000
-python docs/run_benchmark.py --train-mb 300 --vocab-size 100000
-python docs/run_benchmark.py --skip-train --sampling
+python benchmarks/run_benchmark.py --quick
+python benchmarks/run_benchmark.py
+python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
+python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
+python benchmarks/run_benchmark.py --skip-train --sampling
 
 # 可选：先在 0.6.3 源码目录中执行 pip install .
-python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
+python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
 ```
 
 <details>
 <summary>脚本参数与基线设置</summary>
 
-常用参数：`--train-mb`（每域训练 MB，默认 32）、`--eval-mb`（每域评测 MB，默认 8）、`--vocab-size`（默认 50000）、`--threads`（默认 `min(32, CPU核数)`，同时约束 HF Rayon）、`--libs`（选择子集）、`--legacy-repo`（启用 `0.6.3` 对比及 600 篇跨引擎逐 token 一致性校验）、`--skip-train`（复用模型直接评测）、`--data-dir` / `--out-dir`（默认 `docs/data` / `docs/results`，已在 `.gitignore` 忽略）。未安装的可选库会自动跳过。
+常用参数：`--train-mb`（每域训练 MB，默认 32）、`--eval-mb`（每域评测 MB，默认 8）、`--vocab-size`（默认 50000）、`--threads`（默认 `min(32, CPU核数)`，同时约束 HF Rayon）、`--libs`（选择子集）、`--legacy-repo`（启用 `0.6.3` 对比及 600 篇跨引擎逐 token 一致性校验）、`--skip-train`（复用模型直接评测）、`--data-dir` / `--out-dir`（默认 `benchmarks/data` / `benchmarks/results`，已在 `.gitignore` 忽略；复用旧缓存时指定 `--data-dir docs/data --out-dir docs/results`）。未安装的可选库会自动跳过。
 
 **各基线公平性配置**：
 - **BytePiece `1.0.0`**：默认 1 阶（`order=1`）统一使用 `max_piece_length=36, ensure_unicode=True, isolate_digits=False`；高阶剪枝（`order=6` / `'inf'`，配合 `any-gram 0.1.3`）见 2.1 节；历史上 `0.6.3`～`0.9.3` 的 BNLM 路线基准均采用同口径 `order=6, max_piece_length=36, ensure_unicode=True`（见 6.1 节）；

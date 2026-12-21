@@ -10,199 +10,30 @@ Blogs:
 
 from __future__ import annotations
 
-import os
 import json
 import math
-import time
 import mmap as _mmap
-import unicodedata
-from builtins import iter as _iter
+import os
 from base64 import b64decode, b64encode
-from functools import lru_cache
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from . import _core, converters
-from .pipeline import (TemplateProcessor, FIMProcessor, IncrementalDecoder, _Encoded,
-                       _added_entries, _assign_ids)
+from .pipeline import (PAD_ID, BOS_ID, EOS_ID, FIRST_PIECE_ID, _BUILTIN_IDS, FIMProcessor,
+                       IncrementalDecoder, TemplateProcessor, _Pipeline, _added_entries,
+                       _assign_ids, _number_pieces, _ENCODE_KEYS, _render_chat, _assistant_mask)
 
 BINARY_MAGIC = b'BPC20002'
-PAD_ID, BOS_ID, EOS_ID = 0, 1, 2
-FIRST_PIECE_ID = 3
 NUM_BYTES = 256
 _DICT_KEYS = frozenset(('padding', 'truncation', 'return_tensors', 'return_dict',
                         'return_attention_mask', 'return_token_type_ids'))
 
+_c_encode = _core.CoreTokenizer.encode
+_c_encode_batch = _core.CoreTokenizer.encode_batch
+_c_encode_flat = _core.CoreTokenizer.encode_batch_flat
 
-@dataclass
-class _Options:
-    offset_type: str = 'char'
-    truncation: bool | None = None
-    max_length: int | None = None
-    stride: int = 0
-    padding: bool | str = False
-    pad_to_multiple_of: int | None = None
-    return_offsets: bool = False
-    return_overflowing_tokens: bool = False
-    return_token_type_ids: bool = False
-    return_attention_mask: bool = False
-    return_dict: bool = False
-    return_tensors: str | None = None
-
-    @property
-    def truncate_to(self) -> int | None:
-        return None if self.truncation is False else self.max_length
-
-    def padding_width(self, rows):
-        if not self.padding:
-            return 0
-        if self.padding == 'max_length':
-            if self.max_length is None:
-                raise ValueError("padding='max_length' requires max_length")
-            width = self.max_length
-        else:
-            width = max(map(len, rows), default=0)
-        multiple = self.pad_to_multiple_of
-        return width + (-width % multiple) if multiple else width
-
-    @classmethod
-    def pop_from(cls, kwargs):
-        opts = cls(**{k: kwargs.pop(k) for k in cls.__dataclass_fields__.keys() & kwargs.keys()})
-        if opts.offset_type not in ('char', 'byte'):
-            raise ValueError("offset_type must be 'char' or 'byte'")
-        if opts.max_length is not None and opts.max_length < 0:
-            raise ValueError('max_length must be non-negative or None')
-        if opts.padding not in (True, False, 'longest', 'max_length'):
-            raise ValueError("padding must be True, False, 'longest', or 'max_length'")
-        if opts.pad_to_multiple_of is not None and opts.pad_to_multiple_of <= 0:
-            raise ValueError('pad_to_multiple_of must be a positive integer or None')
-        if (opts.truncation or opts.return_overflowing_tokens) and opts.max_length is None:
-            raise ValueError('truncation / return_overflowing_tokens requires max_length')
-        if opts.return_overflowing_tokens and not 0 <= opts.stride < opts.max_length:
-            raise ValueError('stride must satisfy 0 <= stride < max_length')
-        if opts.stride < 0:
-            raise ValueError('stride must be non-negative')
-        return opts
-
-
-_ENCODE_KEYS = frozenset(_Options.__dataclass_fields__) | {
-    'add_bos', 'add_eos', 'alpha', 'iter', 'split_special_tokens', 'allowed_special',
-    'disallowed_special'
-}
-
-
-def _align_nfc_chars(orig, norm):
-    mapping, i, j = [], 0, 0
-    while i < len(orig) and j < len(norm):
-        if orig[i] == norm[j]:
-            mapping.append((i, i + 1))
-            i += 1
-            j += 1
-            continue
-        for k in range(1, min(32, len(orig) - i) + 1):
-            sub = unicodedata.normalize('NFC', orig[i:i + k])
-            if sub and norm.startswith(sub, j):
-                mapping.extend([(i, i + k)] * len(sub))
-                i += k
-                j += len(sub)
-                break
-        else:
-            mapping.append((i, i + 1))
-            i += 1
-            j += 1
-    return mapping + [(len(orig), len(orig))] * (len(norm) - j)
-
-
-def _byte_offsets_to_char_offsets(text, byte_offsets):
-    if isinstance(text, bytes) or text.isascii():
-        return byte_offsets
-    norm = unicodedata.normalize('NFC', text)
-    arr = np.frombuffer(norm.encode('utf-8'), dtype=np.uint8)
-    if arr.size == 0:
-        return [(0, 0)] * len(byte_offsets)
-    cp_idx = np.cumsum((arr & 0xC0) != 0x80, dtype=np.int64) - 1
-    offs = np.asarray(byte_offsets, dtype=np.int64).reshape(-1, 2)
-    mask = offs[:, 1] > offs[:, 0]
-    starts = np.zeros(len(offs), dtype=np.int64)
-    ends = np.zeros(len(offs), dtype=np.int64)
-    if mask.any():
-        starts[mask] = cp_idx[offs[mask, 0]]
-        ends[mask] = cp_idx[offs[mask, 1] - 1] + 1
-    if norm != text:
-        align = _align_nfc_chars(text, norm)
-        for idx in np.nonzero(mask)[0]:
-            starts[idx] = align[int(starts[idx])][0]
-            ends[idx] = align[int(ends[idx]) - 1][1]
-    return list(zip(starts.tolist(), ends.tolist()))
-
-
-def _native_offset_type(kwargs):
-    if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
-        mode = kwargs.get('offset_type', 'char')
-        if mode in ('char', 'byte'):
-            return mode
-    return None
-
-
-def _encoded(text, raw, offset_type, type_id=0):
-    ids, offsets = raw if isinstance(raw, tuple) else (raw, None)
-    if offsets is not None and offset_type == 'char':
-        offsets = _byte_offsets_to_char_offsets(text, offsets)
-    return _Encoded(ids, [type_id] * len(ids), offsets)
-
-
-def _to_tensor(data, return_tensors):
-    if return_tensors is None or data is None:
-        return data
-    arr = np.asarray(data, dtype=np.int64)
-    if return_tensors in ('np', 'numpy'):
-        return arr
-    if return_tensors in ('pt', 'torch'):
-        import torch
-        return torch.as_tensor(arr)
-    raise ValueError("return_tensors must be None, 'np'/'numpy', or 'pt'/'torch'")
-
-
-def _pack_output(seq, overflowing, opts, iter=False, mask=None):
-    out = {'input_ids': seq.ids}
-    if opts.return_token_type_ids:
-        out['token_type_ids'] = seq.type_ids
-    if mask is not None or opts.return_attention_mask:
-        out['attention_mask'] = mask if mask is not None else [1] * len(seq)
-    if opts.return_offsets and seq.offsets is not None:
-        out['offset_mapping'] = seq.offsets
-    if opts.return_overflowing_tokens:
-        out['overflowing_tokens'] = overflowing or []
-    if opts.return_dict or opts.return_tensors is not None:
-        return {
-            k: _to_tensor(v, opts.return_tensors) if k != 'overflowing_tokens' else v
-            for k, v in out.items()
-        }
-    if len(out) == 1:
-        return _iter(seq.ids) if iter else seq.ids
-    return tuple(out.values())
-
-
-def _pack_batch(processed, opts, pad_id, side):
-    rows, overflow = [], []
-    for row, windows in processed:
-        rows.append(row)
-        if opts.return_overflowing_tokens:
-            overflow.append(windows)
-
-    masks = None
-    if opts.padding or opts.return_attention_mask:
-        width = opts.padding_width(rows)
-        masks = []
-        for i, row in enumerate(rows):
-            rows[i], mask = row.pad_and_mask(width, pad_id, side)
-            masks.append(mask)
-
-    batch = _Encoded([row.ids for row in rows], [row.type_ids for row in rows],
-                     [row.offsets for row in rows] if opts.return_offsets else None)
-    return _pack_output(batch, overflow, opts, mask=masks)
+# [1] Model inputs: counts, JSON or a binary buffer
 
 
 def _merge_counts(items):
@@ -213,55 +44,6 @@ def _merge_counts(items):
         p = p.encode() if isinstance(p, str) else p
         counts[p] = counts.get(p, 0) + c
     return counts
-
-
-_GENERATION_EXT = None
-
-
-class _GenText(str):
-    pass
-
-
-def _get_generation_extension():
-    global _GENERATION_EXT
-    if _GENERATION_EXT is None:
-        from jinja2 import nodes
-        from jinja2.ext import Extension
-
-        class GenerationExtension(Extension):
-            tags = {'generation'}
-
-            def parse(self, parser):
-                self.environment.has_generation_tag = True
-                lineno = next(parser.stream).lineno
-                body = parser.parse_statements(['name:endgeneration'], drop_needle=True)
-                block = nodes.CallBlock(self.call_method('_mark', lineno=lineno), [], [], body)
-                return block.set_lineno(lineno)
-
-            def _mark(self, caller):
-                return _GenText(caller())
-
-        _GENERATION_EXT = GenerationExtension
-    return _GENERATION_EXT
-
-
-@lru_cache(maxsize=32)
-def _compile_chat_template(template):
-    try:
-        from jinja2.sandbox import ImmutableSandboxedEnvironment
-        from jinja2.exceptions import TemplateError
-    except ImportError as e:
-        raise ImportError("string chat_template requires jinja2 (`pip install jinja2`)") from e
-
-    def raise_exception(msg):
-        raise TemplateError(msg)
-
-    env = ImmutableSandboxedEnvironment(trim_blocks=True,
-                                        lstrip_blocks=True,
-                                        extensions=[_get_generation_extension()])
-    env.filters['tojson'] = lambda v, **kw: json.dumps(v, ensure_ascii=False, **kw)
-    env.globals.update(raise_exception=raise_exception, strftime_now=time.strftime)
-    return env.from_string(template), getattr(env, 'has_generation_tag', False)
 
 
 def _read_json(path):
@@ -276,13 +58,10 @@ def _load_model_file(path, mmap=None):
         return f.read() if mmap is False else _mmap.mmap(f.fileno(), 0, access=_mmap.ACCESS_READ)
 
 
-_c_encode = _core.CoreTokenizer.encode
-_c_encode_batch = _core.CoreTokenizer.encode_batch
-_c_encode_flat = _core.CoreTokenizer.encode_batch_flat
-
-
 class Tokenizer(_core.CoreTokenizer):
     """Byte-based Unigram tokenizer backed by a C++ Double-Array Trie."""
+
+    # [2] Initialization and vocabulary construction
 
     _DEFAULTS = dict(chat_template=None,
                      post_processor=None,
@@ -341,24 +120,22 @@ class Tokenizer(_core.CoreTokenizer):
             counts = None
         else:
             counts = _merge_counts(pieces.items())
-            pairs = sorted(counts.items(), key=lambda t: (len(t[0]), t[0]))
-            decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pairs)]
-        if any(isinstance(c, bool) or not 0 < c < float('inf') for _, _, c in decoded):
+            decoded = list(_number_pieces(counts.items()))
+        if any(isinstance(c, bool) or not 0 < c < math.inf for _, _, c in decoded):
             raise ValueError('piece counts must be positive and finite')
-        has_counts = all(
-            isinstance(c, (int, np.integer)) and not isinstance(c, bool) for _, _, c in decoded)
+        has_counts = all(isinstance(c, (int, np.integer)) for _, _, c in decoded)
         if drop_dead:
             if not has_counts:
                 raise ValueError('drop_dead=True requires positive integer counts')
             if counts is None:
                 counts = _merge_counts((p, c) for p, _, c in decoded)
-            pruned = sorted(_core.unigram_prune(counts), key=lambda t: (len(t[0]), t[0]))
-            decoded = [(p, i + FIRST_PIECE_ID, c) for i, (p, c) in enumerate(pruned)]
-            has_counts = True
+            decoded = list(_number_pieces(_core.unigram_prune(counts)))
         if not decoded:
             return []
         log_total = math.log(sum(c for _, _, c in decoded))
         return [(p, i, math.log(c) - log_total, int(c) if has_counts else 0) for p, i, c in decoded]
+
+    # [3] Persistence: binary, JSON, pickle and pretrained directories
 
     @classmethod
     def from_bytes(cls, data, seed: int | None = None, **config) -> Tokenizer:
@@ -425,13 +202,15 @@ class Tokenizer(_core.CoreTokenizer):
             cfg['post_processor'] = TemplateProcessor(**cfg['post_processor'])
         return cls.load_mmap(d / 'bytepiece.bpk', **cfg)
 
+    # [4] Registered tokens
+
     def get_special_tokens(self):
         return [(c, tid, ls, rs) for c, tid, ls, rs, _, sp in self.get_added_tokens() if sp]
 
     @property
     def special_tokens(self) -> dict[str, int]:
         added = {content: tid for content, tid, _, _ in self.get_special_tokens()}
-        return {'<pad>': PAD_ID, '<bos>': BOS_ID, '<eos>': EOS_ID, **added}
+        return {**_BUILTIN_IDS, **added}
 
     @property
     def all_special_ids(self) -> list[int]:
@@ -459,35 +238,22 @@ class Tokenizer(_core.CoreTokenizer):
         """Register control tokens (atomic=True, special=True)."""
         return self.add_tokens(tokens, lstrip=lstrip, rstrip=rstrip, atomic=atomic, special=True)
 
-    def _early_truncate_length(self, opts, add_bos, add_eos, is_pair):
-        if opts.truncate_to is None or self.truncation_side != 'right' or opts.return_overflowing_tokens:
-            return None
-        added = int(add_bos) + int(add_eos)
-        if isinstance(self.post_processor, TemplateProcessor):
-            added += self.post_processor.num_added_tokens(is_pair)
-        if opts.truncate_to < added:
-            return None
-        return opts.truncate_to - added
+    # [5] Encoding: native fast paths and structured requests
 
-    def _apply_pipeline(self, text, raw, opts, pair=None, raw_pair=None):
-        a = _encoded(text, raw, opts.offset_type)
-        b = _encoded(pair, raw_pair, opts.offset_type, 1) if raw_pair is not None else None
-        processor = self.post_processor
-        if isinstance(processor, TemplateProcessor):
-            seq = processor(a, b, self.special_tokens)
-        elif processor is not None:
-            ids = processor(a.ids, b.ids if b else None)
-            seq = _Encoded(ids, [0] * len(ids), a.offsets)
-        else:
-            seq = a if b is None else a + b
-        stride = opts.stride if opts.return_overflowing_tokens else None
-        return seq.truncate(opts.truncate_to, self.truncation_side, stride)
+    @staticmethod
+    def _native_offset_type(kwargs):
+        if kwargs.get('return_offsets') and kwargs.keys() <= {'return_offsets', 'offset_type'}:
+            mode = kwargs.get('offset_type', 'char')
+            if mode in ('char', 'byte'):
+                return mode
+        return None
 
     def encode(self, text, add_bos=False, add_eos=False, alpha=-1, iter=False, **kwargs):
+        """Encode one text, optionally with offsets, sampling or structured output."""
         if self.post_processor is None:
             if not kwargs:
                 return _c_encode(self, text, add_bos, add_eos, alpha, iter)
-            if mode := _native_offset_type(kwargs):
+            if mode := self._native_offset_type(kwargs):
                 raw = _c_encode(self,
                                 text,
                                 add_bos,
@@ -506,24 +272,23 @@ class Tokenizer(_core.CoreTokenizer):
                                          **kwargs)
 
     def encode_pair(self, text, text_pair, **kwargs):
+        """Encode two texts with the configured pair template and truncation policy."""
         return self._encode_with_options(text, text_pair, **kwargs)
 
     def _encode_with_options(self, text, pair=None, **kwargs):
-        opts = _Options.pop_from(kwargs)
         add_bos, add_eos = kwargs.pop('add_bos', False), kwargs.pop('add_eos', False)
-        alpha, as_iter = kwargs.pop('alpha', -1), kwargs.pop('iter', False)
-        c_max = self._early_truncate_length(opts, add_bos, add_eos, pair is not None)
-        c_opts = dict(return_offsets=opts.return_offsets, max_length=c_max, alpha=alpha, **kwargs)
-        raw = _c_encode(self, text, add_bos=add_bos, add_eos=add_eos, **c_opts)
-        raw_pair = _c_encode(self, pair, **c_opts) if pair is not None else None
-        enc, overflowing = self._apply_pipeline(text, raw, opts, pair, raw_pair)
-        return _pack_output(enc, overflowing, opts, iter=as_iter)
+        as_iter = kwargs.pop('iter', False)
+        pipeline = _Pipeline(self, kwargs, add_bos, add_eos, paired=pair is not None)
+        raw = _c_encode(self, text, add_bos=add_bos, add_eos=add_eos, **pipeline.native)
+        raw_pair = _c_encode(self, pair, **pipeline.native) if pair is not None else None
+        return pipeline.single(text, raw, pair, raw_pair, as_iter)
 
     def encode_batch(self, texts, add_bos=False, add_eos=False, alpha=-1, num_threads=-1, **kwargs):
+        """Encode an iterable in input order, padding only after per-row processing."""
         if self.post_processor is None:
             if not kwargs:
                 return _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads)
-            if mode := _native_offset_type(kwargs):
+            if mode := self._native_offset_type(kwargs):
                 # NFC realignment may need to replay a one-shot iterable in Python.
                 texts = list(texts)
                 raw = _c_encode_batch(self,
@@ -536,15 +301,22 @@ class Tokenizer(_core.CoreTokenizer):
                                       char_offsets=(mode == 'char'))
                 if raw is not NotImplemented:
                     return raw
-        opts = _Options.pop_from(kwargs)
+        pipeline = _Pipeline(self, kwargs, add_bos, add_eos)
         if not isinstance(texts, (tuple, list)):
             texts = list(texts)
-        c_max = self._early_truncate_length(opts, add_bos, add_eos, False)
-        c_opts = dict(return_offsets=opts.return_offsets, max_length=c_max, **kwargs)
-        raw = _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads, **c_opts)
-        rows = zip(*raw) if opts.return_offsets else raw
-        processed = (self._apply_pipeline(t, row, opts) for t, row in zip(texts, rows))
-        return _pack_batch(processed, opts, self.pad_token_id, self.padding_side)
+        raw = _c_encode_batch(self, texts, add_bos, add_eos, alpha, num_threads, **pipeline.native)
+        return pipeline.batch(texts, raw)
+
+    def encode_batch_flat(self,
+                          texts,
+                          add_bos=False,
+                          add_eos=False,
+                          alpha=-1,
+                          num_threads=-1,
+                          **kwargs) -> tuple[np.ndarray, np.ndarray]:
+        """Encode a batch into a flat int32 array and int64 offsets (zero-copy)."""
+        buf, off_buf = _c_encode_flat(self, texts, add_bos, add_eos, alpha, num_threads, **kwargs)
+        return np.frombuffer(buf, dtype=np.int32), np.frombuffer(off_buf, dtype=np.int64)
 
     def __call__(self, text, text_pair=None, **kwargs):
         batch = text_pair is None and isinstance(text, (list, tuple))
@@ -557,6 +329,8 @@ class Tokenizer(_core.CoreTokenizer):
             return self.encode_batch(text, **kwargs)
         return self._encode_with_options(text, text_pair, **kwargs)
 
+    # [6] Text assembly
+
     def encode_fim(self, prefix, suffix, middle=None, fim_processor=None, **kwargs):
         proc = (fim_processor or FIMProcessor()).register(self)
         return self.encode(proc.build(prefix, suffix, middle), **kwargs)
@@ -568,6 +342,7 @@ class Tokenizer(_core.CoreTokenizer):
                             tokenize: bool = True,
                             return_assistant_tokens_mask: bool = False,
                             **kwargs):
+        """Render a chat, optionally encoding it and marking assistant tokens."""
         template = chat_template if chat_template is not None else self.chat_template
         if template is None:
             raise ValueError('no chat_template provided')
@@ -575,42 +350,18 @@ class Tokenizer(_core.CoreTokenizer):
             raise ValueError('return_assistant_tokens_mask requires tokenize=True')
         encode_kwargs = {k: v for k, v in kwargs.items() if k in _ENCODE_KEYS}
         template_kwargs = {k: v for k, v in kwargs.items() if k not in _ENCODE_KEYS}
-        spans = []
-        if callable(template):
-            if return_assistant_tokens_mask:
-                raise ValueError('return_assistant_tokens_mask requires a Jinja2 string template')
-            rendered = template(messages,
-                                add_generation_prompt=add_generation_prompt,
-                                **template_kwargs)
-        else:
-            tmpl, has_generation = _compile_chat_template(template)
-            if return_assistant_tokens_mask and not has_generation:
-                raise ValueError('chat_template has no {% generation %} blocks')
-            ctx = dict(messages=messages,
-                       add_generation_prompt=add_generation_prompt,
-                       bos_token='<bos>',
-                       eos_token='<eos>',
-                       **template_kwargs)
-            if not return_assistant_tokens_mask:
-                rendered = tmpl.render(**ctx)
-            else:
-                chunks, pos = list(tmpl.generate(**ctx)), 0
-                for chunk in chunks:
-                    if type(chunk) is _GenText:
-                        spans.append((pos, pos + len(chunk)))
-                    pos += len(chunk)
-                rendered = ''.join(chunks)
+        rendered, spans = _render_chat(template, messages, add_generation_prompt,
+                                       return_assistant_tokens_mask, template_kwargs)
         if not tokenize:
             return rendered
         if not return_assistant_tokens_mask:
             return self.encode(rendered, **encode_kwargs)
         out = self(rendered, return_offsets=True, return_dict=True, **encode_kwargs)
-        offs = np.asarray(out.pop('offset_mapping'), dtype=np.int64).reshape(-1, 2)
-        mask = np.zeros(len(offs), dtype=np.int64)
-        for gs, ge in spans:
-            mask |= (offs[:, 1] > offs[:, 0]) & (offs[:, 0] < ge) & (offs[:, 1] > gs)
-        out['assistant_masks'] = _to_tensor(mask.tolist(), encode_kwargs.get('return_tensors'))
+        out['assistant_masks'] = _assistant_mask(out.pop('offset_mapping'), spans,
+                                                 encode_kwargs.get('return_tensors'))
         return out
+
+    # [7] Streaming decode
 
     def stream_decoder(self, skip_special_tokens: bool = True, errors: str = 'replace'):
         return IncrementalDecoder(self, skip_special_tokens, errors)
@@ -627,16 +378,7 @@ class Tokenizer(_core.CoreTokenizer):
         if flush and (tail := decoder.flush()):
             yield tail
 
-    def encode_batch_flat(self,
-                          texts,
-                          add_bos=False,
-                          add_eos=False,
-                          alpha=-1,
-                          num_threads=-1,
-                          **kwargs) -> tuple[np.ndarray, np.ndarray]:
-        """Encode a batch into a flat int32 array and int64 offsets (zero-copy)."""
-        buf, off_buf = _c_encode_flat(self, texts, add_bos, add_eos, alpha, num_threads, **kwargs)
-        return np.frombuffer(buf, dtype=np.int32), np.frombuffer(off_buf, dtype=np.int64)
+    # [8] External formats
 
     def convert_to_sentencepiece(self, path: str | os.PathLike) -> None:
         converters.to_sentencepiece(self, str(path))

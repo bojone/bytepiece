@@ -16,8 +16,10 @@ import os
 import sys
 
 from . import _core
-from .tokenizer import Tokenizer, FIRST_PIECE_ID
-from .pipeline import AddedToken, _added_entries, _assign_ids
+from .pipeline import FIRST_PIECE_ID, AddedToken, _added_entries, _assign_ids, _number_pieces
+from .tokenizer import Tokenizer
+
+# [1] Normalize the requested training tiers
 
 
 def _tier_values(value, name):
@@ -50,6 +52,9 @@ def _training_tiers(max_vocab_size, min_compression):
     return sizes, list(map(float, ratios)) or None, multi_size or multi_ratio
 
 
+# [2] Train all tiers in one pass through the growth schedule
+
+
 class Trainer:
     """Unsupervised minimum-entropy trainer producing BytePiece Tokenizer objects.
 
@@ -68,8 +73,7 @@ class Trainer:
                  special_tokens: str | AddedToken | list | dict | None = None,
                  order: int | str = 1,
                  min_compression: float | list[float] | None = None):
-        mpl = max_piece_length
-        if mpl is not None and not (mpl >= 1 or mpl == math.inf):
+        if max_piece_length is not None and not (max_piece_length >= 1):
             raise ValueError('max_piece_length must be >= 1, None, or math.inf')
         is_int_order = isinstance(order, int) and not isinstance(order, bool) and order >= 1
         if not (order == 'inf' or is_int_order):
@@ -109,13 +113,7 @@ class Trainer:
         self.tokenizers = [self._make_tokenizer(pieces) for pieces in trained]
         return self.tokenizers if self._multi else self.tokenizers[0]
 
-    def _make_tokenizer(self, pieces):
-        ordered = sorted(pieces, key=lambda item: (len(item[0]), item[0]))
-        entries = ((piece, None, count) for piece, count in ordered)
-        _, assigned = _assign_ids(entries, self._reserved)
-        tok = Tokenizer({piece: (tid, count) for piece, tid, count in assigned})
-        tok._set_added_tokens(self._reserved)
-        return tok
+    # [3] Optional higher-order scoring
 
     def _build_anygram_config(self):
         import ctypes
@@ -133,3 +131,11 @@ class Trainer:
         fit, delete, free, probe = (ctypes.cast(getattr(lib, name), ctypes.c_void_p).value
                                     for name in names)
         return fit, delete, free, self._order_code, probe
+
+    # [4] Assign the remaining IDs to ordinary pieces
+
+    def _make_tokenizer(self, pieces) -> Tokenizer:
+        numbered = _number_pieces(pieces, self._reserved)
+        tok = Tokenizer({piece: (tid, count) for piece, tid, count in numbered})
+        tok._set_added_tokens(self._reserved)
+        return tok

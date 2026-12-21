@@ -113,7 +113,7 @@ if __name__ == '__main__':
             print(f'[open-train] iso={iso} eu={eu}: {len(raw)} pieces OK '
                   f'({time.perf_counter() - t0:.2f}s)')
     else:
-        print('[skip] open anchor cache missing (run docs/run_benchmark.py to regenerate)')
+        print('[skip] open anchor cache missing (run benchmarks/run_benchmark.py to regenerate)')
 
     if not ran:
         tok = Trainer(max_vocab_size=500).train(SAMPLE_DOCS, workers=2, verbose=False)

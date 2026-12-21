@@ -57,20 +57,20 @@ Run from the repository root (in mainland China, set `HF_ENDPOINT=https://hf-mir
 pip install . pyarrow huggingface_hub requests psutil
 pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
 
-python docs/run_benchmark.py --quick
-python docs/run_benchmark.py
-python docs/run_benchmark.py --train-mb 100 --vocab-size 50000
-python docs/run_benchmark.py --train-mb 300 --vocab-size 100000
-python docs/run_benchmark.py --skip-train --sampling
+python benchmarks/run_benchmark.py --quick
+python benchmarks/run_benchmark.py
+python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
+python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
+python benchmarks/run_benchmark.py --skip-train --sampling
 
 # Optional: run pip install . in the 0.6.3 checkout first.
-python docs/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
+python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
 ```
 
 <details>
 <summary>Script options and baseline settings</summary>
 
-Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (held-out MB per domain, default 8), `--vocab-size` (default 50000), `--threads` (default `min(32, CPU cores)`, also caps HF Rayon), `--libs` (subset selection), `--legacy-repo` (enables `0.6.3` comparison plus a 600-doc cross-engine bit-exactness check), `--skip-train` (reuse trained models for evaluation only), `--data-dir` / `--out-dir` (default `docs/data` / `docs/results`, git-ignored). Missing optional libraries are skipped automatically.
+Common flags: `--train-mb` (train MB per domain, default 32), `--eval-mb` (held-out MB per domain, default 8), `--vocab-size` (default 50000), `--threads` (default `min(32, CPU cores)`, also caps HF Rayon), `--libs` (subset selection), `--legacy-repo` (enables `0.6.3` comparison plus a 600-doc cross-engine bit-exactness check), `--skip-train` (reuse trained models for evaluation only), `--data-dir` / `--out-dir` (default `benchmarks/data` / `benchmarks/results`, git-ignored; use `--data-dir docs/data --out-dir docs/results` to reuse existing caches). Missing optional libraries are skipped automatically.
 
 **Baseline fairness settings**:
 - **BytePiece `1.0.0`**: default 1st-order (`order=1`) uses `max_piece_length=36, ensure_unicode=True, isolate_digits=False`; high-order pruning (`order=6` / `'inf'` via `any-gram 0.1.3`) is reported in Section 2.1; legacy `0.6.3`–`0.9.3` BNLM benchmarks all used `order=6, max_piece_length=36, ensure_unicode=True` (see Section 6.1);
