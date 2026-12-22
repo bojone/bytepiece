@@ -298,7 +298,7 @@ def test_trainer_and_concurrency_determinism():
     rng = random.Random(2024)
     pool = 'abc今天天气123４５６\n 😀'
     corpus = [''.join(rng.choice(pool) for _ in range(120)) for _ in range(250)]
-    for iso in (False, True):
+    for iso in (0, 1, 2, 'inf'):
         for eu in (False, True):
             kw = dict(max_vocab_size=350,
                       isolate_digits=iso,

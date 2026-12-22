@@ -1143,42 +1143,21 @@ struct TokenizerCore {
 // [4.1] Document boundaries and UTF-8 piece states
 static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; }
 
-static inline size_t utf8_next(const char* p, size_t len, size_t i) {
-    while (++i < len && is_utf8_continuation(static_cast<uint8_t>(p[i]))) {}
-    return i;
-}
+static inline bool is_ascii_digit(uint8_t b) { return b >= '0' && b <= '9'; }
 
-static inline bool utf8_is_decimal(const char* p, size_t len, size_t i) {
-    uint8_t b = static_cast<uint8_t>(p[i]);
-    if (b < 0x80) return b >= '0' && b <= '9';
-    uint32_t cp = 0;
-    size_t n = 0;
-    if ((b & 0xE0) == 0xC0) { cp = b & 0x1F; n = 1; }
-    else if ((b & 0xF0) == 0xE0) { cp = b & 0x0F; n = 2; }
-    else if ((b & 0xF8) == 0xF0) { cp = b & 0x07; n = 3; }
-    else return false;
-    if (i + n >= len) return false;
-    for (size_t k = 1; k <= n; ++k) cp = (cp << 6) | (static_cast<uint8_t>(p[i + k]) & 0x3F);
-    return Py_UNICODE_ISDECIMAL(cp) != 0;
-}
-
-static void split_training_chunks(const char* text, size_t len, bool isolate_digits,
+// isolate_digits: 0 = off, 1 = one chunk per ASCII digit, >= 2 (UINT64_MAX = inf) = maximal digit runs.
+static void split_training_chunks(const char* text, size_t len, uint64_t isolate_digits,
                                   std::vector<std::string>& out) {
     if (!isolate_digits) {
         if (len) out.emplace_back(text, len);
         return;
     }
     for (size_t pos = 0; pos < len;) {
-        size_t end = len;
-        for (size_t cur = pos; cur < len;) {
-            size_t next = utf8_next(text, len, cur);
-            if (utf8_is_decimal(text, next, cur)) {
-                if (cur > pos) out.emplace_back(text + pos, cur - pos);
-                pos = cur;
-                end = next;
-                break;
-            }
-            cur = next;
+        size_t end = pos + 1;
+        if (is_ascii_digit(uint8_t(text[pos]))) {
+            while (isolate_digits > 1 && end < len && is_ascii_digit(uint8_t(text[end]))) ++end;
+        } else {
+            while (end < len && !is_ascii_digit(uint8_t(text[end]))) ++end;
         }
         out.emplace_back(text + pos, end - pos);
         pos = end;
@@ -1305,7 +1284,7 @@ constexpr size_t kBatchDocs = 1000;
 constexpr size_t kBatchBytes = 4 << 20;
 
 template <typename WorkerFn, typename OnBatchFn = std::nullptr_t>
-static int feed_texts_pipeline(PyObject* texts, bool isolate_digits, int workers,
+static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int workers,
                                WorkerFn&& worker_fn, Progress* prog = nullptr,
                                OnBatchFn&& on_batch = nullptr) {
     PyRef it(PyObject_GetIter(texts));
@@ -1602,7 +1581,7 @@ struct alignas(64) TrainingDecoder {
 struct CorpusReader {
     CorpusCache& cache;
     PyObject* texts;
-    bool isolate_digits;
+    uint64_t isolate_digits;
     int workers;
 
     template <class Consume>
@@ -2059,6 +2038,7 @@ struct Growth {
         ShardedPackedPairs::FlushScratch scratch;
     };
     size_t max_len;
+    uint64_t digit_limit;
     bool ensure_unicode, verbose;
     uint64_t bytes = 0;
     DoubleArrayTrie trie{};
@@ -2069,13 +2049,15 @@ struct Growth {
                      const uint32_t* __restrict meta, ShardedPackedPairs& pair_table) {
         auto& loc = local[tid].pairs;
         auto& scratch = local[tid].scratch;
+        const size_t pair_limit =
+            digit_limit > 1 && is_ascii_digit(span.data[0]) ? size_t(std::min<uint64_t>(max_len, digit_limit)) : max_len;
         int32_t prev_tail = -1;
         uint32_t prev_meta = 0;
         PairRun run;
         size_t added_since_check = 0;
         auto add_pair = [&](uint32_t u, uint32_t mu, uint32_t v, uint32_t mv) {
             if (!run.take(u, v)) return;
-            if (size_t(mu >> 3) + size_t(mv >> 3) > max_len) return;
+            if (size_t(mu >> 3) + size_t(mv >> 3) > pair_limit) return;
             if (ensure_unicode && !utf8_merge_ok(uint8_t(mu & 7u), uint8_t(mv & 7u))) return;
             if ((++added_since_check & 127) == 0 && loc.count + 512 > loc.grow_limit)
                 pair_table.flush_local(loc, scratch, tid);
@@ -3042,11 +3024,11 @@ struct TrainingPlan {
     }
 
     // [8.4] Training loop: measure, probe, export, then grow
-    bool train(PyObject* texts, bool isolate_digits, int workers, size_t cache_limit, size_t max_len,
+    bool train(PyObject* texts, uint64_t isolate_digits, int workers, size_t cache_limit, size_t max_len,
                const AnyGramConfig& ag) {
         CorpusCache cache(cache_limit);
         const CorpusReader corpus{cache, texts, isolate_digits, workers};
-        Growth growth{max_len, ensure_unicode, verbose};
+        Growth growth{max_len, isolate_digits, ensure_unicode, verbose};
         PieceCounts vocab;
         if (!seed(corpus, growth, vocab)) return false;
         if (pending.empty()) return true;
@@ -3650,13 +3632,13 @@ static PyObject* pack_piece_lists(const std::vector<PieceCounts>& lists) {
 static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
-    uint64_t max_len = 36, cache_mb = 4096;
+    uint64_t max_len = 36, cache_mb = 4096, isolate_digits = 0;
     long workers = 1;
-    bool isolate_digits = false, ensure_unicode = true, verbose = false;
+    bool ensure_unicode = true, verbose = false;
     PyObject* ag_obj = nullptr;
     PyObject* mc_obj = nullptr;
     if (!parse_args({args, nargs, kwnames},
-                    {{"max_piece_length", &max_len, 'u'}, {"isolate_digits", &isolate_digits, 'b'},
+                    {{"max_piece_length", &max_len, 'u'}, {"isolate_digits", &isolate_digits, 'u'},
                      {"ensure_unicode", &ensure_unicode, 'b'}, {"workers", &workers, 'i'},
                      {"cache_mb", &cache_mb, 'u'}, {"verbose", &verbose, 'b'},
                      {"anygram_config", &ag_obj, 'O'}, {"min_compressions", &mc_obj, 'O'}}, 2)) return nullptr;

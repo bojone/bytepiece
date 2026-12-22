@@ -176,7 +176,7 @@ def test_high_order_training():
     multi = Trainer(max_vocab_size=[500, 900],
                     order='inf',
                     ensure_unicode=False,
-                    isolate_digits=True).train(docs, workers=2, verbose=False)
+                    isolate_digits=1).train(docs, workers=2, verbose=False)
     assert isinstance(multi, list) and len(multi) == 2
     assert multi[0].vocab_size < multi[1].vocab_size
     for s in probes:

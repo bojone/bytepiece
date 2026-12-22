@@ -129,7 +129,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 ### 1. Grow · 读取语料与统计字节对
 
-- **单生产者-多消费者流水线**：主线程（持有 GIL）从 Python 迭代器读取文本并执行 NFC 归一化；`isolate_digits=True` 时由 `split_training_chunks` 按 `Py_UNICODE_ISDECIMAL` 切出独立数字块（此时后续 LOO 统计以非数字片段为边界），每 1,000 条或 4 MiB 推入有界队列 `BatchQueue`；工作线程（无 GIL）并发消费。
+- **单生产者-多消费者流水线**：主线程（持有 GIL）从 Python 迭代器读取文本并执行 NFC 归一化；`isolate_digits >= 1` 时由 `split_training_chunks` 按 ASCII 数字 `0`–`9` 切出独立数字块（`1` 为逐数字成块，更大取值或 `'inf'` 为极大连续数字段，并在 Grow 合并时将数字块的长度上限收紧至 `min(max_piece_length, isolate_digits)`；此时后续 LOO 统计以非数字片段为边界），每 1,000 条或 4 MiB 推入有界队列 `BatchQueue`；工作线程（无 GIL）并发消费。
 - **第 0 轮直接数字节**：初始词表只有 256 个单字节词片，切分唯一。每个线程用 `ByteCounts` 同时累加字节频次和 $`256 \times 256`$ 的稠密字节对计数（512 KiB）。`MergeRanking::seed` 按合并收益补入至多 256 个新词片。未出现的字节在词表中保留一次计数，计算压缩率时用实际字节数。
 - **同一规则处理重复词片**：第 0 轮数字节对，后续各轮数词片对，都由 `PairRun` 处理连续重复。以 `aaaab` 为例，两个不重叠的 `aa` 都计入，末尾的 `ab` 也计入。`aa` 和 `ab` 是分别估计收益的两个候选。
 - **双轨零开销语料缓存（`CorpusCache`：16 MiB RAM Slab / 匿名 `SpillFile` `pread` 溢盘）**：

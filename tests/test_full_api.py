@@ -79,12 +79,17 @@ def test_trainer_and_save(tmp):
     assert t_bpk.encode("今天天气不错") == t_nommap.encode("今天天气不错") == t_single.encode("今天天气不错")
     ok("Tokenizer.save (.bpk binary) + Tokenizer(mmap=True/False)")
 
-    for iso in (True, False):
+    for iso in (0, 1, 2, "inf"):
         for eu in (True, False):
             tk = Trainer(max_vocab_size=280, isolate_digits=iso,
                          ensure_unicode=eu).train(["abc123中文１２３"] * 10, workers=2, verbose=False)
             assert tk.decode(tk.encode("abc123中文")) == "abc123中文"
-    ok("Trainer (isolate_digits x ensure_unicode combinations)")
+            if iso:
+                for i in range(3, tk.vocab_size):
+                    p = tk.id_to_piece(i)
+                    digits = [48 <= b <= 57 for b in p]
+                    assert not any(digits) or (all(digits) and (iso == "inf" or len(p) <= iso))
+    ok("Trainer (isolate_digits=0/1/2/'inf' x ensure_unicode combinations)")
 
     try:
         Trainer().train((x for x in docs), verbose=False)

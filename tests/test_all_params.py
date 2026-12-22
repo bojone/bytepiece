@@ -158,20 +158,28 @@ def test_added_token_and_processors():
 def test_trainer_params(tmp):
     print('[3] Trainer parameters')
     docs = ['今天天气不错123，我们去散步。', '今天天气真好456！'] * 40
-    for mpl in (None, math.inf, 8.0):
+    for mpl in ('inf', 8):
         tr = Trainer(max_vocab_size=(400, ),
                      max_piece_length=mpl,
-                     isolate_digits=True,
+                     isolate_digits=1,
                      ensure_unicode=False,
                      special_tokens={'<sp>': 3})
         tok, = tr.train(docs, workers=0, verbose=True)
         assert tok.piece_to_id('<sp>') == 3
-    ok('Trainer(1-tuple -> list[Tokenizer], mpl=None/inf/float, workers=0)')
+    ok("Trainer(1-tuple -> list[Tokenizer], mpl='inf'/int, workers=0)")
 
     raises(ValueError, lambda: Trainer(max_vocab_size=[]), 'Trainer empty max_vocab_size list')
-    raises(ValueError, lambda: Trainer(max_piece_length=0), 'Trainer zero max_piece_length')
-    raises(ValueError, lambda: Trainer(max_piece_length=-1), 'Trainer negative max_piece_length')
-    raises(ValueError, lambda: Trainer(max_piece_length=math.nan), 'Trainer NaN max_piece_length')
+    for bad_mpl in (0, -1, None, math.inf, math.nan, 8.0, True, False, '8'):
+        raises(ValueError,
+               lambda b=bad_mpl: Trainer(max_piece_length=b),
+               f'Trainer invalid max_piece_length={bad_mpl!r}')
+    for bad_iso in (True, False, -1, 1.5, '2', None):
+        raises(ValueError,
+               lambda b=bad_iso: Trainer(isolate_digits=b),
+               f'Trainer invalid isolate_digits={bad_iso!r}')
+    for good_iso in (0, 1, 2, 'inf'):
+        Trainer(isolate_digits=good_iso)
+    ok("Trainer max_piece_length & isolate_digits validation (int or 'inf')")
     raises(TypeError, lambda: Trainer().train((x for x in docs), verbose=False),
            'Trainer one-shot generator')
 

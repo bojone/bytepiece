@@ -455,7 +455,7 @@ def test_batch_input_lifetime():
 def test_symmetry_spill_and_utf8_safety():
     docs = ['今天天气不错，我们去散步。', 'Hello 123 １２３ 😀', 'ab' * 6000 + '\n\n' * 50] * 6
     raw_doc = b'raw invalid \x80\x81 bytes \xff'
-    for iso in (False, True):
+    for iso in (0, 1, 2, 'inf'):
         kw = dict(max_vocab_size=[350, 280], ensure_unicode=True, isolate_digits=iso)
         t1 = Trainer(**kw).train(docs, workers=1, verbose=False)
         t2 = Trainer(**kw).train(docs, workers=8, verbose=False)
@@ -465,7 +465,8 @@ def test_symmetry_spill_and_utf8_safety():
         assert sum(len(d.encode()) for d in corpus) > 1 << 20
 
         def train(cache_mb):
-            return _core.train(corpus, [350, 280], isolate_digits=iso, ensure_unicode=True,
+            lim = (1 << 64) - 1 if iso == 'inf' else iso
+            return _core.train(corpus, [350, 280], isolate_digits=lim, ensure_unicode=True,
                                workers=4, cache_mb=cache_mb)
 
         assert train(64) == train(1) == train(0)

@@ -52,6 +52,14 @@ def _training_tiers(max_vocab_size, min_compression):
     return sizes, list(map(float, ratios)) or None, multi_size or multi_ratio
 
 
+def _int_or_inf(value, name, low, inf_value):
+    if value == 'inf':
+        return inf_value
+    if isinstance(value, bool) or not isinstance(value, int) or value < low:
+        raise ValueError(f"{name} must be an integer >= {low} or 'inf'")
+    return min(value, inf_value) if inf_value else value
+
+
 # [2] Train all tiers in one pass through the growth schedule
 
 
@@ -67,21 +75,18 @@ class Trainer:
 
     def __init__(self,
                  max_vocab_size: int | list[int] | None = None,
-                 max_piece_length: int | float | None = 36,
-                 isolate_digits: bool = False,
+                 max_piece_length: int | str = 36,
+                 isolate_digits: int | str = 0,
                  ensure_unicode: bool = True,
                  special_tokens: str | AddedToken | list | dict | None = None,
                  order: int | str = 1,
                  min_compression: float | list[float] | None = None):
-        if max_piece_length is not None and not (max_piece_length >= 1):
-            raise ValueError('max_piece_length must be >= 1, None, or math.inf')
-        is_int_order = isinstance(order, int) and not isinstance(order, bool) and order >= 1
-        if not (order == 'inf' or is_int_order):
-            raise ValueError("order must be an integer >= 1 or 'inf'")
+        self._max_len = _int_or_inf(max_piece_length, 'max_piece_length', 1, sys.maxsize)
+        self._digit_limit = _int_or_inf(isolate_digits, 'isolate_digits', 0, sys.maxsize)
+        self._order_code = _int_or_inf(order, 'order', 1, 0)
         self.max_vocab_size, self.min_compression, self._multi = _training_tiers(
             max_vocab_size, min_compression)
         self.order = order
-        self._order_code = 0 if order == 'inf' else order
         self.max_piece_length = max_piece_length
         self.isolate_digits = isolate_digits
         self.ensure_unicode = ensure_unicode
@@ -94,8 +99,6 @@ class Trainer:
             raise TypeError('texts must be a re-iterable collection (not a one-shot generator), '
                             'because training reads the corpus multiple times')
         workers = workers if workers and workers > 0 else (os.cpu_count() or 1)
-        mpl = self.max_piece_length
-        limit = sys.maxsize if mpl is None or math.isinf(mpl) else int(mpl)
         sizes = [
             0 if s is None else max(FIRST_PIECE_ID, s - len(self._reserved))
             for s in self.max_vocab_size
@@ -103,8 +106,8 @@ class Trainer:
         anygram_config = self._build_anygram_config() if self._order_code != 1 else None
         trained = _core.train(texts,
                               sizes,
-                              max_piece_length=limit,
-                              isolate_digits=self.isolate_digits,
+                              max_piece_length=self._max_len,
+                              isolate_digits=self._digit_limit,
                               ensure_unicode=self.ensure_unicode,
                               workers=workers,
                               verbose=verbose,

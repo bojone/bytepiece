@@ -109,8 +109,8 @@ For example, `max_vocab_size=[32000, 64000]` with `min_compression=[3.5, 4.0]` y
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `max_piece_length` | `36` | Maximum candidate piece length in bytes; `None` or `math.inf` means unlimited |
-| `isolate_digits` | `False` | When `True`, forces every Unicode decimal digit into a single-character chunk (LOO statistics then use non-digit chunks as boundaries) |
+| `max_piece_length` | `36` | Maximum candidate piece length in bytes; positive integer or `'inf'` (`'inf'` means unlimited) |
+| `isolate_digits` | `0` | Non-negative integer or `'inf'`. `0` imposes no constraint; with `k >= 1` or `'inf'`, ASCII digits `'0'`–`'9'` never merge with non-digits and each digit token contains at most `k` consecutive digits (`1` isolates every digit; `'inf'` is bounded only by `max_piece_length`; LOO statistics then use non-digit chunks as boundaries) |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |

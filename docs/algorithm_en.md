@@ -27,7 +27,7 @@ For `str` inputs, **NFC normalization** precedes UTF-8 encoding. For example, `e
 Two optional training constraints are also available:
 
 - **`ensure_unicode` (default `True`)**: Enables **6-state UTF-8 valid-prefix merge gating** during the Grow phase (see Section 3.2), allowing 2–4 byte characters to close sequentially along valid byte prefixes while blocking cross-character partial-byte merges; any rare unclosed transitional prefixes remaining before the Prune phase redistribute their counts conservatively back to single bytes, guaranteeing every multi-byte token decodes as valid standalone Unicode.
-- **`isolate_digits` (default `False`)**: Treats every decimal digit as its own minimal chunk, preventing tokens that mix multiple digits or digits with letters.
+- **`isolate_digits` (default `0`)**: Takes a non-negative integer or `'inf'`. `0` imposes no constraint; for `k >= 1`, ASCII digits `'0'`–`'9'` and non-digits are chunked separately and never merge, and each digit token contains at most `k` consecutive digits (`k = 1` treats every digit as its own minimal chunk; `'inf'` is bounded only by `max_piece_length`).
 
 ## 2. Viterbi tokenization
 

@@ -109,8 +109,8 @@ $`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ �
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `max_piece_length` | `36` | 候选词最大字节数；设为 `None` 或 `math.inf` 表示不限 |
-| `isolate_digits` | `False` | `True` 时将所有 Unicode 十进制数字强制切为单字符（开启后 LOO 统计以非数字片段为边界） |
+| `max_piece_length` | `36` | 候选词最大字节数，取正整数或 `'inf'`（`'inf'` 表示不限） |
+| `isolate_digits` | `0` | 非负整数或 `'inf'`。`0` 表示无约束；`k >= 1` 或 `'inf'` 时 ASCII 数字 `0`–`9` 不与非数字合并，且每个数字 token 最多包含 `k` 个连续数字（`1` 为逐位切分，`'inf'` 仅受 `max_piece_length` 限制；开启后 LOO 统计以非数字片段为边界） |
 | `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
