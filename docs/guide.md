@@ -110,13 +110,17 @@ $`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ �
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `max_piece_length` | `36` | 候选词最大字节数，取正整数或 `'inf'`（`'inf'` 表示不限） |
-| `isolate_digits` | `0` | 非负整数或 `'inf'`。`0` 表示无约束；`k >= 1` 或 `'inf'` 时 ASCII 数字 `0`–`9` 不与非数字合并，且每个数字 token 最多包含 `k` 个连续数字（`1` 为逐位切分，`'inf'` 仅受 `max_piece_length` 限制；开启后 LOO 统计以非数字片段为边界） |
+| `isolate_digits` | `0` | `0` 无约束。正整数 `k` 将 ASCII 数字 `0`–`9` 与非数字分开，每个数字词片至多含 `k` 位；`'inf'` 将两者分开，数字词长仅受 `max_piece_length` 限制。 |
 | `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
 | `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
 | `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
-`workers` 与 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。
+`workers` 与 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。复用同一个训练器时，每次 `train()` 都按当前的 `max_piece_length`、`isolate_digits` 和 `order` 训练。
+
+**数字分块与留一法。** 以 `abc12345def` 为例，`isolate_digits=1` 得到 `abc / 1 / 2 / 3 / 4 / 5 / def`；`2` 和 `'inf'` 都得到 `abc / 12345 / def`。每个数字块或非数字块在留一法（LOO）中各算一篇文档。设为 `2` 时，算法在数字块内自行学习切分位置，每个词片最多两位。
+
+`max_piece_length`、`isolate_digits` 和 `order` 只接受符合范围的整数或字符串 `'inf'`。布尔值、浮点数（含 `math.inf`）和 `None` 均会触发 `ValueError`。
 
 ### 3. 训练期预留特殊符号 ID
 

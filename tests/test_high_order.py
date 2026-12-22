@@ -115,7 +115,11 @@ def test_first_order_constraints_and_loo():
     skew = docs[:80] + [docs[-1] * 200, '', 'x']
     auto = _core.train(skew, [0], min_compressions=[1.5], workers=1, cache_mb=64, verbose=False)
     for mb in (0, 1):
-        other = _core.train(skew[::-1], [0], min_compressions=[1.5], workers=4, cache_mb=mb, verbose=False)
+        other = _core.train(skew[::-1], [0],
+                            min_compressions=[1.5],
+                            workers=4,
+                            cache_mb=mb,
+                            verbose=False)
         assert sorted(other[0]) == sorted(auto[0])
     # Verify encode(iter=True, return_offsets=True) parity on NFC and non-NFC inputs.
     ids_nfc, off_nfc = t_df1_1t.encode('hello world', iter=True, return_offsets=True)
@@ -138,21 +142,24 @@ def test_high_order_training():
         print('SKIP 3. any-gram not installed')
         return
     import any_gram
+    docs = sample_corpus()
     orig_ver = any_gram.__version__
     try:
         any_gram.__version__ = '0.1.2'
-        Trainer(max_vocab_size=400, order='inf')._build_anygram_config()
+        Trainer(max_vocab_size=400, order='inf').train(docs, workers=2, verbose=False)
         raise AssertionError('should reject any-gram < 0.1.3')
     except RuntimeError as e:
         assert 'any-gram>=0.1.3' in str(e)
     finally:
         any_gram.__version__ = orig_ver
     print('PASS 3a. outdated any-gram (<0.1.3) rejected with actionable error')
-    docs = sample_corpus()
     probes = [docs[0], docs[1], docs[2], '未登录词🙂\x00\xff test']
-    for order in ('inf', 6, 2):
-        trainer = Trainer(max_vocab_size=800, order=order, special_tokens=['<|end|>'])
+    trainer = Trainer(max_vocab_size=800, special_tokens=['<|end|>'])
+    for order in ('inf', 6, 2, 1):
+        trainer.order = order
         tok = trainer.train(docs, workers=2, verbose=False)
+        fresh = Trainer(max_vocab_size=800, order=order, special_tokens=['<|end|>'])
+        assert tok.to_bytes() == fresh.train(docs, workers=2, verbose=False).to_bytes()
         assert isinstance(tok, Tokenizer)
         assert 256 + 4 <= tok.vocab_size <= 800
         for s in probes:
@@ -173,14 +180,15 @@ def test_high_order_training():
     assert a.to_bytes() == b.to_bytes(), 'high-order training must be deterministic'
     print('PASS 4. high-order training determinism')
 
-    multi = Trainer(max_vocab_size=[500, 900],
-                    order='inf',
-                    ensure_unicode=False,
-                    isolate_digits=1).train(docs, workers=2, verbose=False)
-    assert isinstance(multi, list) and len(multi) == 2
-    assert multi[0].vocab_size < multi[1].vocab_size
-    for s in probes:
-        assert multi[1].decode(multi[1].encode(s)) == s
+    caps = [500, 900]
+    options = dict(order='inf', ensure_unicode=False, isolate_digits=1)
+    multi = Trainer(caps, **options).train(docs, workers=2, verbose=False)
+    assert isinstance(multi, list) and len(multi) == len(caps)
+    for cap, tok in zip(caps, multi):
+        solo = Trainer(cap, **options).train(docs, workers=2, verbose=False)
+        assert tok.vocab_size <= cap and tok.to_bytes() == solo.to_bytes()
+        for s in probes:
+            assert tok.decode(tok.encode(s)) == s
     print('PASS 5. multi-tier high-order export with isolate_digits / ensure_unicode=False')
 
     import random
@@ -216,7 +224,7 @@ def test_high_order_training():
 
     # 7. Streaming (cache_mb=0) parity and 3-byte UTF-8 single-char pruning coverage.
     from bytepiece import _core
-    ag_cfg = Trainer(max_vocab_size=400, order='inf')._build_anygram_config()
+    ag_cfg = Trainer._build_anygram_config(order=0)
     p_ram = _core.train(varied, [400], workers=4, cache_mb=64, verbose=False,
                         anygram_config=ag_cfg)[0]
     p_str = _core.train(varied, [400], workers=4, cache_mb=0, verbose=False,

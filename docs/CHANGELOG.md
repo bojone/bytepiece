@@ -8,12 +8,13 @@
 
 ### 从 1.0.0 升级
 
-- `isolate_digits` 改为非负整数或 `'inf'`（默认 `0`），不再接受 `True`/`False`，且仅作用于 ASCII 半角数字 `'0'`–`'9'`：
-  - `0` 等价于原 `False`（无约束）；
-  - `1` 等价于原 `True` 的半角数字逐位切分；
-  - `k >= 2` 表示数字独立于非数字，且单个词片最多包含 `k` 个连续半角数字；
-  - `'inf'` 表示数字独立切分、连续长度仅受 `max_piece_length` 限制。
-- `max_piece_length` 改为正整数或 `'inf'`（默认 `36`），不再接受 `None`、`math.inf` 或浮点数，与 `order`、`isolate_digits` 保持统一。
+- `isolate_digits` 改为非负整数或 `'inf'`（默认 `0`），不再接受 `True`/`False`，且仅作用于 ASCII 数字 `0`–`9`：
+  - `0` 无约束；
+  - `1` 将每个 ASCII 数字单独分块；
+  - `k >= 2` 将数字与非数字分块，每个数字词片最多 `k` 位；
+  - `'inf'` 同样分块，数字词长仅受 `max_piece_length` 限制。
+- `max_piece_length` 改为正整数或 `'inf'`（默认 `36`），不再接受 `None`、`math.inf` 或其他浮点数。
+- 复用 `Trainer` 时，每次 `train()` 都重新读取并校验 `max_piece_length`、`isolate_digits` 和 `order`。
 
 ### 架构重构
 

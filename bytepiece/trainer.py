@@ -81,17 +81,23 @@ class Trainer:
                  special_tokens: str | AddedToken | list | dict | None = None,
                  order: int | str = 1,
                  min_compression: float | list[float] | None = None):
-        self._max_len = _int_or_inf(max_piece_length, 'max_piece_length', 1, sys.maxsize)
-        self._digit_limit = _int_or_inf(isolate_digits, 'isolate_digits', 0, sys.maxsize)
-        self._order_code = _int_or_inf(order, 'order', 1, 0)
-        self.max_vocab_size, self.min_compression, self._multi = _training_tiers(
-            max_vocab_size, min_compression)
-        self.order = order
         self.max_piece_length = max_piece_length
         self.isolate_digits = isolate_digits
+        self.order = order
+        self._limits()
+        self.max_vocab_size, self.min_compression, self._multi = _training_tiers(
+            max_vocab_size, min_compression)
         self.ensure_unicode = ensure_unicode
         entries = _added_entries(special_tokens or (), atomic=True, special=True)
         self._reserved, _ = _assign_ids(entries, overwrite=False)
+
+    def _limits(self):
+        """Validate the current public settings and translate them to native bounds."""
+        return (
+            _int_or_inf(self.max_piece_length, 'max_piece_length', 1, sys.maxsize),
+            _int_or_inf(self.isolate_digits, 'isolate_digits', 0, sys.maxsize),
+            _int_or_inf(self.order, 'order', 1, 0),
+        )
 
     def train(self, texts, workers: int = 1, verbose: bool = True) -> Tokenizer | list[Tokenizer]:
         """Train on a re-iterable corpus and return the trained Tokenizer(s)."""
@@ -103,11 +109,12 @@ class Trainer:
             0 if s is None else max(FIRST_PIECE_ID, s - len(self._reserved))
             for s in self.max_vocab_size
         ]
-        anygram_config = self._build_anygram_config() if self._order_code != 1 else None
+        max_len, digit_limit, order = self._limits()
+        anygram_config = self._build_anygram_config(order) if order != 1 else None
         trained = _core.train(texts,
                               sizes,
-                              max_piece_length=self._max_len,
-                              isolate_digits=self._digit_limit,
+                              max_piece_length=max_len,
+                              isolate_digits=digit_limit,
                               ensure_unicode=self.ensure_unicode,
                               workers=workers,
                               verbose=verbose,
@@ -118,7 +125,8 @@ class Trainer:
 
     # [3] Optional higher-order scoring
 
-    def _build_anygram_config(self):
+    @staticmethod
+    def _build_anygram_config(order):
         import ctypes
         msg = 'High-order training (order != 1) requires any-gram>=0.1.3: pip install -U "any-gram>=0.1.3"'
         try:
@@ -133,7 +141,7 @@ class Trainer:
             raise RuntimeError(msg)
         fit, delete, free, probe = (ctypes.cast(getattr(lib, name), ctypes.c_void_p).value
                                     for name in names)
-        return fit, delete, free, self._order_code, probe
+        return fit, delete, free, order, probe
 
     # [4] Assign the remaining IDs to ordinary pieces
 

@@ -248,6 +248,16 @@ def self_test():
         (docs_dir / 'orphan_en.md').write_text('# Orphan\n', encoding='utf-8')
         errs, _ = check_repo(Path(tmp))
         assert any('orphan English doc' in e for e in errs), errs
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        raw = 'https://raw.githubusercontent.com/bojone/bytepiece/main/'
+        (root / 'README.md').write_text(f'[model]({raw}models/example.zip)\n', encoding='utf-8')
+        (root / 'README_en.md').touch()
+        assert any('dead GitHub repo link' in e for e in check_repo(root)[0])
+        (root / 'PKG-INFO').touch()
+        assert not check_repo(root)[0]
+        (root / 'README.md').write_text(f'[catalog]({raw}models/README.md)\n', encoding='utf-8')
+        assert any('dead GitHub repo link' in e for e in check_repo(root)[0])
     return len(bad_cases)
 
 
@@ -297,6 +307,9 @@ def check_repo(root=REPO):
                     r'https://(?:github\.com/bojone/bytepiece/(?:blob|tree)|raw\.githubusercontent\.com/bojone/bytepiece)/main/([^)#\s]+)',
                     url)
                 if m and not (root / m.group(1)).exists():
+                    # The sdist ships the model catalog, but hosts its downloads on GitHub.
+                    if (root / 'PKG-INFO').is_file() and re.fullmatch(r'models/[^/]+\.zip', m[1]):
+                        continue
                     errors.append(f'{loc}: dead GitHub repo link {url!r}')
                 continue
             if url.startswith(('http://', 'https://', 'mailto:')):

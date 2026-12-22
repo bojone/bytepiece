@@ -8,12 +8,13 @@
 
 ### Upgrading from 1.0.0
 
-- `isolate_digits` now takes a non-negative integer or `'inf'` (default `0`), no longer accepts `True`/`False`, and applies exclusively to ASCII digits `'0'`–`'9'`:
-  - `0` matches the previous `False` (unconstrained);
-  - `1` isolates each ASCII digit individually (matching the ASCII behavior of the previous `True`);
-  - `k >= 2` keeps digits separate from non-digits with at most `k` consecutive digits per piece;
-  - `'inf'` isolates digit runs with length bounded only by `max_piece_length`.
-- `max_piece_length` now takes a positive integer or `'inf'` (default `36`), no longer accepting `None`, `math.inf`, or floats, matching `order` and `isolate_digits`.
+- `isolate_digits` now takes a non-negative integer or `'inf'` (default `0`), rejects `True`/`False`, and applies only to ASCII digits `0`–`9`:
+  - `0` imposes no constraint;
+  - `1` puts each ASCII digit in its own chunk;
+  - `k >= 2` separates digit runs from other text and caps digit pieces at `k` digits;
+  - `'inf'` uses the same chunks with only `max_piece_length` limiting piece length.
+- `max_piece_length` now takes a positive integer or `'inf'` (default `36`). It rejects `None`, `math.inf`, and other floats.
+- Each `train()` call rereads and validates `max_piece_length`, `isolate_digits`, and `order`.
 
 ### Architecture Refactoring
 

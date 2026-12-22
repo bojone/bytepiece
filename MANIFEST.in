@@ -1,5 +1,6 @@
 include README.md README_en.md
 include bytepiece/*.cpp
 include benchmarks/*.py
+include models/*.md
 recursive-include docs *.md *.svg
 recursive-include tests *.py *.cpp *.md *.sh

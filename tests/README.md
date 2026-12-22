@@ -56,7 +56,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
 | `test_high_order.py` | **高阶训练与压缩率约束（`Trainer(order=..., min_compression=...)`）8 组专项测试**（`order` 参数校验、`order=1` 逐位一致、有限阶/`'inf'` 训练、跨线程确定性、多档导出、文档排序不变性、流式与多字节 UTF-8 $`k \ge 3`$ 拆分、固定 `min_compression` 自动定词表与双约束） |
-| `test_all_params.py` | **69 组全参数矩阵**（所有公开类/方法的每一个参数、`drop_dead` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
+| `test_all_params.py` | **全参数矩阵**（训练器复用、参数类型校验、ASCII 数字分块、`drop_dead` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
 | `test_full_api.py` | **35 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、NumPy 零拷贝解码与 C++ 字符偏移快速通道、批量/Offset/截断/Padding/张量、生态导出） |
 | `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、6 态 UTF-8 合法前缀合并门控与原始字节无损往返 |
 | `test_roadmap.py` | 二进制 `mmap` 毫秒级加载、`pickle`、HF 无损导出逐文档比对、模板/FIM/Chat、字符/字节 Offset、流式解码 |

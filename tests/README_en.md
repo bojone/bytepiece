@@ -56,7 +56,7 @@ To check only the docs, run `python tests/run_all.py test_docs.py run_guide_exam
 | Script | Coverage |
 | :--- | :--- |
 | `test_high_order.py` | **8 high-order & compression-constraint suites (`Trainer(order=..., min_compression=...)`)** (`order` validation, bit-exact `order=1` parity, finite/`'inf'` training, cross-thread determinism, multi-tier export, document-order invariance, streaming parity & multi-segment $`k \ge 3`$ UTF-8 splits, fixed `min_compression` auto-vocab & dual constraints) |
-| `test_all_params.py` | **69-group full parameter matrix** (every parameter, `drop_dead` switches, RAM/`pread`/streaming parity, boundary values, and invalid-input checks on all public classes/methods) |
+| `test_all_params.py` | **Full parameter matrix** (trainer reuse, type checks, ASCII digit chunks, `drop_dead`, RAM/`pread`/streaming parity, boundary values, and invalid-input checks) |
 | `test_full_api.py` | **35 API test groups** (Trainer returning Tokenizer directly, Tokenizer loading/saving/serialization, NumPy zero-copy decode & C++ char-offset fast paths, batching/offsets/truncation/padding/tensors, ecosystem export) |
 | `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, template-cache isolation/sandbox/pickle/concurrency, 6-state UTF-8 valid-prefix merge gating & lossless raw-byte roundtrip |
 | `test_roadmap.py` | Millisecond binary `mmap` loading, `pickle`, per-document lossless HF export parity, templates/FIM/chat, char & byte offsets, streaming decode |

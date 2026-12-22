@@ -110,13 +110,17 @@ For example, `max_vocab_size=[32000, 64000]` with `min_compression=[3.5, 4.0]` y
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `max_piece_length` | `36` | Maximum candidate piece length in bytes; positive integer or `'inf'` (`'inf'` means unlimited) |
-| `isolate_digits` | `0` | Non-negative integer or `'inf'`. `0` imposes no constraint; with `k >= 1` or `'inf'`, ASCII digits `'0'`–`'9'` never merge with non-digits and each digit token contains at most `k` consecutive digits (`1` isolates every digit; `'inf'` is bounded only by `max_piece_length`; LOO statistics then use non-digit chunks as boundaries) |
+| `isolate_digits` | `0` | `0` imposes no constraint. A positive integer `k` separates ASCII digits `0`–`9` from other characters and caps each digit piece at `k` digits. `'inf'` keeps them separate with only `max_piece_length` limiting piece length. |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
 | `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
 | `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
 
-Pass `workers` and `verbose` to `train()` and the other arguments to `Trainer()`.
+Pass `workers` and `verbose` to `train()` and the other arguments to `Trainer()`. When you reuse a trainer, each call to `train()` uses the current `max_piece_length`, `isolate_digits`, and `order`.
+
+**Digit chunks and leave-one-out scoring.** For `abc12345def`, `isolate_digits=1` yields `abc / 1 / 2 / 3 / 4 / 5 / def`. Both `2` and `'inf'` yield `abc / 12345 / def`. Leave-one-out (LOO) scoring treats each digit or non-digit chunk as a separate document. With `2`, the trainer learns where to split the digit run, allowing at most two digits per piece.
+
+`max_piece_length`, `isolate_digits`, and `order` accept only integers in the specified range or the string `'inf'`. Booleans, floats (including `math.inf`), and `None` raise `ValueError`.
 
 ### 3. Reserving Special Token IDs During Training
 

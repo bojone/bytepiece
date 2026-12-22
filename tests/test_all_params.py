@@ -169,17 +169,33 @@ def test_trainer_params(tmp):
     ok("Trainer(1-tuple -> list[Tokenizer], mpl='inf'/int, workers=0)")
 
     raises(ValueError, lambda: Trainer(max_vocab_size=[]), 'Trainer empty max_vocab_size list')
-    for bad_mpl in (0, -1, None, math.inf, math.nan, 8.0, True, False, '8'):
-        raises(ValueError,
-               lambda b=bad_mpl: Trainer(max_piece_length=b),
-               f'Trainer invalid max_piece_length={bad_mpl!r}')
-    for bad_iso in (True, False, -1, 1.5, '2', None):
-        raises(ValueError,
-               lambda b=bad_iso: Trainer(isolate_digits=b),
-               f'Trainer invalid isolate_digits={bad_iso!r}')
+    invalid = (True, False, None, math.inf, -math.inf, math.nan, 8.0, 2.9, '2', -1)
+    for name in ('max_piece_length', 'isolate_digits', 'order'):
+        for bad in invalid + (() if name == 'isolate_digits' else (0, )):
+            case = f'{name}={bad!r}'
+            raises(ValueError, lambda: Trainer(**{name: bad}), f'Trainer rejects {case}')
+            tr = Trainer(500)
+            setattr(tr, name, bad)
+            raises(ValueError, lambda: tr.train(docs, verbose=False), f'Trainer revalidates {case}')
     for good_iso in (0, 1, 2, 'inf'):
         Trainer(isolate_digits=good_iso)
     ok("Trainer max_piece_length & isolate_digits validation (int or 'inf')")
+
+    repeated = ['abc123456xyz' * 20] * 128
+    tr = Trainer(500)
+    baseline = tr.train(repeated, verbose=False).to_bytes()
+    for limit, digits in [(36, 1), (2, 0), ('inf', 3)]:
+        tr.max_piece_length, tr.isolate_digits = limit, digits
+        fresh = Trainer(500, max_piece_length=limit, isolate_digits=digits)
+        actual = tr.train(repeated, verbose=False).to_bytes()
+        assert actual != baseline and actual == fresh.train(repeated, verbose=False).to_bytes()
+    ok('Trainer uses current piece length and digit limits on every call')
+
+    mixed = ['abc１２３xyz', 'a١٢b3'.encode(), b'\xff4\x00'] * 64
+    chunks = ['abc１２３xyz', 'a١٢b', '3', b'\xff', b'4', b'\x00'] * 64
+    expected = Trainer(500).train(chunks, verbose=False).to_bytes()
+    assert Trainer(500, isolate_digits=1).train(mixed, verbose=False).to_bytes() == expected
+    ok('isolate_digits=1 separates only ASCII digits')
     raises(TypeError, lambda: Trainer().train((x for x in docs), verbose=False),
            'Trainer one-shot generator')
 
