@@ -19,7 +19,7 @@ else:
 README = (Path(__file__).resolve().parent / 'README_en.md').read_text(encoding='utf-8')
 
 setup(name='bytepiece',
-      version='1.0.0',
+      version='1.0.1',
       python_requires='>=3.8',
       description='Pure byte-based any-order minimum-entropy tokenizer',
       long_description=README,

@@ -60,7 +60,7 @@ def digest_pieces(pieces):
 
 
 if __name__ == '__main__':
-    assert bytepiece.__version__ == '1.0.0'
+    assert bytepiece.__version__ == '1.0.1'
     ran = 0
 
     if OPEN_50K_BPK.exists() and OPEN_EVAL_DIR.exists():

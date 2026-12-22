@@ -2,6 +2,35 @@
 
 # 更新日志
 
+## [1.0.1] - 2026-12-22
+
+**全面重构 C++/Python 核心架构，细化数字切分控制，并统一训练上限参数。** 1.0.1 对 C++ 引擎与 Python 管线做了系统性的模块化重写，同时将 `isolate_digits` 扩展为半角数字最大连长控制、统一用 `'inf'` 表示无上限，并修复若干训练与批处理边界问题。
+
+### 从 1.0.0 升级
+
+- `isolate_digits` 改为非负整数或 `'inf'`（默认 `0`），不再接受 `True`/`False`，且仅作用于 ASCII 半角数字 `'0'`–`'9'`：
+  - `0` 等价于原 `False`（无约束）；
+  - `1` 等价于原 `True` 的半角数字逐位切分；
+  - `k >= 2` 表示数字独立于非数字，且单个词片最多包含 `k` 个连续半角数字；
+  - `'inf'` 表示数字独立切分、连续长度仅受 `max_piece_length` 限制。
+- `max_piece_length` 改为正整数或 `'inf'`（默认 `36`），不再接受 `None`、`math.inf` 或浮点数，与 `order`、`isolate_digits` 保持统一。
+
+### 架构重构
+
+- **C++17 核心引擎按九章重组（`bytepiece/_core.cpp`）**：按依赖顺序划分为基础设施、分词、分词器模型、语料遍历、词表生长、约束剪枝、留一评分、训练调度与 CPython 接口九章，将算法逻辑与 Python 绑定彻底解耦：
+  - **共享分词与路径规则**：`forward_scores` 与 `traceback` 统一承载确定性 `Viterbi`、完美采样 `SamplePath` 以及剪枝替代切分 `alt_viterbi_split`（仅通过限制最大边长 `n - 1` 复用同一张词图）；`.bpk` 二进制写出与零拷贝加载共用同一份 `BinLayout` 布局计算。
+  - **共享语料遍历与生长逻辑**：`CorpusReader::scan` 统一内存 slab、`pread` 溢盘与流式三种存储轨道，`PairRun` 统一第 0 轮字节对与后续轮词片对的不重叠重复计数，`MergeRanking::score` 统一稠密与分片词对评分。
+  - **共享约束剪枝与多档调度**：以 `DeletionCost`、`PruneTarget`、`PruneRanking` 和 `solve_prune` 统一一阶与高阶剪枝的代价表示、预算分配与嵌套拆分校验；以 `TrainingTier` 和 `TrainingPlan` 清晰管理多档导出与压缩率生长探针。
+- **Python 管线与词表管理统一（`pipeline.py` / `tokenizer.py` / `trainer.py` / `converters.py`）**：
+  - 抽出 `_Options`、`_Encoded` 与 `_Pipeline`，单句、句对和批量编码共用同一套行级变换（偏移对齐、模板拼接、截断滑窗、填充掩码与输出打包），`Tokenizer` 精简为清晰的模型接口与原生快路径分发层。
+  - 将内置符号、注册符号与普通词片的 ID 分配统一收口至 `_assign_ids` / `_number_pieces` / `_available_ids`；用 `_int_or_inf` 统一 `max_piece_length`、`isolate_digits` 与 `order` 的参数校验；各外部格式导出器共用 `_iter_pieces` 顺序遍历词表。
+- **工程组织、原生测试与文档**：评测脚本统一移至 `benchmarks/` 目录；新增原生 C++ 数学对照测试 `tests/test_core.cpp`（逐项检验平局规则、回溯方向、一阶留一分母与逐词项、重复子词删词损失、小词表穷举最优剪枝与多档调度）；重写中英文 `implementation.md` 代码阅读导览，并由 `test_docs.py` 自动核对 `_core.cpp` 目录章节与文档一致性。
+
+### 功能、修复与优化
+
+- **数字切分与训练修复**：`split_training_chunks` 改为按 ASCII `'0'`–`'9'` 切分数字段，并在 Grow 合并时对数字段收紧长度上限至 `min(max_piece_length, isolate_digits)`；修复仅设 `min_compression` 时一阶生长探针的留一分母（扣除当前文档自身 token 数）。
+- **批处理性能与正确性**：缓存硬件线程数、直接写入扁平偏移并按输出字节规模分配拷贝线程，`decode_batch` 复用字符串缓冲区并统一 Python 序列与整数缓冲区解码路径；修正未填充批量编码的注意力掩码，以及多线程批量编码报错时保证返回最小下标行错误。
+
 ## [1.0.0] - 2026-12-17
 
 **同一个 Unigram 分词器，可以按不同阶数的预测目标训练。** 1.0.0 在 Prune 阶段引入文档级留一法，并支持用最小训练压缩率控制 token 数量。

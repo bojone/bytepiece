@@ -2,6 +2,35 @@
 
 # Changelog
 
+## [1.0.1] - 2026-12-22
+
+**Comprehensive C++/Python architecture refactoring, finer digit isolation, and unified `'inf'` limit parameters.** Version 1.0.1 reorganizes the native engine and Python pipeline around shared abstractions, generalizes `isolate_digits` to cap consecutive ASCII digits, standardizes unlimited bounds on `'inf'`, and fixes several training and batching edge cases.
+
+### Upgrading from 1.0.0
+
+- `isolate_digits` now takes a non-negative integer or `'inf'` (default `0`), no longer accepts `True`/`False`, and applies exclusively to ASCII digits `'0'`–`'9'`:
+  - `0` matches the previous `False` (unconstrained);
+  - `1` isolates each ASCII digit individually (matching the ASCII behavior of the previous `True`);
+  - `k >= 2` keeps digits separate from non-digits with at most `k` consecutive digits per piece;
+  - `'inf'` isolates digit runs with length bounded only by `max_piece_length`.
+- `max_piece_length` now takes a positive integer or `'inf'` (default `36`), no longer accepting `None`, `math.inf`, or floats, matching `order` and `isolate_digits`.
+
+### Architecture Refactoring
+
+- **Nine-chapter C++17 engine reorganization (`bytepiece/_core.cpp`)**: Restructures the native core in dependency order—foundations, segmentation, tokenizer model, corpus traversal, vocabulary growth, constrained pruning, leave-one-out scoring, training schedule, and CPython bindings—decoupling core algorithms from Python glue:
+  - **Shared segmentation and model I/O**: `forward_scores` and `traceback` unify deterministic `Viterbi`, perfect sampling (`SamplePath`), and alternative deletion splits (`alt_viterbi_split`, reusing the same graph with edge length capped at `n - 1`); binary `.bpk` serialization and zero-copy loading share a single `BinLayout` offset calculation.
+  - **Shared corpus traversal and growth rules**: `CorpusReader::scan` unifies RAM slabs, `pread` spill files, and streaming reads; `PairRun` applies one non-overlapping run-counting rule across Round 0 bytes and later piece merges; `MergeRanking::score` shares one merge-gain scorer across dense and sharded pair tables.
+  - **Shared pruning budgets and schedule**: `DeletionCost`, `PruneTarget`, `PruneRanking`, and `solve_prune` unify first-order and high-order deletion costs, per-round budgets, and nested-split checks; `TrainingTier` and `TrainingPlan` cleanly separate multi-tier export and compression-probe scheduling.
+- **Unified Python pipeline and vocabulary management (`pipeline.py`, `tokenizer.py`, `trainer.py`, `converters.py`)**:
+  - Extracts `_Options`, `_Encoded`, and `_Pipeline` so single-text, pair, and batch encoding share one row-transformation and packing pipeline (offsets, templates, truncation/stride windows, padding/masks, and tensor output), leaving `Tokenizer` as a lean API facade and fast-path dispatcher.
+  - Centralizes built-in, registered, and normal piece ID assignment in `_assign_ids` / `_number_pieces` / `_available_ids`; unifies `max_piece_length`, `isolate_digits`, and `order` validation in `_int_or_inf`; shares `_iter_pieces` vocabulary traversal across SentencePiece, Hugging Face, and Transformers exporters.
+- **Project layout, native tests, and docs**: Consolidates benchmark and evaluation scripts into `benchmarks/`; adds native C++ mathematical reference tests in `tests/test_core.cpp` (verifying tie-breaking, traceback direction, 1st-order LOO numerators/denominators, repeated-subword deletion loss, brute-force optimal pruning subsets, and multi-tier scheduling); rewrites bilingual `implementation.md` reading guides with automated chapter/entry verification in `test_docs.py`.
+
+### Features, Fixes & Performance
+
+- **Digit isolation and training fix**: `split_training_chunks` splits on ASCII `'0'`–`'9'` and Grow tightens the merge length limit on digit runs to `min(max_piece_length, isolate_digits)`; fixes the 1st-order `min_compression`-only growth probe to use the held-out token denominator (excluding the current document's tokens).
+- **Batching performance and correctness**: Caches hardware concurrency, writes flat batch offsets directly, scales flat copy threads by output size, reuses the decode buffer across `decode_batch`, and shares decoding across Python sequences and native integer buffers; fixes unpadded attention masks and deterministic earliest-index error reporting in multithreaded batch encoding.
+
 ## [1.0.0] - 2026-12-17
 
 **Train the same Unigram tokenizer for different prediction orders.** Version 1.0.0 introduces document-level leave-one-out pruning and a minimum training compression ratio to control token counts.
