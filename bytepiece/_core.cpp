@@ -2827,53 +2827,77 @@ struct Pruner {
         vocab = std::move(pruner.keep);
     }
 
+    struct SnapshotScores {
+        struct Round {
+            DoubleArrayTrie trie;
+            std::vector<int32_t> nodes;
+            std::vector<uint64_t> counts;
+            DeletionCosts costs;
+            size_t tokens = 0;
+        };
+        Round first, second;
+        WordIds removed;
+    };
+
     // Re-encode between rounds: a split may change boundaries beyond the deleted piece.
-    bool anygram_prune(PieceCounts& vocab, PruneTarget target, Progress& prog) const {
-        std::vector<uint64_t> counts;
+    bool anygram_prune(PieceCounts& vocab, PruneTarget target, Progress& prog,
+                       SnapshotScores& snapshot, bool last) const {
         auto remove_unused = [&] {
             auto unused = [](const auto& piece) { return piece.second == 0; };
             vocab.erase(std::remove_if(vocab.begin(), vocab.end(), unused), vocab.end());
         };
         for (size_t remaining = 2; remaining > 0; --remaining) {
+            auto& round = remaining == 2 ? snapshot.first : snapshot.second;
             TokenStream stream;
-            DoubleArrayTrie trie;
-            if (!encode_stream(corpus, vocab, &stream, &counts, &trie)) return false;
-            if (stream.lens.empty()) return true;
-            apply_counts(vocab, counts);
-            const double tokens = double(stream.tokens.size());
-            if (remaining == 1 && tokens >= target.tokens && vocab.size() <= target.pieces) break;
-
-            std::vector<int32_t> nodes(vocab.size());
-            DeletionCosts costs(vocab.size());
-            bool scored;
-            {
-                AllowThreads gil;
-                for (size_t w = 0; w < vocab.size(); ++w) nodes[w] = piece_node(trie, vocab[w].first);
-                refresh_scores(trie, vocab, nodes);
-                SplitBatch batch(trie, vocab, corpus.workers);
-                scored = ag.deletions(stream, batch, corpus.workers, costs);
-                stream = {};
+            if (round.costs.empty()) {
+                if (!encode_stream(corpus, vocab, &stream, &round.counts, &round.trie)) return false;
+                if (stream.lens.empty()) return true;
+                round.tokens = stream.tokens.size();
             }
-            if (!scored) {
-                trie.reset();
-                if (prog.enabled)
-                    std::fprintf(stderr, "[Prune] any-gram scoring failed; falling back to unigram_prune\n");
-                unigram_prune(vocab, target, &prog);
-                return true;
+            apply_counts(vocab, round.counts);
+            if (remaining == 1 && round.tokens >= target.tokens && vocab.size() <= target.pieces) break;
+
+            if (round.costs.empty()) {
+                round.nodes.resize(vocab.size());
+                round.costs.resize(vocab.size());
+                bool scored;
+                {
+                    AllowThreads gil;
+                    for (size_t w = 0; w < vocab.size(); ++w)
+                        round.nodes[w] = piece_node(round.trie, vocab[w].first);
+                    refresh_scores(round.trie, vocab, round.nodes);
+                    SplitBatch batch(round.trie, vocab, corpus.workers);
+                    scored = ag.deletions(stream, batch, corpus.workers, round.costs);
+                    stream = {};
+                }
+                if (!scored) {
+                    round = {};
+                    if (prog.enabled)
+                        std::fprintf(stderr, "[Prune] any-gram scoring failed; falling back to unigram_prune\n");
+                    unigram_prune(vocab, target, &prog);
+                    return true;
+                }
             }
 
             // Unused pieces cost no tokens to remove and already count toward the cap.
             const size_t live = std::count_if(vocab.begin(), vocab.end(), [](const auto& p) { return p.second > 0; });
-            const auto [need, budget] = target.share(live, tokens, remaining);
-            const auto selected = solve_prune(trie, nodes, vocab, costs, need, budget, corpus.workers);
+            const auto [need, budget] = target.share(live, double(round.tokens), remaining);
+            auto selected = solve_prune(round.trie, round.nodes, vocab, round.costs, need, budget, corpus.workers);
+            if (last) round = {};
             if (live == vocab.size() && selected.empty()) break;
             for (uint32_t w : selected) vocab[w].second = 0;
             remove_unused();
-            counts.clear();
-        }
-        if (counts.empty()) {
-            if (!encode_stream(corpus, vocab, nullptr, &counts)) return false;
-            apply_counts(vocab, counts);
+            if (remaining == 2) {
+                // Within a snapshot unused IDs are fixed, so compare the first-round deletions.
+                if (snapshot.removed != selected) {
+                    snapshot.second = {};
+                    if (!last) snapshot.removed = std::move(selected);
+                }
+            } else {
+                std::vector<uint64_t> counts;
+                if (!encode_stream(corpus, vocab, nullptr, &counts)) return false;
+                apply_counts(vocab, counts);
+            }
         }
         remove_unused();
         unigram_prune(vocab, {target.pieces});
@@ -3007,6 +3031,7 @@ struct TrainingPlan {
             if (!unigram_loo(pruner.corpus, snapshot, counts, phi)) return false;
             apply_counts(snapshot, counts);
         }
+        Pruner::SnapshotScores scores;
         for (size_t i = 0; i < due.size(); ++i) {
             const auto& tier = due[i];
             Progress prog(tier.label(), verbose);
@@ -3014,7 +3039,7 @@ struct TrainingPlan {
             result = i + 1 == due.size() ? std::move(snapshot) : snapshot;
             const auto target = tier.limits(pruner.corpus_bytes);
             if (pruner.ag.enabled()) {
-                if (!pruner.anygram_prune(result, target, prog)) return false;
+                if (!pruner.anygram_prune(result, target, prog, scores, i + 1 == due.size())) return false;
             } else {
                 pruner.unigram_prune(result, target, &prog, &phi);
             }
