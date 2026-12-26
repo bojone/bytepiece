@@ -2369,6 +2369,7 @@ struct UnigramPruner {
     std::vector<int32_t> id_node;
     int workers;
     Progress* progress;
+    size_t padded_bytes = 0;
 
     UnigramPruner(PieceCounts pieces, int threads, Progress* progress, const std::vector<double>* phi)
         : keep(std::move(pieces)), workers(std::clamp(threads, 1, 64)), progress(progress) {
@@ -2549,7 +2550,7 @@ struct UnigramPruner {
 
     bool refine(PruneTarget target, size_t rounds = 1) {
         const double total = refresh_scores(trie, keep, id_node);
-        const auto [need, budget] = target.share(keep.size(), total, rounds);
+        const auto [need, budget] = target.share(keep.size(), total - double(padded_bytes), rounds);
         const auto selected = correction.empty() && !std::isfinite(budget)
             ? select_exact(need, deletion_costs(total))
             : solve_prune(trie, id_node, keep, deletion_costs(total), need, budget, workers);
@@ -2784,11 +2785,15 @@ struct AnyGramConfig {
 };
 
 // [7.3] Probe growth and prune with a fixed vocabulary snapshot
-static void apply_counts(PieceCounts& vocab, const std::vector<uint64_t>& counts) {
+// Byte floors survive redistribution. Include them in scores, but not the token budget.
+static size_t apply_counts(PieceCounts& vocab, const std::vector<uint64_t>& counts) {
+    size_t padded = 0;
     for (size_t w = 0; w < vocab.size(); ++w) {
-        const bool byte = vocab[w].first.size() == 1;
-        vocab[w].second = byte ? std::max<uint64_t>(1, counts[w]) : counts[w];
+        const bool pad = vocab[w].first.size() == 1 && !counts[w];
+        vocab[w].second = counts[w] + pad;
+        padded += pad;
     }
+    return padded;
 }
 
 struct Pruner {
@@ -2818,10 +2823,11 @@ struct Pruner {
         return true;
     }
 
-    void unigram_prune(PieceCounts& vocab, PruneTarget target, Progress* prog = nullptr,
-                       const std::vector<double>* phi = nullptr) const {
+    void unigram_prune(PieceCounts& vocab, PruneTarget target, size_t padded_bytes = 0,
+                       Progress* prog = nullptr, const std::vector<double>* phi = nullptr) const {
         AllowThreads gil;
         UnigramPruner pruner(std::move(vocab), corpus.workers, prog, phi);
+        pruner.padded_bytes = padded_bytes;
         pruner.prepare(max_len, SIZE_MAX);
         pruner.prune_to(target);
         vocab = std::move(pruner.keep);
@@ -2839,7 +2845,7 @@ struct Pruner {
             DoubleArrayTrie trie;
             if (!encode_stream(corpus, vocab, &stream, &counts, &trie)) return false;
             if (stream.lens.empty()) return true;
-            apply_counts(vocab, counts);
+            const size_t padded = apply_counts(vocab, counts);
             const double tokens = double(stream.tokens.size());
             if (remaining == 1 && tokens >= target.tokens && vocab.size() <= target.pieces) break;
 
@@ -2858,7 +2864,7 @@ struct Pruner {
                 trie.reset();
                 if (prog.enabled)
                     std::fprintf(stderr, "[Prune] any-gram scoring failed; falling back to unigram_prune\n");
-                unigram_prune(vocab, target, &prog);
+                unigram_prune(vocab, target, padded, &prog);
                 return true;
             }
 
@@ -3002,10 +3008,11 @@ struct TrainingPlan {
     bool export_from(const Pruner& pruner, PieceCounts snapshot, const std::vector<TrainingTier>& due) {
         if (ensure_unicode) strip_incomplete_utf8(snapshot);
         std::vector<double> phi;
+        size_t padded = 0;
         if (!pruner.ag.enabled()) {
             std::vector<uint64_t> counts;
             if (!unigram_loo(pruner.corpus, snapshot, counts, phi)) return false;
-            apply_counts(snapshot, counts);
+            padded = apply_counts(snapshot, counts);
         }
         for (size_t i = 0; i < due.size(); ++i) {
             const auto& tier = due[i];
@@ -3016,7 +3023,7 @@ struct TrainingPlan {
             if (pruner.ag.enabled()) {
                 if (!pruner.anygram_prune(result, target, prog)) return false;
             } else {
-                pruner.unigram_prune(result, target, &prog, &phi);
+                pruner.unigram_prune(result, target, padded, &prog, &phi);
             }
             prog.result = result.size();
         }

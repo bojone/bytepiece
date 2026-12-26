@@ -90,6 +90,12 @@ def test_first_order_constraints_and_loo():
     assert _comp(t1_c, docs) >= 2.45
     t1_byte = Trainer(min_compression=1.0, order=1).train(docs, workers=2, verbose=False)
     assert t1_byte.vocab_size >= 259 and t1_byte.decode(t1_byte.encode(docs[0])) == docs[0]
+    # Only real tokens consume the budget. Four bytes occur once and 252 have a count floor.
+    tiny = ['abab', 'cd', 'cd', 'efgh']
+    loose, tight = Trainer(max_vocab_size=300, min_compression=[1.0, 1.5], order=1).train(
+        tiny, workers=1, verbose=False)
+    assert len(loose.encode('abab')) == 4
+    assert len(tight.encode('abab')) == 2
     t1_empty = Trainer(min_compression=2.5, order=1).train(['', ''], workers=2, verbose=False)
     assert t1_empty.vocab_size == 259
     t1_conflict = Trainer(max_vocab_size=300, min_compression=99.0, order=1).train(docs[:40],
