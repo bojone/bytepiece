@@ -230,6 +230,22 @@ def test_high_order_training():
     p_str = _core.train(varied, [400], workers=4, cache_mb=0, verbose=False,
                         anygram_config=ag_cfg)[0]
     assert sorted(p_ram) == sorted(p_str), 'streaming high-order path must match RAM cache'
+    class CountedCorpus:
+        passes = 0
+
+        def __iter__(self):
+            self.passes += 1
+            yield from docs
+
+    one, many = CountedCorpus(), CountedCorpus()
+    caps = [650, 600, 700]
+    results = _core.train(many, caps, cache_mb=0, anygram_config=ag_cfg)
+    for i, cap in enumerate(caps):
+        single = _core.train(docs if i else one, [cap], cache_mb=0, anygram_config=ag_cfg)
+        assert sorted(results[i]) == sorted(single[0])
+    # These caps share both scoring rounds. Only the final recount may repeat.
+    assert many.passes <= one.passes + len(caps) - 1
+
     # Verify 3-byte single Han chars can be pruned down to target when corpus is pure Chinese.
     zh_only = [f'第{i}次测试中文生僻字覆盖率' + chr(0x4e00 + (i % 200)) * 2 for i in range(600)]
     t_zh = Trainer(max_vocab_size=320, order='inf', ensure_unicode=True).train(zh_only,
