@@ -45,7 +45,7 @@ def test_order_validation():
 def test_first_order_unchanged():
     docs = sample_corpus()
     t_default = Trainer(max_vocab_size=600).train(docs, workers=2, verbose=False)
-    t_ord1 = Trainer(max_vocab_size=600, order=1).train(docs, workers=2, verbose=False)
+    t_ord1 = Trainer(max_vocab_size=600, order=1, cache=False).train(docs, workers=2, verbose=False)
     assert t_default.to_bytes() == t_ord1.to_bytes()
     print('PASS 2. order=1 is identical to default Trainer')
 
@@ -137,6 +137,41 @@ def test_first_order_constraints_and_loo():
         'PASS 2b. order=1 min_compression, dual conflict & self-consistent Phi_LOO (1T==4T, DF=1)')
 
 
+def check_pruning_cache(docs):
+    import ctypes
+    from unittest.mock import patch
+    from any_gram._binding import get_lib
+
+    lib = get_lib()
+    delete = lib.ag_score_delete_words_ex
+    calls = []
+
+    @ctypes.CFUNCTYPE(delete.restype, *delete.argtypes)
+    def record(*args):
+        status = delete(*args)
+        calls.append((args[7], args[8], args[9], args[-1], status))
+        return status
+
+    def train(trainer):
+        calls.clear()
+        tok = trainer.train(docs, workers=2, verbose=False)
+        order = 0 if trainer.order == 'inf' else trainer.order
+        assert len(calls) == 2 and all(n > 0 for n, *_ in calls), calls
+        assert all(row[1:] == (order, 1., int(trainer.cache), 0) for row in calls), calls
+        return tok.to_bytes(), calls[0][0]
+
+    with patch.object(lib, 'ag_score_delete_words_ex', record):
+        for order in (2, 6, 'inf'):
+            trainer = Trainer(500, order=order)
+            assert trainer.cache is True
+            cached, candidates = train(trainer)
+            trainer.cache = False
+            base, other_candidates = train(trainer)
+            assert candidates == other_candidates and cached != base
+            assert train(Trainer(500, order=order, cache=True))[0] == cached
+    print('PASS 3b. both pruning rounds use the requested cache mode')
+
+
 def test_high_order_training():
     if importlib.util.find_spec('any_gram') is None:
         print('SKIP 3. any-gram not installed')
@@ -145,14 +180,15 @@ def test_high_order_training():
     docs = sample_corpus()
     orig_ver = any_gram.__version__
     try:
-        any_gram.__version__ = '0.1.2'
+        any_gram.__version__ = '0.1.3'
         Trainer(max_vocab_size=400, order='inf').train(docs, workers=2, verbose=False)
-        raise AssertionError('should reject any-gram < 0.1.3')
+        raise AssertionError('should reject any-gram < 0.2.0')
     except RuntimeError as e:
-        assert 'any-gram>=0.1.3' in str(e)
+        assert 'any-gram>=0.2.0' in str(e)
     finally:
         any_gram.__version__ = orig_ver
-    print('PASS 3a. outdated any-gram (<0.1.3) rejected with actionable error')
+    print('PASS 3a. outdated any-gram (<0.2.0) rejected with actionable error')
+    check_pruning_cache(docs[:120])
     probes = [docs[0], docs[1], docs[2], '未登录词🙂\x00\xff test']
     trainer = Trainer(max_vocab_size=800, special_tokens=['<|end|>'])
     for order in ('inf', 6, 2, 1):
@@ -224,7 +260,7 @@ def test_high_order_training():
 
     # 7. Streaming (cache_mb=0) parity and 3-byte UTF-8 single-char pruning coverage.
     from bytepiece import _core
-    ag_cfg = Trainer._build_anygram_config(order=0)
+    ag_cfg = Trainer(order='inf')._build_anygram_config(order=0)
     p_ram = _core.train(varied, [400], workers=4, cache_mb=64, verbose=False,
                         anygram_config=ag_cfg)[0]
     p_str = _core.train(varied, [400], workers=4, cache_mb=0, verbose=False,
@@ -237,12 +273,18 @@ def test_high_order_training():
                                                                                verbose=False)
     assert 256 + 3 <= t_zh.vocab_size <= 320
     # Verify invalid anygram_config and streaming exception propagation.
-    for bad_cfg in ((1, 1, 1, 1), (1, 1, 1, -1), (0, 1, 1, 0)):
+    for index, value in ((3, 1), (3, -1), (0, 0), (1, 0), (2, 0), (4, 0)):
+        bad_cfg = ag_cfg[:index] + (value,) + ag_cfg[index + 1:]
         try:
             _core.train(['hello world'] * 5, [300], anygram_config=bad_cfg)
             raise AssertionError(f'should reject anygram_config={bad_cfg!r}')
         except ValueError:
             pass
+    try:
+        _core.train(docs, [400], anygram_config=ag_cfg[:-1])
+        raise AssertionError('should reject the old five-field callback layout')
+    except TypeError:
+        pass
 
     class _FailOnPass:
 

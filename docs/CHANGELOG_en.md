@@ -2,6 +2,15 @@
 
 # Changelog
 
+## [1.0.2]
+
+### Higher-order pruning with a document-prefix cache
+
+- `Trainer` adds a boolean `cache` option, defaulting to `True`. With an integer `order` above 1 or `'inf'`, deletion scores can use frequencies and suffix matches from the observed document prefix. Set `cache=False` for the any-gram 0.2.0 base model. The default `order=1` uses the built-in unigram scorer.
+- Grow ranks merges by unigram gain. With `min_compression` alone, the higher-order stopping probe uses the base model at the requested order. `cache` applies to the subsequent higher-order Prune stage, which runs for up to two rounds. The resulting vocabulary works with existing tokenization, sampling and export APIs.
+- Higher-order training now requires `any-gram>=0.2.0`. Install with `pip install -U "bytepiece[high-order]"`. To reproduce the older baseline, use BytePiece 1.0.1 with any-gram 0.1.3.
+- The [evaluation script](../benchmarks/eval_high_order.py) reports base and cached BPB and split delta statistics for the same tokenization. The [benchmarks](benchmarks_en.md#21-higher-order-pruning) distinguish pruning settings from held-out scoring settings.
+
 ## [1.0.1] - 2026-12-22
 
 **Comprehensive C++/Python architecture refactoring, finer digit isolation, and unified `'inf'` limit parameters.** Version 1.0.1 reorganizes the native engine and Python pipeline around shared abstractions, generalizes `isolate_digits` to cap consecutive ASCII digits, standardizes unlimited bounds on `'inf'`, and fixes several training and batching edge cases.

@@ -1,8 +1,8 @@
-"""Optional high-order tokenizer diagnostics (requires any-gram>=0.1.3 and external corpora).
+"""Optional high-order tokenizer diagnostics (requires any-gram>=0.2.0 and external corpora).
 
 Evaluates a trained BytePiece tokenizer on three axes:
-1. BPB-n spectrum (default n = 1, 3, 6, inf) on held-out JSONL corpora via AnyGram(order='inf').
-2. Vocabulary fixed-point audit: residual negative LOO deletion-loss pieces on the training stream.
+1. Held-out BPB-n with and without the document-prefix cache (default n = 1, 3, 6, inf).
+2. Vocabulary audit: estimated negative LOO split deltas under each scoring mode.
 3. Boundary stability: F1 agreement between sampled segmentations (alpha > 0) and Viterbi decoding.
 
 Usage:
@@ -32,7 +32,7 @@ def iter_jsonl(path: Path, max_docs: int = 0):
             obj = json.loads(line)
             text = obj['text'] if isinstance(obj, dict) else obj
             if text:
-                yield text
+                yield unicodedata.normalize('NFC', text)
                 count += 1
                 if max_docs and count >= max_docs:
                     return
@@ -42,12 +42,17 @@ def encode_jsonl(tok: Tokenizer,
                  path: Path,
                  threads: int,
                  batch_size: int = 20000,
-                 max_docs: int = 0):
+                 max_docs: int = 0,
+                 seen: set | None = None):
     flats, lens, buf = [], [], []
     nbytes = 0
     for text in iter_jsonl(path, max_docs=max_docs):
+        if seen is not None:
+            if text in seen:
+                continue
+            seen.add(text)
         buf.append(text)
-        nbytes += len(unicodedata.normalize('NFC', text).encode('utf-8'))
+        nbytes += len(text.encode('utf-8'))
         if len(buf) >= batch_size:
             ids, offs = tok.encode_batch_flat(buf, num_threads=threads)
             flats.append(ids.view(np.uint32))
@@ -63,7 +68,7 @@ def encode_jsonl(tok: Tokenizer,
 
 
 def alternative_splits(tok: Tokenizer):
-    """Return [(w, (u_0, ..., u_{k-1}))] for each live multi-byte piece w, forbidding w itself."""
+    """Return single-token replacement rules, excluding each source from its own split."""
     p2i, scores, counts = {}, {}, {}
     for i in range(FIRST_PIECE_ID, tok.vocab_size):
         if tok.is_special_token_id(i):
@@ -99,8 +104,20 @@ def alternative_splits(tok: Tokenizer):
             seq.append(tid)
             cur = s
         if len(seq) >= 2:
-            splits.append((i, seq[::-1]))
+            splits.append(([i], seq[::-1]))
     return splits
+
+
+def audit_splits(lm, splits, cache):
+    loss = lm.delta_bits(splits, order='inf', loo=1, cache=cache)
+    negative = loss < 0
+    bottom = np.sort(loss)[:max(1, len(loss) // 20)]
+    return {
+        'candidates': len(loss),
+        'negative_frac': round(float(negative.mean()), 4) if len(loss) else 0.0,
+        'negative_mass_mbits': round(float(-loss[negative].sum()) / 1e6, 3),
+        'bottom5pct_sum_mbits': round(float(bottom.sum()) / 1e6, 3),
+    }
 
 
 def boundary_f1(tok: Tokenizer,
@@ -143,7 +160,9 @@ def main():
                     type=int,
                     default=0,
                     help='Optional cap for quick smoke runs')
-    ap.add_argument('--audit', action='store_true', help='Run LOO deletion-loss fixed-point audit')
+    ap.add_argument('--dedup-eval', action='store_true',
+                    help='Count each distinct NFC document once across the evaluation files')
+    ap.add_argument('--audit', action='store_true', help='Estimate LOO split deltas in both modes')
     ap.add_argument('--stability-docs',
                     type=int,
                     default=0,
@@ -161,64 +180,49 @@ def main():
     if not eval_files:
         raise FileNotFoundError(f'no eval_*.jsonl found in {eval_dir}')
 
-    tr_f, tr_l, _ = encode_jsonl(tok, Path(args.train), args.threads, max_docs=args.max_train_docs)
-    evs = {
-        p.stem: encode_jsonl(tok, p, args.threads, max_docs=args.max_train_docs)
-        for p in eval_files
-    }
-    lm = AnyGram(order='inf', n_threads=args.threads).fit((tr_f, tr_l),
-                                                          vocab_size=tok.vocab_size,
-                                                          compact=False)
-
-    tot_bytes = tot_tokens = 0
-    tot_bits = {o: 0.0 for o in orders}
+    tr_f, tr_l, train_bytes = encode_jsonl(tok, Path(args.train), args.threads,
+                                          max_docs=args.max_train_docs)
+    if not len(tr_f) or not orders:
+        ap.error('training data and orders must be nonempty')
+    seen = set() if args.dedup_eval else None
     domains = {}
-    for name, (ef, el, nb) in evs.items():
-        tot_bytes += nb
-        tot_tokens += len(ef)
-        domains[name] = {
-            'bytes': nb,
-            'tokens': int(len(ef)),
-            'btok': round(nb / max(len(ef), 1), 4),
-            'bpb': {}
-        }
-        for o in orders:
-            bits, _ = lm.score((ef, el), order=o, loo=-1.0)
-            tot_bits[o] += bits
-            domains[name]['bpb'][str(o)] = round(bits / max(nb, 1), 4)
-
     result = {
-        'model': str(args.model),
+        'model': args.model,
         'vocab_size': tok.vocab_size,
-        'btok': round(tot_bytes / max(tot_tokens, 1), 4),
-        'bpb': {
-            str(o): round(tot_bits[o] / max(tot_bytes, 1), 4)
-            for o in orders
-        },
+        'train_bytes': train_bytes,
+        'train_tokens': len(tr_f),
+        'train_btok': train_bytes / len(tr_f),
         'domains': domains,
     }
+    totals = {'bpb': np.zeros(len(orders)), 'bpb_cache': np.zeros(len(orders))}
 
-    if args.audit:
-        splits = alternative_splits(tok)
-        if splits:
-            lg, rg, _ = lm.score_delete_words((tr_f, tr_l), splits, order='inf', loo=1.0)
-            loss = -(lg + rg)
-            neg = loss < 0
-            bot5 = np.argsort(loss)[:max(1, len(loss) // 20)]
-            result['fixed_point_audit'] = {
-                'candidates': len(splits),
-                'negative_frac': round(float(neg.mean()), 4),
-                'negative_mass_mbits': round(float(-loss[neg].sum()) / 1e6, 3),
-                'bottom5pct_sum_mbits': round(float(loss[bot5].sum()) / 1e6, 3),
-            }
-        else:
-            result['fixed_point_audit'] = {
-                'candidates': 0,
-                'negative_frac': 0.0,
-                'negative_mass_mbits': 0.0,
-                'bottom5pct_sum_mbits': 0.0,
-            }
-    lm.free()
+    def per_byte(bits, size):
+        return {str(o): float(value) / size for o, value in zip(orders, bits)}
+
+    with AnyGram(n_threads=args.threads) as lm:
+        lm.fit((tr_f, tr_l), vocab_size=tok.vocab_size)
+        del tr_f, tr_l
+        for path in eval_files:
+            ids, lengths, size = encode_jsonl(tok, path, args.threads, seen=seen)
+            if not size:
+                continue
+            row = {'bytes': size, 'tokens': len(ids), 'btok': size / len(ids)}
+            for key, total in totals.items():
+                bits = lm.bits((ids, lengths), order=orders, loo=-1, cache=key == 'bpb_cache')
+                row[key] = per_byte(bits, size)
+                total += bits
+            domains[path.stem] = row
+        if not domains:
+            ap.error('evaluation data must be nonempty')
+        size = sum(row['bytes'] for row in domains.values())
+        count = sum(row['tokens'] for row in domains.values())
+        result.update(bytes=size, tokens=count, btok=size / count)
+        for key, total in totals.items():
+            result[key] = per_byte(total, size)
+        if args.audit:
+            splits = alternative_splits(tok)
+            result['fixed_point_audit'] = audit_splits(lm, splits, False)
+            result['fixed_point_audit_cache'] = audit_splits(lm, splits, True)
 
     if args.stability_docs > 0:
         stab = {}

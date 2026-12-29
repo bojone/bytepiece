@@ -125,7 +125,7 @@ std::reverse(out.begin() + old_size, out.end());
 
 `Trainer.train()` 校验参数后调用 `_core.train`。C++ 先执行 Grow，再执行 Prune，返回词片与频数。Python 用 `_number_pieces` 为普通词片分配 ID，跳过预留位置，直接构造 `Tokenizer`。设置 `verbose=True` 时，`Progress` 将各步骤耗时写入 `stderr`。
 
-![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
+![BytePiece Grow-and-Prune 训练流程：一阶生长与可选的高阶缓存剪枝](assets/architecture.svg)
 
 ### 1. Grow · 读取语料与统计字节对
 
@@ -171,7 +171,7 @@ std::reverse(out.begin() + old_size, out.end());
 | 入口 | 输入 | 如何估计删除代价 |
 | :--- | :--- | :--- |
 | `unigram_prune` | 词频和留一修正量 | 对替代切分计算一阶熵损。 |
-| `anygram_prune` | 各文档的 token 序列 | 用 `any-gram` 估计替换及后继上下文的损失变化。 |
+| `anygram_prune` | 各文档的 token 序列 | 用 any-gram 的基座或带缓存模型评估拆分对整份训练语料的影响。 |
 
 两个评分器都按当前词片 ID 写入 `DeletionCost`。`loss` 表示拆分后的损失减去原损失，一阶用 nat，高阶用 bit。`extra_tokens` 表示单独拆开这个词片增加的 token 数。单字节词片的代价始终为正无穷。
 
@@ -204,13 +204,16 @@ $$
 <details>
 <summary>高阶：替代切分和 C 接口</summary>
 
-`Trainer(order=2)` 及更高阶（含 `'inf'`）通过 `trainer.py` 的 `_build_anygram_config()` 接入 `any-gram>=0.1.3`。`Pruner::probe` 调用 `ag_score_loo` 评估整份语料，`Pruner::anygram_prune` 则需要每个候选的收益。两者都由 `AnyGramConfig::train` 调用 `ag_fit_trainer`，模型句柄离开作用域时自动调用 `ag_free`。
+高阶训练（`order >= 2` 或 `'inf'`）通过 [`Trainer._build_anygram_config`](../bytepiece/trainer.py) 获取 `any-gram>=0.2.0` 的原生函数指针。`AnyGramConfig::train` 调用 `ag_fit_trainer` 拟合当前分词结果，模型句柄离开作用域时自动调用 `ag_free`。无穷阶在 C 接口中编码为 `0`。
+
+- **生长停止探针**：只设 `min_compression` 时，`Pruner::probe` 调用 `ag_score_loo`，计算指定阶数下基座的文档级留一总代价。
+- **剪枝**：`Pruner::anygram_prune` 调用 `ag_score_delete_words_ex`。最后一个参数 `options` 取 `1`（默认，开启文档前缀缓存）或 `0`（仅基座），由 `Trainer.cache` 决定。语料读取缓冲区 `CorpusCache` 的容量由 `cache_mb` 控制。
 
 高阶剪枝至多执行两轮。每一轮依次完成以下步骤：
 
 1. **重新分词**。`encode_stream` 按文档顺序生成 `(tokens, lens)` 并同步计数。`apply_counts` 为单字节保留至少一次计数，`refresh_scores` 在原 Trie 上更新分数。
 2. **生成替代切分**。`SplitBatch` 并行计算多字节词片的最优替代切分，再按词片 ID 打包。批次中第 `i` 个候选的原 ID 是 `words[i]`，子词为 `pieces[offsets[i]:offsets[i+1]]`。
-3. **收益转代价**。`ag_score_delete_words` 在 `loo=1` 下返回左右收益与出现次数。`AnyGramConfig::deletions` 把两项收益相加取负，写回原 ID 对应的 `DeletionCost`。若拆成 $`k`$ 段，出现 $`c`$ 次，则增加 $`(k-1)c`$ 个 token。
+3. **收益转代价**。`ag_score_delete_words_ex` 在 `loo=1` 下返回每条拆分的收益与词频。0.2.0 将总收益写入 `left`，将 `right` 置零。`AnyGramConfig::deletions` 按 `-(left[i] + right[i])` 还原改写后减改写前的比特差，写入原 ID 对应的 `DeletionCost`。若拆成 $`k`$ 段，出现 $`c`$ 次，则增加 $`(k-1)c`$ 个 token。
 4. **按预算删词**。零频多字节词片先抵扣删除名额。`PruneTarget::share` 算出本轮的名额和预算，再交给 `solve_prune` 选择删除集合。最后一次删除后重新统计词频，再用 `unigram_prune` 清理死词。若高阶拟合或删词评分失败，剪枝回退到一阶；读取语料时的异常直接传回 Python。
 
 </details>

@@ -9,7 +9,7 @@ Run the test runner from the repository root. Each suite runs in a separate proc
 Install the current package and optional test dependencies, then run from the **repository root**:
 
 ```bash
-pip install . "any-gram>=0.1.3" sentencepiece protobuf tokenizers transformers jinja2
+pip install ".[high-order]" sentencepiece protobuf tokenizers transformers jinja2
 python tests/run_all.py                  # run all 12 test suites
 python tests/run_all.py test_full_api.py # run a specific suite
 ```
@@ -29,7 +29,7 @@ To check only the docs, run `python tests/run_all.py test_docs.py run_guide_exam
 
 | Script | Coverage |
 | :--- | :--- |
-| [`test_high_order.py`](test_high_order.py) | Check pruning orders, compression, multiple outputs, and determinism. |
+| [`test_high_order.py`](test_high_order.py) | Check the pruning cache flag, native calls, compression constraints, multiple outputs and determinism. |
 | [`test_audit_round2.py`](test_audit_round2.py) | Compare Grow-and-Prune against Python and check batch boundaries. |
 | [`test_sampling.py`](test_sampling.py) | Check sampling distributions, seeds, and extreme parameters. |
 
@@ -55,7 +55,7 @@ To check only the docs, run `python tests/run_all.py test_docs.py run_guide_exam
 
 | Script | Coverage |
 | :--- | :--- |
-| `test_high_order.py` | **8 high-order & compression-constraint suites (`Trainer(order=..., min_compression=...)`)** (`order` validation, bit-exact `order=1` parity, finite/`'inf'` training, cross-thread determinism, multi-tier export, document-order invariance, streaming parity & multi-segment $`k \ge 3`$ UTF-8 splits, fixed `min_compression` auto-vocab & dual constraints) |
+| `test_high_order.py` | Check binary parity at order 1. At orders 2, 6 and unbounded, record order, exclusion, cache and return status for both calls to `ag_score_delete_words_ex`. Compare defaults with explicit `cache=True`, then switch to `False` on a reused trainer. Also cover multiple outputs, streaming, thread counts, compression and dual constraints. |
 | `test_all_params.py` | **Full parameter matrix** (trainer reuse, type checks, ASCII digit chunks, `drop_dead`, RAM/`pread`/streaming parity, boundary values, and invalid-input checks) |
 | `test_full_api.py` | **35 API test groups** (Trainer returning Tokenizer directly, Tokenizer loading/saving/serialization, NumPy zero-copy decode & C++ char-offset fast paths, batching/offsets/truncation/padding/tensors, ecosystem export) |
 | `test_innovations.py` | Special-token ID collision guards & atomic rollback, actionable batch error locations, orthogonal `atomic × special` flags, training-time ID reservation, `{% generation %}` assistant masks, template-cache isolation/sandbox/pickle/concurrency, 6-state UTF-8 valid-prefix merge gating & lossless raw-byte roundtrip |
@@ -93,11 +93,11 @@ The script builds the C++ extension with `-fsanitize=address,undefined` in a tem
 ## 4. Benchmarks & External Large-File Workspace
 
 - [`run_benchmark.py`](../benchmarks/run_benchmark.py) compares training and tokenization on public corpora. See [Benchmarks](../docs/benchmarks_en.md) for reproduction commands.
-- [`eval_high_order.py`](../benchmarks/eval_high_order.py) evaluates BPB-n on held-out JSONL data. This command also checks vocabulary and segmentation stability.
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) fits `any-gram>=0.2.0` once per tokenizer and reports held-out BPB for the base (`bpb`) and cached (`bpb_cache`) models. `--audit` estimates split deltas in both modes with `delta_bits()`. `--dedup-eval` deduplicates evaluation documents by NFC text. Prepare disjoint training and evaluation sets in advance.
 
 ```bash
 python benchmarks/eval_high_order.py --model model.bpk \
-    --train train.jsonl --eval-dir eval/ --audit --stability-docs 200
+    --train train.jsonl --eval-dir eval/ --dedup-eval --audit --stability-docs 200
 ```
 
 Set `BYTEPIECE_WORK` to use a different data directory. Without cached data, tests use built-in samples or skip checks that require external corpora.

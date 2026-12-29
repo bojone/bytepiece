@@ -17,7 +17,7 @@ pip install -U bytepiece
 
 | 用途 | 安装命令 |
 | :--- | :--- |
-| 高阶剪枝 | `pip install "any-gram>=0.1.3"` |
+| 高阶剪枝 | `pip install -U "bytepiece[high-order]"`（包含 `any-gram>=0.2.0`） |
 | Jinja 对话模板 | `pip install jinja2` |
 | Hugging Face JSON | `pip install tokenizers` |
 | Transformers 适配器 | `pip install transformers` |
@@ -85,7 +85,7 @@ class JsonlCorpus:
 
 ### 2. 核心参数
 
-先决定要限制什么，再选择剪枝的语言模型。训练目标可以写成：
+`max_vocab_size` 和 `min_compression` 决定训练预算，`order` 和 `cache` 决定剪枝时如何估计预测代价。训练目标可写为：
 
 $$
 \min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
@@ -95,7 +95,8 @@ $`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ �
 
 | 参数 | 对应量 | 作用 |
 | :--- | :--- | :--- |
-| `order` | $`n`$ | 默认 `1`。可指定更大的正整数或 `'inf'`，改变剪枝时衡量预测难度的方式。 |
+| `order` | $`n`$ | 默认 `1`，使用内置的一阶留一评分。指定大于 1 的整数或 `'inf'` 时使用 any-gram。 |
+| `cache` | — | 默认 `True`。高阶剪枝使用文档前缀缓存；设为 `False` 使用同一版本的基座。`order=1` 时此项不起作用。 |
 | `max_vocab_size` | $`K`$ | 词表上限，包含内置和预留符号。实际词表可以更小。 |
 | `min_compression` | $`C`$ | 训练集上 B/Tok 的下限，须为不小于 1 的有限数。留出集不受此约束。 |
 
@@ -113,14 +114,14 @@ $`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ �
 | `isolate_digits` | `0` | `0` 无约束。正整数 `k` 将 ASCII 数字 `0`–`9` 与非数字分开，每个数字词片至多含 `k` 位；`'inf'` 将两者分开，数字词长仅受 `max_piece_length` 限制。 |
 | `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode |
 | `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `workers` | `1` | C++ 工作线程数（共享内存，结果与线程数完全无关、严格确定） |
+| `workers` | `1` | C++ 工作线程数。高阶评分中的浮点归约顺序可能影响临界候选的排名。 |
 | `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
 
-`workers` 与 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。复用同一个训练器时，每次 `train()` 都按当前的 `max_piece_length`、`isolate_digits` 和 `order` 训练。
+`workers` 和 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。复用训练器时，每次 `train()` 都会重新读取和检查 `max_piece_length`、`isolate_digits`、`order` 和 `cache`。
 
 **数字分块与留一法。** 以 `abc12345def` 为例，`isolate_digits=1` 得到 `abc / 1 / 2 / 3 / 4 / 5 / def`；`2` 和 `'inf'` 都得到 `abc / 12345 / def`。每个数字块或非数字块在留一法（LOO）中各算一篇文档。设为 `2` 时，算法在数字块内自行学习切分位置，每个词片最多两位。
 
-`max_piece_length`、`isolate_digits` 和 `order` 只接受符合范围的整数或字符串 `'inf'`。布尔值、浮点数（含 `math.inf`）和 `None` 均会触发 `ValueError`。
+`max_piece_length`、`isolate_digits` 和 `order` 只接受符合范围的整数或字符串 `'inf'`。`cache` 只接受布尔值 `True` 或 `False`。传入其他值会触发 `ValueError`。
 
 ### 3. 训练期预留特殊符号 ID
 
@@ -144,7 +145,9 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 ### 4. 选择剪枝阶数与训练预算
 
-高阶训练需安装 `any-gram>=0.1.3`。以下两种配置都以无穷阶预测为目标，区别在于限制词表大小还是限制训练集的 token 数。
+高阶剪枝需要 `any-gram>=0.2.0`。在 Linux 或 macOS 上首次使用时，any-gram 会调用本机的 C++17 编译器构建内核。用 `pip install -U "bytepiece[high-order]"` 安装；在源码目录可用 `pip install ".[high-order]"`。
+
+`Trainer(order='inf')` 默认按带文档前缀缓存的无穷阶模型评估删词。留一时，基座从训练统计中扣除当前文档。缓存仍可使用本篇已读部分的词频和后缀匹配结果；先预测再更新，换篇时清空。要单独评估基座，可设置 `cache=False`。
 
 ```python
 from bytepiece import Trainer
@@ -158,13 +161,18 @@ corpus = [
 trainer = Trainer(max_vocab_size=300, order='inf')
 tokenizer = trainer.train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
-# 只指定训练压缩率下限，让训练器选择词表大小。
+base = Trainer(max_vocab_size=300, order='inf', cache=False)
+tok_base = base.train(corpus, workers=4, verbose=False)
+assert tok_base.decode(tok_base.encode('今天天气不错')) == '今天天气不错'
+
 trainer = Trainer(min_compression=2.0, order='inf')
 tok_c = trainer.train(corpus, workers=4, verbose=False)
 assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-两个模型都返回标准的 `Tokenizer`。分词和采样不依赖 `any-gram`。
+三种配置都用一阶合并收益生长词表。只设 `min_compression` 时，达到压缩率下限后，用指定阶数的基座留一代价判断何时停止生长。`cache` 仅影响随后至多两轮的高阶删词评分。它与训练器为减少语料重读而使用的内存缓存相互独立。
+
+各次训练都返回标准 `Tokenizer`。`.bpk` 保存最终词表，分词、采样和解码只使用 BytePiece。训练时的缓存开关和评测语言模型的缓存开关可以分别设置，见[高阶剪枝对照](benchmarks.md#21-高阶语言模型剪枝)。
 
 ### 5. 从外部词频表导入
 

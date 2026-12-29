@@ -125,7 +125,7 @@ When `alpha >= 0`, `SamplePath` maintains the log-partition via `logsumexp` and 
 
 `Trainer.train()` validates inputs and calls `_core.train`. C++ runs Grow and Prune, returning pieces and counts. Python uses `_number_pieces` to assign ordinary IDs around the reserved ones and constructs a `Tokenizer` directly. With `verbose=True`, `Progress` reports stage timings to `stderr`.
 
-![BytePiece 1.0.0 Unified Any-Order Grow-and-Prune Architecture](assets/architecture_en.svg)
+![BytePiece Grow-and-Prune: unigram growth and optional higher-order pruning with a prefix cache](assets/architecture_en.svg)
 
 ### 1. Grow · Input and byte-pair counts
 
@@ -171,7 +171,7 @@ Once the final tier reaches its threshold, `Final Sync` refreshes token frequenc
 | Entry point | Input | Deletion cost |
 | :--- | :--- | :--- |
 | `unigram_prune` | Counts and LOO corrections | Compute first-order loss for each replacement. |
-| `anygram_prune` | Token sequences by document | Use `any-gram` to estimate changes for the split and its following context. |
+| `anygram_prune` | Token sequences by document | Estimate corpus-wide split costs with the any-gram base model or its cached counterpart. |
 
 Both scorers write a `DeletionCost` for each vocabulary ID. `loss` is the loss after the split minus the original loss, in nats for unigrams or bits for higher orders. `extra_tokens` is the token increase for that split alone. Single bytes always have infinite deletion cost.
 
@@ -204,13 +204,16 @@ $$
 <details>
 <summary>Higher orders: replacements and C interface</summary>
 
-At order 2 and above, including `'inf'`, `_build_anygram_config()` in `trainer.py` connects the trainer to `any-gram>=0.1.3`. `Pruner::probe` calls `ag_score_loo` for the whole corpus, while `Pruner::anygram_prune` needs a gain per candidate. Both use `AnyGramConfig::train` to call `ag_fit_trainer`. The handle calls `ag_free` automatically when it goes out of scope.
+For higher orders (`order >= 2` or `'inf'`), [`Trainer._build_anygram_config`](../bytepiece/trainer.py) retrieves native function pointers from `any-gram>=0.2.0`. `AnyGramConfig::train` calls `ag_fit_trainer` to fit the current tokenization. The handle calls `ag_free` when it goes out of scope. The C interface represents unbounded order as `0`.
+
+- **Growth stopping probe:** when only `min_compression` is set, `Pruner::probe` calls `ag_score_loo` to measure the base model’s total leave-one-document-out cost at the requested order.
+- **Pruning:** `Pruner::anygram_prune` calls `ag_score_delete_words_ex`. `Trainer.cache` determines the last argument, `options`: `1` enables the document-prefix cache (default), and `0` uses only the base. The separate `cache_mb` setting controls the capacity of `CorpusCache` for reading the corpus.
 
 Higher-order pruning runs for at most two rounds. Each round has four steps:
 
 1. **Re-tokenize**. `encode_stream` produces `(tokens, lens)` in document order while counting tokens. `apply_counts` keeps at least one count for each byte. `refresh_scores` updates scores in the existing trie.
 2. **Find alternative splits**. `SplitBatch` computes replacements for multi-byte pieces in parallel, then packs them in ID order. Candidate `i` has original ID `words[i]` and replacement `pieces[offsets[i]:offsets[i+1]]`.
-3. **Convert gains to costs**. `ag_score_delete_words` returns left and right gains and occurrence counts with `loo=1`. `AnyGramConfig::deletions` negates the sum of the gains and writes the `DeletionCost` at the original ID. Splitting $`c`$ occurrences into $`k`$ pieces each adds $`(k-1)c`$ tokens.
+3. **Convert gains to costs**. `ag_score_delete_words_ex` returns split gains and occurrence counts at `loo=1`. Version 0.2.0 writes the total gain to `left` and zero to `right`. `AnyGramConfig::deletions` computes `-(left[i] + right[i])` to obtain the change in bits (after minus before) and stores it in the `DeletionCost` for the original ID. Splitting $`c`$ occurrences into $`k`$ pieces each adds $`(k-1)c`$ tokens.
 4. **Apply the budgets**. Unused multi-byte pieces count toward the deletion quota. `PruneTarget::share` computes this round’s quota and token budget for `solve_prune`. After the last deletion, refresh counts and run `unigram_prune` to remove dead pieces. If higher-order fitting or deletion scoring fails, pruning falls back to unigrams. Corpus read errors propagate to Python.
 
 </details>

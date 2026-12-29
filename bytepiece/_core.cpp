@@ -2746,7 +2746,7 @@ struct AnyGramConfig {
     using FitFn = void* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int32_t, double, double, int, int);
     using DeleteFn = int (*)(void*, const uint32_t*, const uint32_t*, size_t, const uint32_t*,
                              const uint32_t*, const uint32_t*, size_t, int32_t, double, int,
-                             double*, double*, uint64_t*);
+                             double*, double*, uint64_t*, int);
     using ScoreLooFn = double (*)(void*, const uint32_t*, const uint32_t*, size_t, int32_t, double, int, double*);
     using FreeFn = void (*)(void*);
 
@@ -2755,8 +2755,9 @@ struct AnyGramConfig {
     ScoreLooFn score_loo = nullptr;
     FreeFn free_fn = nullptr;
     int order = 0;  // 0 = inf, >= 2 = finite n-gram order
+    int cache = 0;
 
-    bool enabled() const { return fit && del && free_fn; }
+    bool enabled() const { return fit && del && free_fn && score_loo; }
 
     std::unique_ptr<void, FreeFn> train(const TokenStream& data, size_t size, int workers) const {
         return {fit(data.tokens.data(), data.lens.data(), data.lens.size(), uint32_t(size),
@@ -2771,7 +2772,7 @@ struct AnyGramConfig {
         auto model = train(data, costs.size(), workers);
         if (!model || del(model.get(), data.tokens.data(), data.lens.data(), data.lens.size(),
                           batch.words.data(), batch.pieces.data(), batch.offsets.data(), n, order, 1.0,
-                          workers, left.data(), right.data(), counts.data()) != 0) return false;
+                          workers, left.data(), right.data(), counts.data(), cache) != 0) return false;
 
         // Any-Gram reports gains (old minus new) in batch order. The solver expects
         // loss increments (new minus old) indexed by vocabulary ID.
@@ -2804,7 +2805,6 @@ struct Pruner {
             return unigram_loo(corpus, vocab, counts, phi, &loss);
         }
         loss = std::numeric_limits<double>::infinity();
-        if (!ag.score_loo) return true;
         TokenStream stream;
         if (!encode_stream(corpus, vocab, &stream)) return false;
         if (stream.lens.empty()) return true;
@@ -3645,7 +3645,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     AnyGramConfig ag;
     if (ag_obj && ag_obj != Py_None) {
         unsigned long long fp = 0, dp = 0, xp = 0, sp = 0;
-        if (!PyArg_ParseTuple(ag_obj, "KKK|iK:anygram_config", &fp, &dp, &xp, &ag.order, &sp))
+        if (!PyArg_ParseTuple(ag_obj, "KKKiKp:anygram_config", &fp, &dp, &xp, &ag.order, &sp, &ag.cache))
             return nullptr;
         if (ag.order < 0 || ag.order == 1)
             return py_err(PyExc_ValueError, "anygram_config order must be 0 ('inf') or >= 2");

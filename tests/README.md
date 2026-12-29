@@ -9,7 +9,7 @@
 先安装当前源码包及可选测试依赖，然后在**仓库根目录**执行：
 
 ```bash
-pip install . "any-gram>=0.1.3" sentencepiece protobuf tokenizers transformers jinja2
+pip install ".[high-order]" sentencepiece protobuf tokenizers transformers jinja2
 python tests/run_all.py                  # 运行全部 12 套测试
 python tests/run_all.py test_full_api.py # 运行指定测试
 ```
@@ -29,7 +29,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
-| [`test_high_order.py`](test_high_order.py) | 验证剪枝阶数、压缩率约束、多档训练与线程确定性。 |
+| [`test_high_order.py`](test_high_order.py) | 检查高阶剪枝的缓存开关、原生调用、压缩率约束、多档训练与线程确定性。 |
 | [`test_audit_round2.py`](test_audit_round2.py) | 将 Grow-and-Prune 与 Python 参考实现对照，检查边界与批处理。 |
 | [`test_sampling.py`](test_sampling.py) | 核对完美采样分布、随机种子与极端参数。 |
 
@@ -55,7 +55,7 @@ python tests/run_all.py test_full_api.py # 运行指定测试
 
 | 脚本 | 覆盖内容 |
 | :--- | :--- |
-| `test_high_order.py` | **高阶训练与压缩率约束（`Trainer(order=..., min_compression=...)`）8 组专项测试**（`order` 参数校验、`order=1` 逐位一致、有限阶/`'inf'` 训练、跨线程确定性、多档导出、文档排序不变性、流式与多字节 UTF-8 $`k \ge 3`$ 拆分、固定 `min_compression` 自动定词表与双约束） |
+| `test_high_order.py` | 一阶训练的二进制一致性；在二阶、六阶和无穷阶实训中记录两轮 `ag_score_delete_words_ex` 的阶数、留一设置、缓存开关与返回码；对比默认值和显式 `cache=True`，检查复用训练器切换到 `False` 的结果。另测多档、流式、跨线程、压缩率和双约束。 |
 | `test_all_params.py` | **全参数矩阵**（训练器复用、参数类型校验、ASCII 数字分块、`drop_dead` 开关、RAM/`pread`/流式三路一致、边界值与非法输入校验） |
 | `test_full_api.py` | **35 组 API 测试**（Trainer 直接产出 Tokenizer、Tokenizer 加载/保存/序列化、NumPy 零拷贝解码与 C++ 字符偏移快速通道、批量/Offset/截断/Padding/张量、生态导出） |
 | `test_innovations.py` | 特殊符号 ID 冲突保护与原子回滚、可定位批量报错、`atomic × special` 正交属性、训练期 ID 预留、`{% generation %}` 掩码、模板编译缓存的隔离/沙箱/pickle/并发测试、6 态 UTF-8 合法前缀合并门控与原始字节无损往返 |
@@ -93,11 +93,11 @@ bash tests/sanitizers/run_sanitizers.sh
 ## 4. 性能基准与外部大文件工作区
 
 - [`run_benchmark.py`](../benchmarks/run_benchmark.py) 比较公开语料上的训练与分词性能，复现命令见[性能基准](../docs/benchmarks.md)。
-- [`eval_high_order.py`](../benchmarks/eval_high_order.py) 用独立的 JSONL 语料评测 BPB-n。下面的命令还会检查词表与切分边界的稳定性。
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) 对一份词表拟合一次 `any-gram>=0.2.0`，同时报告基座（`bpb`）和开启缓存（`bpb_cache`）的留出 BPB。`--audit` 用 `delta_bits()` 分别估计两种模式的拆分增量。`--dedup-eval` 按 NFC 文本对评测文档去重，训练集和留出集须事先分开。
 
 ```bash
 python benchmarks/eval_high_order.py --model model.bpk \
-    --train train.jsonl --eval-dir eval/ --audit --stability-docs 200
+    --train train.jsonl --eval-dir eval/ --dedup-eval --audit --stability-docs 200
 ```
 
 用 `BYTEPIECE_WORK` 指定外部工作区。没有本地缓存时，相关测试会改用内置样本，或跳过依赖外部语料的检查。

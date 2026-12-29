@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/bytepiece/"><img src="https://img.shields.io/badge/PyPI-v1.0.1-0D9488?style=flat-square&labelColor=334155" alt="PyPI v1.0.1"/></a>
+  <a href="https://pypi.org/project/bytepiece/"><img src="https://img.shields.io/badge/PyPI-v1.0.2-0D9488?style=flat-square&labelColor=334155" alt="PyPI v1.0.2"/></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.8%2B-D97706?style=flat-square&labelColor=334155" alt="Python 3.8+"/></a>
   <a href="https://github.com/bojone/bytepiece/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-64748B?style=flat-square&labelColor=334155" alt="Apache-2.0"/></a>
 </p>
@@ -51,12 +51,12 @@ assert tok.decode(ids) == '今天天气不错'
 ['今天', '天气', '不错']
 ```
 
-Prefer to skip training? [Download a vocabulary](https://github.com/bojone/bytepiece/blob/main/models/README_en.md) or see the [user guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) for training, tokenization, and storage examples.
+[Pretrained vocabularies](https://github.com/bojone/bytepiece/blob/main/models/README_en.md) are available. See the [user guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) for training, tokenization and storage examples.
 
 ## Key features
 
 - **Training budgets.** `max_vocab_size` caps vocabulary size. `min_compression` sets a minimum average number of bytes per token on the training corpus. Use either or both.
-- **Context-aware pruning.** The default is `order=1`. Use `order=6` or `'inf'` to account for preceding tokens when choosing pieces. Higher orders need [`any-gram>=0.1.3`](https://github.com/bojone/any-gram) only during training. Inference uses the same Unigram decoder.
+- **Higher-order pruning.** The default is `order=1`. Higher orders use [any-gram](https://github.com/bojone/any-gram) to score deletions, with the document-prefix cache enabled by default. Set `cache=False` for the base model alone.
 - **Deterministic tokenization and perfect sampling.** Choose the most probable segmentation by default, or set `alpha >= 0` to sample from all valid segmentations. A fixed seed gives reproducible results across thread counts.
 - **Batching and integration.** Use threaded NumPy batches, streaming decoding, special tokens, FIM and chat templates, or export to Hugging Face and SentencePiece.
 
@@ -64,32 +64,35 @@ Prefer to skip training? [Download a vocabulary](https://github.com/bojone/bytep
 
 **Grow-and-Prune** starts with all 256 individual bytes and learns the vocabulary in two steps:
 
-1. **Grow.** Apply Viterbi tokenization with the current vocabulary, then merge a batch of adjacent pieces selected by the change in entropy.
-2. **Prune.** Estimate the cost of splitting each piece with document-level leave-one-out scoring. Prune by deletion loss and budget. A long string repeated in just one document may not generalize.
+1. **Grow.** Tokenize with the current vocabulary using Viterbi, then merge a batch of adjacent pieces ranked by unigram gain.
+2. **Prune.** Estimate the cost of splitting each piece by leaving out one document at a time. Select deletions by prediction cost and budget. Higher-order pruning runs for up to two rounds, each with fresh tokenization and counts.
 
-The final vocabulary can be smaller than the cap. At inference time the tokenizer finds the most probable path through the text or samples a path according to its probability.
+Higher-order training requires `any-gram>=0.2.0`. On Linux or macOS, install a C++17 compiler and run `pip install -U "bytepiece[high-order]"`. For example, `Trainer(max_vocab_size=64000, order='inf')` prunes with the cached unbounded-order model. The cache uses only the observed document prefix and resets at document boundaries.
+
+The final vocabulary can be smaller than the cap. After training, tokenization and sampling use only the exported Unigram vocabulary.
 
 [Mathematical derivation](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) · [Implementation](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md)
 
 ## Performance
 
-### What changes with the pruning order?
+### Pruning and held-out prediction cost
 
-We trained on 900 MB of Chinese, English, and code with a 64,000-token cap and 32 threads. **B/Tok** measures bytes per token; higher means shorter sequences. **BPB-n** measures the bits per original byte needed to predict held-out text with an order-n language model; lower means easier prediction.
+Training used 900 MB of Chinese, English and code, a 64,000-token cap and 16 threads. The first row uses unigram pruning. The other three use unbounded-order pruning: BytePiece 1.0.1 with the earlier base, then 1.0.2 with the new base and with caching. Each vocabulary was evaluated at unbounded order with any-gram 0.2.0 on the same 24 MB held-out set. **Rows select pruning; the last two columns select scoring.**
 
-| `order` | Actual vocab | Training | Peak RAM | B/Tok ↑ | BPB-6 ↓ | BPB-∞ ↓ |
+| Pruning | Vocab | Time (s) | Peak (GiB) | Held-out B/Tok | Base BPB ↓ | + Cache BPB ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `1` | 63,999 | **23.04 s** | **1.96 GB** | **4.985** | 1.7203 | 1.7074 |
-| `6` | 38,776 | 76.39 s | 8.52 GB | 3.712 | **1.6423** | 1.6217 |
-| `'inf'` | 29,188 | 79.66 s | 9.47 GB | 3.170 | 1.6505 | **1.6082** |
+| Unigram | 63,999 | 31.25 | 1.84 | 5.1724 | 1.571255 | 1.253233 |
+| 0.1.3 Base | 29,188 | 108.88 | 9.28 | 3.1775 | 1.473590 | 1.169013 |
+| 0.2.0 Base | 15,833 | 154.94 | 9.25 | 2.5752 | **1.467741** | 1.169774 |
+| 0.2.0 + Cache | 30,349 | 181.67 | 7.76 | 3.1002 | 1.474727 | **1.167396** |
 
-`order='inf'` lowered BPB-∞ by **5.81%** but produced longer token sequences. To control sequence length instead, try `Trainer(min_compression=4.0, order='inf')`. On the same training data it learned 35,467 tokens, reaching 4.048 B/Tok on training data and 3.878 on held-out text.
+Higher B/Tok means shorter sequences; lower BPB means lower prediction cost. Compared with 0.2.0 base pruning, cached pruning produced **16.94% fewer held-out tokens** and reduced cached BPB from 1.169774 to 1.167396. For base BPB, `cache=False` gave the lowest score in this comparison.
 
-![Compression vs. High-Order BPB-∞ Trade-off (900 MB Cross-Library)](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pareto_bpb_compression.svg)
+![Bits saved per 1,000 bytes relative to pruning with the earlier base at three training sizes](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pruning_comparison.svg)
 
 ### Training and encoding speed
 
-On the 96 MB open corpus with a 50k vocabulary target, default BytePiece training took **3.96 seconds** on 32 threads and peaked at **640 MB**. Encoding rates below are single-thread measurements.
+In the BytePiece 1.0.0 unigram benchmark, training on 96 MB with a 50k cap and 32 threads took **3.96 seconds** and peaked at **640 MB**. The chart reports single-thread encoding throughput.
 
 ![BytePiece 1.0.0 Training Efficiency and Encoding Throughput](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/performance_overview.svg)
 

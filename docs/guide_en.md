@@ -17,7 +17,7 @@ pip install -U bytepiece
 
 | Feature | Installation |
 | :--- | :--- |
-| Higher-order pruning | `pip install "any-gram>=0.1.3"` |
+| Higher-order pruning | `pip install -U "bytepiece[high-order]"` (includes `any-gram>=0.2.0`) |
 | Jinja chat templates | `pip install jinja2` |
 | Hugging Face JSON | `pip install tokenizers` |
 | Transformers adapter | `pip install transformers` |
@@ -85,7 +85,7 @@ class JsonlCorpus:
 
 ### 2. Core Parameters
 
-Choose a budget and a language model for pruning. The training objective is:
+`max_vocab_size` and `min_compression` set the training budget. `order` and `cache` select the scoring model for pruning. The training objective is:
 
 $$
 \min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
@@ -95,7 +95,8 @@ $`V`$ is the vocabulary, $`B`$ the number of UTF-8 bytes in the training text, a
 
 | Parameter | Symbol | Meaning |
 | :--- | :--- | :--- |
-| `order` | $`n`$ | Default `1`. A larger integer or `'inf'` changes how pruning evaluates prediction difficulty. |
+| `order` | $`n`$ | Default `1` uses the built-in unigram leave-one-out scorer. An integer above 1 or `'inf'` selects any-gram. |
+| `cache` | — | Default `True` enables the document-prefix cache for higher-order pruning. Set `False` for the base model of the same version. Ignored at `order=1`. |
 | `max_vocab_size` | $`K`$ | Vocabulary cap, including built-in and reserved tokens. The result can be smaller. |
 | `min_compression` | $`C`$ | Minimum training B/Tok. Use a finite number of at least 1. This does not constrain held-out text. |
 
@@ -113,14 +114,14 @@ For example, `max_vocab_size=[32000, 64000]` with `min_compression=[3.5, 4.0]` y
 | `isolate_digits` | `0` | `0` imposes no constraint. A positive integer `k` separates ASCII digits `0`–`9` from other characters and caps each digit piece at `k` digits. `'inf'` keeps them separate with only `max_piece_length` limiting piece length. |
 | `ensure_unicode` | `True` | When `True`, guarantees every multi-byte piece decodes as valid standalone Unicode (no broken half-characters) |
 | `special_tokens` | `None` | Special tokens reserved during training (see below) |
-| `workers` | `1` | Number of shared-memory C++ worker threads (results are strictly deterministic and independent of thread count) |
+| `workers` | `1` | C++ worker threads. Floating-point reduction order in higher-order scoring can affect close rankings. |
 | `verbose` | `True` | When `True`, prints stage progress logs to `stderr` (each Grow round and Prune stage timings, plus one progress line every 30 s for long-running stages); `False` is completely silent |
 
-Pass `workers` and `verbose` to `train()` and the other arguments to `Trainer()`. When you reuse a trainer, each call to `train()` uses the current `max_piece_length`, `isolate_digits`, and `order`.
+Pass `workers` and `verbose` to `train()` and the other arguments to `Trainer()`. Each call to `train()` rereads and validates `max_piece_length`, `isolate_digits`, `order` and `cache`.
 
 **Digit chunks and leave-one-out scoring.** For `abc12345def`, `isolate_digits=1` yields `abc / 1 / 2 / 3 / 4 / 5 / def`. Both `2` and `'inf'` yield `abc / 12345 / def`. Leave-one-out (LOO) scoring treats each digit or non-digit chunk as a separate document. With `2`, the trainer learns where to split the digit run, allowing at most two digits per piece.
 
-`max_piece_length`, `isolate_digits`, and `order` accept only integers in the specified range or the string `'inf'`. Booleans, floats (including `math.inf`), and `None` raise `ValueError`.
+`max_piece_length`, `isolate_digits` and `order` accept integers in the specified range or the string `'inf'`. `cache` accepts only the booleans `True` and `False`. Invalid values raise `ValueError`.
 
 ### 3. Reserving Special Token IDs During Training
 
@@ -144,7 +145,9 @@ This has two benefits:
 
 ### 4. Choosing a pruning order and budget
 
-Higher orders require `any-gram>=0.1.3`. Both examples target unbounded prediction. One limits vocabulary size, the other the training token count.
+Higher-order pruning requires `any-gram>=0.2.0`. On Linux and macOS, any-gram builds its native core with a local C++17 compiler on first use. Install with `pip install -U "bytepiece[high-order]"` or run `pip install ".[high-order]"` from the source directory.
+
+`Trainer(order='inf')` scores deletions with the unbounded-order model and its document-prefix cache by default. Leave-one-out scoring removes the current document from the base counts. The cache can still use frequencies and suffix matches from the observed prefix. It updates after prediction and resets at each document boundary. Set `cache=False` to score with the base model alone.
 
 ```python
 from bytepiece import Trainer
@@ -158,13 +161,18 @@ corpus = [
 trainer = Trainer(max_vocab_size=300, order='inf')
 tokenizer = trainer.train(corpus, workers=4, verbose=False)
 assert tokenizer.decode(tokenizer.encode('今天天气不错')) == '今天天气不错'
-# Specify a compression floor instead of a vocabulary cap.
+base = Trainer(max_vocab_size=300, order='inf', cache=False)
+tok_base = base.train(corpus, workers=4, verbose=False)
+assert tok_base.decode(tok_base.encode('今天天气不错')) == '今天天气不错'
+
 trainer = Trainer(min_compression=2.0, order='inf')
 tok_c = trainer.train(corpus, workers=4, verbose=False)
 assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-Both calls return a standard `Tokenizer`. Neither inference nor sampling needs `any-gram`.
+All three configurations rank merges by unigram gain. With only `min_compression` set, once the compression target is reached the stopping probe uses the base leave-one-out cost at the requested order. `cache` affects only the subsequent higher-order deletion scores, for up to two pruning rounds. The trainer’s in-memory buffer for rereading the corpus is independent of this option.
+
+Each run returns a standard `Tokenizer`. The `.bpk` file stores the final vocabulary. Tokenization, sampling and decoding require only BytePiece. The pruning and evaluation cache settings can be chosen independently; see the [pruning comparison](benchmarks_en.md#21-higher-order-pruning).
 
 ### 5. Importing an External Frequency Dictionary
 

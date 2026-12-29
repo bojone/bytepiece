@@ -177,6 +177,11 @@ def test_trainer_params(tmp):
             tr = Trainer(500)
             setattr(tr, name, bad)
             raises(ValueError, lambda: tr.train(docs, verbose=False), f'Trainer revalidates {case}')
+    for bad in (0, 1, 'False', None):
+        raises(ValueError, lambda: Trainer(cache=bad), f'Trainer rejects cache={bad!r}')
+        tr = Trainer(500, order='inf')
+        tr.cache = bad
+        raises(ValueError, lambda: tr.train(docs, verbose=False), f'Trainer revalidates cache={bad!r}')
     for good_iso in (0, 1, 2, 'inf'):
         Trainer(isolate_digits=good_iso)
     ok("Trainer max_piece_length & isolate_digits validation (int or 'inf')")

@@ -59,7 +59,7 @@ $$
 
 **Grow** 先找出值得合并的相邻词片，**Prune** 再判断哪些合并在其他文档中仍然有用。前者沿用[最小熵合并准则](https://kexue.fm/archives/5476)，后者引入文档级留一法（LOO）。`order` 主要改变剪枝的评分方式，不改变最终分词器的结构。
 
-![BytePiece 1.0.0 全阶统一 Grow-and-Prune 训练架构](assets/architecture.svg)
+![BytePiece Grow-and-Prune 训练流程：一阶生长与可选的高阶缓存剪枝](assets/architecture.svg)
 
 | 记号 | 含义 |
 | :--- | :--- |
@@ -179,41 +179,39 @@ $$
 
 ### 3.4 Prune 阶段（高阶）：$`\text{BPB-}n`$ 与高阶 LOO 删词微扰
 
-#### 为什么需要高阶指标 $`\text{BPB-}n`$ 与 $`\text{BPB-}\infty`$
+#### 留出集预测代价
 
-**分词越短，就越容易预测吗？** B/Tok 只统计每个 token 平均覆盖多少字节，BPB-1 则看不考虑前文时的预测代价。要衡量前文对预测的帮助，需要将两种词表交给同一类条件语言模型来比较。
+B/Tok 衡量序列长度。BPB 衡量给定分词方案和预测模型时，每个原文字节的平均预测代价。比较两种词表时，应固定训练语料、留出集、语言模型版本、查询阶数和缓存设置。
 
-设分词器 $`\tau`$ 将每篇文档 $`d`$（原始 UTF-8 字节长度为 $`L_d`$）确定性地切分为 token 序列 $`(x_1, x_2, \dots, x_{T_d})`$。先用 $`\tau`$ 对训练集分词，在其 token 序列上拟合一个词级 $`n`$-gram 统计语言模型 $`P^{(n)}`$（BytePiece 采用 [`any-gram`](https://github.com/bojone/any-gram) 的 Shrinkage-MKN 模型——一种能对任意长度低频上下文做自动平滑回退的统计语言模型），再在留出测试集上计算每字节平均条件负对数似然（单位：bit/byte）：
+设分词器 $`\tau`$ 将留出文档 $`d`$ 的 $`L_d`$ 个字节切分为 $`T_d`$ 个 token。对训练文档使用同一分词器，拟合 [any-gram](https://github.com/bojone/any-gram) 的分层门控模型。用 $`a\in\lbrace 0,1\rbrace`$ 表示评测时是否启用文档前缀缓存，$`x_{d,\lt t}`$ 为该篇第 $`t`$ 个 token 之前的前缀。留出集的 BPB 为
 
 $$
-\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 P^{(n)}\big(x_t \mid x_{\max(1,\thinspace t - n + 1) : t - 1}\big)
+\mathrm{BPB}_{n,a}(\tau) = -\frac{1}{\sum_d L_d}\sum_d\sum_{t=1}^{T_d}\log_2 P_{n,a}(x_{d,t}\mid x_{d,\lt t}).
 $$
 
-这一指标有三条核心性质：
-- **跨分词器公平可比**：分母是原始 UTF-8 字节总数 $`\sum_d L_d`$ 而非 token 数，因此不同词表大小、不同算法（Unigram / BPE / 纯字节级）的得分处于同一尺度，越低越好；
-- **从 1 阶到无穷阶的统一谱系**：$`n = 1`$ 时退化为忽略上下文的传统 1 阶交叉熵 $`\text{BPB-1}`$；$`n \ge 2`$ 利用最长 $`n - 1`$ 个前文 token 的条件依赖；$`n = \infty`$（$`\text{BPB-}\infty`$）则利用文档内全部可用前文，作为轻量、可复现的下游 LLM 探针；
-- **揭示 1 阶与高阶的优化分歧**：1 阶模型为了减少独立预测步数，倾向把较长短语直接粘成一个低频整词；而在有限训练语料下，这些过度粘连的长词会割裂子词间的上下文共享，反而推高留出集的条件交叉熵 $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$。
+- **基座**（$`a=0`$）。一阶使用平滑词频；有限阶 $`n`$ 最多使用前 $`n-1`$ 个 token 作为上文；无穷阶使用所有能匹配的后缀。各阶共用一次拟合得到的后缀索引和门控。
+- **基座与文档前缀缓存**（$`a=1`$）。模型先按篇内词频调整基座的预测，高阶时再利用篇内匹配后缀的后继计数。篇内词频覆盖整个已读前缀。先预测再更新，换篇时清空缓存。
 
-![900 MB 语料上 BPB-1 和 BPB-∞ 的排名对比](assets/bpb_rank_inversion.svg)
+训练和评测可分别选择缓存设置。固定分词器切换评测设置，衡量缓存对预测的贡献；固定评测设置切换分词器，衡量训练时的剪枝选择。见[高阶剪枝对照](benchmarks.md#21-高阶语言模型剪枝)。
 
 #### 高阶剪枝流程
 
-当用户指定 `order=n`（正整数 $`n \ge 2`$ 或 `'inf'`）时，BytePiece 保持 **1 阶 $`1.5\times`$ Grow 阶段完全不变**，仅在 Prune 阶段将 1 阶文档级 LOO 删词代价自然推广为高阶 $`n`$-gram 文档级 LOO 删词一阶微扰：
+`order` 为大于 1 的整数或 `'inf'` 时，Grow 仍按一阶合并收益选择候选。只指定 `min_compression` 时，生长停止探针按指定阶数计算基座的留一代价。进入 Prune 后，`cache=True`（默认）选择带文档前缀缓存的模型，`cache=False` 选择基座。
 
-1. **全语料编码与后缀自动机建模**：用当前候选词表 $`V`$ 对全语料做确定性全局 Viterbi 编码得到文档级 token 序列，并在其上通过 `any-gram` 构建后缀自动机（SAM，一种在线性时间与线性空间内支持查询任意长度前文频次的数据结构）及全阶平滑折扣参数。
-2. **估计删除代价**。禁用整词 $`w`$，找出它的一阶最优替代切分 $`(u_1,\dots,u_k)`$。设 $`h_t`$ 是出现位置 $`t`$ 的前文，$`y_t`$ 是下一个词。记 $`\ell(x \mid h) = -\log_2 P_{\text{LOO}}^{(n)}(x \mid h)`$。删除代价包含两部分：替代词片自身的代价变化 $`L_t`$，以及后继词看到不同前文时的代价变化 $`R_t`$。只写出第一个后继词，得到
+**候选规则。** 每轮用当前词表对训练语料重新做 Viterbi 分词，得到按文档分组的 token 序列 $`D`$。对每个有正计数的多字节词片 $`w`$，禁用它本身，在剩余词表中求其字节串的一阶最优切分 $`u=(u_1,\dots,u_k)`$。将 $`D`$ 中所有 $`w`$ 换成 $`u`$，得到 $`D_w`$。每条候选都独立作用于同一个 $`D`$。
+
+**留一代价。** 设 $`p`$ 为在 $`D`$ 上校准的门控，$`a`$ 为剪枝时的缓存设置。对任意分词结果 $`X`$，$`P_{n,a}^{(-d)}`$ 使用从 $`X`$ 中扣除第 $`d`$ 篇后的全局计数。启用缓存时，还可使用该篇已经读到的前缀。固定门控时，拆分前后的比特差为
 
 $$
 \begin{aligned}
-L_t &= \sum_{j=1}^k \ell(u_j \mid h_t, u_{\lt j}) - \ell(w \mid h_t) \\
-R_t &= \ell(y_t \mid h_t, u_1,\dots,u_k) - \ell(y_t \mid h_t, w) \\
-\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) &\approx \sum_{t:\thinspace x_t = w} (L_t + R_t)
+\mathcal L_{n,a}(X;p) &= -\sum_d \sum_{t=1}^{|X_d|} \log_2 P_{n,a}^{(-d)}(X_{d,t}\mid X_{d,\lt t};p), \\
+\Delta_{\mathrm{fix}}(w) &= \mathcal L_{n,a}(D_w;p)-\mathcal L_{n,a}(D;p).
 \end{aligned}
 $$
 
-其中 $`u_{\lt j}`$ 是已经预测的替代词片。文档末尾没有后继词，$`R_t = 0`$。实际实现最多考虑 $`\min(8,n-1)`$ 个后继词。原切分与替代切分使用相同的留一扣减，详见 [any-gram 的删词微扰推导](https://github.com/bojone/any-gram/blob/main/docs/algorithm.md)第 6 节。
+**批量估计。** 对词表内拆分，有限阶评分可直接计算固定门控下的增量。无穷阶快速路径共享原语料打分，局部重算替换块和受影响的后续位置，估计全局计数变化和篇内历史变化的影响。即使某篇没有出现 $`w`$，其他篇的拆分仍可能改变预测它的全局统计。计算路径和近似误差见 [any-gram 替换微扰](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)。
 
-3. **分两轮剪枝**。若 $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) \lt 0`$，拆开这个词预计有助于降低交叉熵。每轮根据剩余预算选择待删词，再重新分词、更新计数。最后保留全部单字节并迭代去除死词。输出仍是标准 Unigram 词表。
+**预算与重分词。** 把返回的比特增量作为 $`\Delta\mathrm{NLL}^{(n)}_{\mathrm{del}}(w)`$，负值表示预计节省比特。每轮按 §3.5 选择一组词片删除，再用剩余词表重新切分语料并统计词频。高阶剪枝至多执行两轮，最后保留全部单字节并清理死词。推理时仍使用 Unigram 词表。
 
 ### 3.5 统一约束优化：词表上限与最小压缩率
 
@@ -260,7 +258,7 @@ $$
 \widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\thinspace C_w
 $$
 
-高阶剪枝分两轮。设第 $`r`$ 轮开始时还剩 $`m=2-r`$ 轮，按 $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$ 分配本轮目标。验收时检查 $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$。
+高阶剪枝每轮按剩余轮数 $`m`$（首轮为 2，次轮为 1）分配删除名额和 token 预算：$`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$。验收时检查 $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$。
 
 > 上面的单调性证明适用于未取整的线性子问题。实现按百万分之一的精度比较代价，用嵌套拆分估计值检查预算。重新切分整篇文档时，词片边界也可能移动，因此这一步给出局部估计，全语料增量以重新分词为准。
 

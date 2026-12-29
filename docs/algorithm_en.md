@@ -59,7 +59,7 @@ Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows ba
 
 **Grow** identifies adjacent pieces worth merging. **Prune** asks which merges remain useful in other documents. The first step uses the [minimum-entropy merge criterion](https://kexue.fm/archives/5476); the second uses document-level leave-one-out (LOO) scoring. `order` changes how pruning is scored, not the structure of the resulting tokenizer.
 
-![BytePiece 1.0.0 Unified Any-Order Grow-and-Prune Architecture](assets/architecture_en.svg)
+![BytePiece Grow-and-Prune: unigram growth and optional higher-order pruning with a prefix cache](assets/architecture_en.svg)
 
 | Symbol | Meaning |
 | :--- | :--- |
@@ -179,41 +179,39 @@ All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. Whil
 
 ### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & High-Order LOO Perturbation
 
-#### Why Higher-Order $`\text{BPB-}n`$ and $`\text{BPB-}\infty`$ Matter
+#### Held-out prediction cost
 
-**Are shorter sequences easier to predict?** B/Tok measures how many bytes a token covers. BPB-1 measures prediction cost without context. To see how context affects prediction, compare the vocabularies using the same family of conditional language models.
+Bytes per token measures sequence length. BPB measures the average prediction cost per original byte for a given tokenizer and language model. To compare vocabularies, hold the training corpus, held-out set, language model version, query order and cache setting fixed.
 
-Let tokenizer $`\tau`$ deterministically segment each document $`d`$ (of raw UTF-8 byte length $`L_d`$) into tokens $`(x_1, x_2, \dots, x_{T_d})`$. After tokenizing the training corpus with $`\tau`$ and fitting a token-level $`n`$-gram statistical language model $`P^{(n)}`$ via [`any-gram`](https://github.com/bojone/any-gram)'s Shrinkage-MKN model (a statistical language model that smoothly backs off across arbitrary-length low-frequency contexts), $`\text{BPB-}n`$ measures average held-out conditional negative log-likelihood per byte (in bits/byte):
+Let $`\tau`$ segment the $`L_d`$ bytes of held-out document $`d`$ into $`T_d`$ tokens. Apply the same tokenizer to the training documents and fit the [any-gram](https://github.com/bojone/any-gram) hierarchical gated model. Write $`a\in\lbrace 0,1\rbrace`$ for the evaluation cache setting and $`x_{d,\lt t}`$ for the prefix before token $`t`$ in that document. Held-out BPB is
 
 $$
-\text{BPB-}n(\tau) = -\frac{1}{\sum_{d} L_d} \sum_{d} \sum_{t=1}^{T_d} \log_2 P^{(n)}\big(x_t \mid x_{\max(1,\thinspace t - n + 1) : t - 1}\big)
+\mathrm{BPB}_{n,a}(\tau) = -\frac{1}{\sum_d L_d}\sum_d\sum_{t=1}^{T_d}\log_2 P_{n,a}(x_{d,t}\mid x_{d,\lt t}).
 $$
 
-Three properties make $`\text{BPB-}n`$ a principled probe:
-- **Tokenizer-agnostic comparability**: Because the denominator is raw UTF-8 bytes $`\sum_d L_d`$ rather than token count, scores are directly comparable across vocabulary sizes and algorithms (Unigram, BPE, byte-level); lower is better.
-- **Unified spectrum from 1st to infinite order**: $`n = 1`$ recovers context-free $`\text{BPB-1}`$; $`n \ge 2`$ conditions on up to $`n - 1`$ preceding tokens; $`n = \infty`$ ($`\text{BPB-}\infty`$) uses all in-document context as a fast, reproducible proxy for autoregressive LLMs.
-- **Exposes the 1st-order vs. high-order trade-off**: A 1st-order model favors gluing phrases into long rare pieces to reduce independent steps; on finite corpora, such overly specific pieces fragment shared subword context and actually worsen held-out conditional $`\text{BPB-}n`$ / $`\text{BPB-}\infty`$.
+- **Base** ($`a=0`$). The unigram uses smoothed frequencies. Finite order $`n`$ uses at most $`n-1`$ previous tokens as context; unbounded order uses all matching suffixes. One fit provides the index and gates for all orders.
+- **Base and document-prefix cache** ($`a=1`$). The model adjusts the base prediction with frequencies from the entire observed prefix. Higher orders also use successor counts for matching suffixes in that document. The cache updates after prediction and resets at document boundaries.
 
-![BPB-1 and BPB-∞ rankings on 900 MB](assets/bpb_rank_inversion.svg)
+Pruning and evaluation can use different cache settings. Varying the evaluator with a fixed tokenizer measures the predictive effect of caching. Varying the tokenizer with a fixed evaluator measures the effect of pruning. See the [pruning comparison](benchmarks_en.md#21-higher-order-pruning).
 
 #### High-Order Pruning Procedure
 
-When `order=n` (an integer $`n \ge 2`$ or `'inf'`) is specified, BytePiece keeps the **exact same fast 1st-order $`1.5\times`$ Grow phase**, and naturally generalizes the 1st-order document-level LOO deletion loss to first-order perturbation of document-level LOO $`n`$-gram NLL:
+For an integer `order` above 1 or `'inf'`, Grow still ranks candidate merges by unigram gain. With only `min_compression` set, the growth stopping probe measures the base leave-one-out cost at the requested order. During Prune, `cache=True` (default) selects the model with the document-prefix cache and `cache=False` selects the base.
 
-1. **Full-corpus encoding & suffix automaton modeling**: The current candidate vocabulary $`V`$ deterministically Viterbi-encodes the full corpus into document-level token sequences, on which `any-gram` builds a lossless suffix automaton (SAM—a linear-time, linear-space data structure supporting exact frequency queries for any context length) and all-order smoothing discounts.
-2. **Estimate deletion cost.** Disable piece $`w`$ and find its best Unigram replacement $`(u_1,\dots,u_k)`$. At each occurrence $`t`$, let $`h_t`$ be the prefix and $`y_t`$ the next token. Write $`\ell(x \mid h) = -\log_2 P_{\text{LOO}}^{(n)}(x \mid h)`$. Splitting changes both the cost of the replacement itself ($`L_t`$) and the prediction cost of the following tokens ($`R_t`$). Showing only the first follower gives
+**Candidate rules.** Each round tokenizes the training corpus by Viterbi with the current vocabulary, yielding document token sequences $`D`$. For each multi-byte piece $`w`$ with positive count, exclude it and find the best Unigram segmentation $`u=(u_1,\dots,u_k)`$ of its bytes with the remaining pieces. Replacing every occurrence of $`w`$ in $`D`$ with $`u`$ yields $`D_w`$. Each candidate acts independently on the same $`D`$.
+
+**Leave-one-out cost.** Let $`p`$ be the gates calibrated on $`D`$ and $`a`$ the pruning cache setting. For a tokenization $`X`$, $`P_{n,a}^{(-d)}`$ uses global counts from $`X`$ after excluding document $`d`$. If enabled, the cache also uses the observed prefix of that document. At fixed gates, the change in bits is
 
 $$
 \begin{aligned}
-L_t &= \sum_{j=1}^k \ell(u_j \mid h_t, u_{\lt j}) - \ell(w \mid h_t) \\
-R_t &= \ell(y_t \mid h_t, u_1,\dots,u_k) - \ell(y_t \mid h_t, w) \\
-\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w) &\approx \sum_{t:\thinspace x_t = w} (L_t + R_t)
+\mathcal L_{n,a}(X;p) &= -\sum_d \sum_{t=1}^{|X_d|} \log_2 P_{n,a}^{(-d)}(X_{d,t}\mid X_{d,\lt t};p), \\
+\Delta_{\mathrm{fix}}(w) &= \mathcal L_{n,a}(D_w;p)-\mathcal L_{n,a}(D;p).
 \end{aligned}
 $$
 
-Here $`u_{\lt j}`$ denotes the preceding replacement pieces. At the document end, $`R_t = 0`$. The implementation considers up to $`\min(8,n-1)`$ followers. Both segmentations use the same leave-one-out deduction. See [any-gram](https://github.com/bojone/any-gram/blob/main/docs/algorithm_en.md), Section 6.
+**Batch estimation.** For in-vocabulary splits, finite-order scoring can compute the fixed-gate delta directly. The unbounded-order fast path shares the original corpus scores, recomputes the replacement block and affected following positions locally, and estimates the effects of changes in global counts and document histories. Even a document without $`w`$ can see different global counts after edits elsewhere. See [any-gram replacement perturbation](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md) for evaluation paths and approximation errors.
 
-3. **Prune in two rounds.** A negative $`\Delta\mathrm{NLL}^{(n)}_{\text{del}}(w)`$ suggests that splitting a piece will reduce cross-entropy. Each round selects deletions under the remaining budget, re-tokenizes, and refreshes counts. Finally remove dead pieces iteratively while retaining every single byte. The result is a standard Unigram vocabulary.
+**Budget and re-tokenization.** The returned bit delta supplies $`\Delta\mathrm{NLL}^{(n)}_{\mathrm{del}}(w)`$. Negative values indicate expected savings. Each round selects a set of deletions under §3.5, then re-tokenizes the corpus and updates frequencies. Higher-order pruning runs for at most two rounds, followed by dead-piece removal with all individual bytes retained. Inference uses the resulting Unigram vocabulary.
 
 ### 3.5 Unified Constrained Optimization: Vocabulary Cap & Minimum Compression
 
@@ -260,7 +258,7 @@ $$
 \widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\thinspace C_w
 $$
 
-Higher-order pruning takes two rounds. With $`m=2-r`$ rounds left at the start of round $`r`$, allocate $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$. The acceptance check is $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$.
+In higher-order pruning, let $`m`$ be the number of rounds left (2 in the first round, 1 in the second). Allocate $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$ and check $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$.
 
 > The monotonicity proof applies to the unrounded linear subproblem. The implementation rounds costs to the nearest millionth and checks the budget using the nested-split estimate. Piece boundaries can move during full-document decoding, so the actual token increase is measured by re-tokenizing the corpus.
 
