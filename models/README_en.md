@@ -1,8 +1,23 @@
-[Home](../README_en.md) · [Guide](../docs/guide_en.md) · [Algorithm](../docs/algorithm_en.md) · [Code](../docs/implementation_en.md) · [Benchmarks](../docs/benchmarks_en.md) · **Models** · [Changelog](../docs/CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](README.md)
+[Home](../README_en.md) · [Guide](../docs/guide_en.md) · [Algorithm](../docs/algorithm_en.md) · [Implementation](../docs/implementation_en.md) · [Benchmarks](../docs/benchmarks_en.md) · **Models** · [Changelog](../docs/CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](README.md)
 
 # Pretrained models
 
-Download a ZIP archive, extract the JSON file, and load it directly with `Tokenizer`. This example uses the [base 80k model](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_80k.zip):
+This catalog contains 28 pretrained BytePiece vocabularies in 4 families. **For an existing downstream model, check the vocabulary and special token IDs used during training.** Two 80k vocabularies can assign different IDs to the same piece. For a new task, choose a corpus and segmentation policy first, then a vocabulary size.
+
+## Choosing a vocabulary
+
+| Use case | Family | Available sizes | Segmentation |
+| :--- | :--- | :--- | :--- |
+| Chinese and English text | [Base](#base) | 80k, 160k | A single piece can contain several digits. |
+| Chinese, English, and code | [Plus](#plus) | 40k, 80k, 160k, 240k, 320k | Choose digit isolation (`id`) and UTF-8 boundary constraints on multibyte pieces (`eu`) independently. |
+| Primarily Chinese text | [Chinese](#chinese) | 40k, 80k, 160k, 240k, 320k | Trained on Chinese text from WuDao, with both `id` and `eu` at every size. |
+| Conventional Chinese word boundaries | [Jieba](#jieba-compatible) | 410k | BytePiece selects a segmentation using a vocabulary built from the jieba dictionary and counts. |
+
+The size in each filename is nominal. The **actual vocabulary size** in each download table is `tok.vocab_size` immediately after loading, including the three built-in symbols `0=<pad>`, `1=<bos>`, and `2=<eos>`. When sizing a downstream model’s embedding table, read `tok.vocab_size` after registering any additional tokens.
+
+## Loading and verifying a vocabulary
+
+The examples use BytePiece 1.0.2 (see [installation instructions](../docs/guide_en.md#1-installation-and-quickstart)). Follow the download link for your chosen size, extract the ZIP archive, and pass the path of the `.json` file with the same stem to `Tokenizer`. For the [Base 80k model](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_80k.zip), run this example in the directory containing `bytepiece_80k.json`:
 
 ```python
 from bytepiece import Tokenizer
@@ -13,24 +28,35 @@ ids = tok.encode(text)
 assert tok.decode(ids) == text
 ```
 
-[Base](#base) · [Plus](#plus) · [Chinese](#chinese) · [Jieba](#jieba-compatible)
+**Check the vocabulary and segmentation.** Expect `tok.vocab_size` to be `79896` and `ids` to be `[37037, 40950, 36144, 7518]`, corresponding to `今天 / 天气 / 不错 / 。`. BytePiece normalizes `str` input to NFC before encoding it as UTF-8. This example is already in NFC. For other text, compare the decoded string with the normalized input. Use `tok.ids_to_pieces(ids)` to inspect the byte boundaries. See [Guide §3.1](../docs/guide_en.md#31-pieces-ids-and-text).
 
-B/Tok is the average number of bytes per token. Higher values mean shorter sequences. Compare within a family because the corpora differ. Each JSON entry records an ID, readable piece, and raw count. Legacy `.model` files also load directly.
+**Check the file format.** In these JSON files, each entry occupies one line. The key is the Base64 encoding of the piece’s bytes, and the value is `[ID, readable text, raw count]`. Ordinary piece IDs start at 3, so the 79,893 entries in Base 80k plus the 3 built-in symbols give 79,896 IDs. Use the key to recover the exact bytes.
+
+**Load an older model or save a binary copy.** Since 0.9.0, the archives in this directory have used the `.json` extension for their contents. `Tokenizer` also recognizes legacy BytePiece `.model` files by content. For repeated loading, use `tok.save('bytepiece_80k.bpk')` to save the vocabulary with its prebuilt trie, then load it with `Tokenizer('bytepiece_80k.bpk')`. See [Guide §6.1](../docs/guide_en.md#61-three-ways-to-save-a-tokenizer).
+
+## Comparing B/Tok
+
+**B/Tok** is the average number of bytes per token. On the same text, higher B/Tok means fewer tokens. The example above has 21 UTF-8 bytes and 4 tokens, giving `21 / 4 = 5.25` B/Tok for that sentence. For multiple documents, keep normalization, document boundaries, and special token settings fixed. Use the default deterministic segmentation, omit `<bos>` and `<eos>`, and divide **total bytes by total tokens**.
+
+The tables retain the B/Tok figures reported when each family was released. “Chinese B/Tok” covers only the Chinese subset. Corpus mix and evaluation data affect the results, so start by comparing entries in the same column within a family. For example, the catalog reports 5.76 for Plus `eu` 240k. The same vocabulary yields 4.212 on the combined Chinese, English, and code held-out sets in [Benchmarks §4](../docs/benchmarks_en.md#4-pretrained-vocabularies). Compare candidates on the same sample of your target documents. To assess prediction cost as well, measure bits per byte (BPB, lower is better) under the same language model settings.
 
 ## Base
 
-Trained on 38 GB of mixed Chinese/English text (ZH:EN = 3:5):
+Both sizes were trained on 38 GB of Chinese and English text in a 3:5 ratio. To see whether you need the `id` constraint available in Plus, consider how Base 80k segments `A123B`: `A / 123 / B`.
 
-| Download | Actual vocab | B/Tok |
+| Download | Actual vocabulary size | B/Tok |
 | :--- | ---: | ---: |
 | [bytepiece_80k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_80k.zip) | 79,896 | 5.09 |
 | [bytepiece_160k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece_160k.zip) | 159,896 | 5.34 |
 
 ## Plus
 
-Trained on 185 GB of mixed corpora (ZH:EN:Code = 3:5:0.5):
+Plus was trained on 185 GB of Chinese text, English text, and code in a 3:5:0.5 ratio. Each size comes in four variants. The filename identifies the constraints built into the vocabulary. Load the corresponding JSON directly.
 
-`id` isolates decimal digits; `eu` requires each multi-byte piece to decode as valid Unicode on its own. Each cell shows the **actual vocabulary size (download link)** and B/Tok.
+- **`id`: isolate ASCII digits.** Each digit from `0` to `9` forms a separate piece. For example, Plus `id` + `eu` 80k segments `A123B` as `A / 1 / 2 / 3 / B`.
+- **`eu`: constrain the boundaries of multibyte pieces.** Every piece containing two or more bytes can be decoded independently as UTF-8. A single-byte piece can still represent part of a character, as the [Chinese example](#chinese) shows.
+
+Choose a size by row and constraints by column. The standard variant applies neither constraint. Each cell shows the **actual vocabulary size as a download link**, with B/Tok below it.
 
 | Target | Standard | `id` | `eu` | `id` + `eu` |
 | :--- | ---: | ---: | ---: | ---: |
@@ -42,9 +68,11 @@ Trained on 185 GB of mixed corpora (ZH:EN:Code = 3:5:0.5):
 
 ## Chinese
 
-Trained on ~200 GB of cleaned WuDao (Chinese) text:
+The Chinese family was trained on nearly 200 GB of cleaned Chinese text from WuDao. All five sizes use both `id` and `eu`. If your input frequently includes English or code, compare this family with Plus `id` + `eu` at the same size. Measure B/Tok separately for Chinese and mixed text.
 
-| Download | Actual vocab | Chinese B/Tok |
+**Check a single-byte boundary.** Chinese 80k encodes `é` as IDs `[198, 172]`, corresponding to the two single-byte pieces `b'\xc3'` and `b'\xa9'`. Only their concatenation decodes to `é`. To recover text, pass the whole sequence of IDs to `tok.decode(ids)`.
+
+| Download | Actual vocabulary size | Chinese B/Tok |
 | :--- | ---: | ---: |
 | [bytepiece.zh.id.eu.40k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.40k.zip) | 39,683 | 4.88 |
 | [bytepiece.zh.id.eu.80k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.zh.id.eu.80k.zip) | 79,363 | 5.34 |
@@ -54,13 +82,15 @@ Trained on ~200 GB of cleaned WuDao (Chinese) text:
 
 ## Jieba-Compatible
 
-Based on the [jieba](https://github.com/fxsjy/jieba) dictionary and counts, with punctuation, individual characters, and English from Plus `eu` 320k. Use it for conventional Chinese word boundaries. English and digits may differ from jieba.
+This vocabulary uses the [jieba](https://github.com/fxsjy/jieba) dictionary and counts, supplemented with punctuation, individual characters, English, and digits from Plus `eu` 320k. Loading the published vocabulary requires only BytePiece. BytePiece selects a path using piece scores, so word boundaries can differ from jieba’s, particularly in English text and numbers.
 
-| Download | Actual vocab | B/Tok | Chinese B/Tok |
+For example, this vocabulary segments the opening sentence as `今天天气 / 不错 / 。`, while Base 80k splits `今天` and `天气`. If your task requires specific word boundaries, check examples like this before comparing B/Tok.
+
+| Download | Actual vocabulary size | B/Tok | Chinese B/Tok |
 | :--- | ---: | ---: | ---: |
 | [bytepiece.jieba.410k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.jieba.410k.zip) | 409,629 | 2.87 | 4.43 |
 
-Single-thread Chinese segmentation (32–16,384 characters per input, HMM disabled in jieba):
+**Historical throughput.** The ranges below come from a single-threaded test on Chinese text with 32–16,384 characters per input and jieba’s hidden Markov model (HMM) disabled. The original record omits the software versions and hardware configuration. To estimate throughput for deployment, repeat the measurement on your target machine with a representative distribution of input lengths.
 
 | Implementation | Throughput (MB/s) |
 | :--- | ---: |
@@ -71,7 +101,9 @@ Single-thread Chinese segmentation (32–16,384 characters per input, HMM disabl
 <details>
 <summary>Convert the jieba dictionary</summary>
 
-Install `jieba` and extract [bytepiece.eu.plus.320k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.320k.zip) before running:
+To rebuild the vocabulary from a local dictionary, install `jieba`, download and extract [bytepiece.eu.plus.320k](https://raw.githubusercontent.com/bojone/bytepiece/main/models/bytepiece.eu.plus.320k.zip), and run the example in the directory containing `bytepiece.eu.plus.320k.json`. Use the `eu` variant because the code calls `decode()` on each multibyte piece individually.
+
+The script rescales jieba’s counts by the ratio of the counts for `的` in the two vocabularies, then adds pieces missing from the dictionary. `drop_dead=True` removes unused pieces and redistributes their counts. See [Guide §2.5](../docs/guide_en.md#25-importing-an-external-frequency-table).
 
 ```python
 import json
@@ -110,5 +142,7 @@ for k, v in pieces2.items():
 
 Tokenizer(pieces, drop_dead=True).save('bytepiece.jieba.410k.bpk')
 ```
+
+Load the result with `Tokenizer('bytepiece.jieba.410k.bpk')` and check `vocab_size` and the segmentation of the example sentence. The pieces and IDs in a rebuild depend on the local `dict.txt` and the pruning results. Use the ZIP in the table above if you need the published ID mapping.
 
 </details>

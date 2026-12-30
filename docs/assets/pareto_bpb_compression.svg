@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="516" viewBox="0 0 860 516" role="img" aria-labelledby="title desc">
   <title id="title">Compression and prediction · 900 MB</title>
-  <desc id="desc">The 64k BytePiece cap and the compression-only setting yield nearly identical positions at C = 4. The connecting line tracks nondominated settings among the points shown.</desc>
+  <desc id="desc">The dashed line connects all eight nondominated settings among the fifteen shown. At C = 4, the capped and uncapped BytePiece runs differ by 0.003 bytes per token and 0.0022 bits per byte.</desc>
   <style>
     text { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; fill: #324753; }
     .paper { fill: #f8fbfa; stroke: #d5e6e2; }
@@ -53,7 +53,7 @@
   <text class="note" x="780.0" y="427" text-anchor="middle">5.0</text>
   <text class="head" x="456" y="454" text-anchor="middle">Bytes per token →</text>
   <g class="bp" transform="translate(0 0)">
-    <polyline points="143.2,384.5 331.8,352.4 388.5,348.1 507.5,321.2 774.8,148.4" fill="none" stroke-width="2" stroke="currentColor" opacity=".55"/>
+    <polyline points="143.2,384.5 331.8,352.4 388.5,348.1 389.5,342.8 507.5,321.2 610.9,209.6 620.3,189.6 774.8,148.4" fill="none" stroke-width="2" stroke="#8296a3" stroke-dasharray="5 4"/>
   </g>
   <g class="bp" transform="translate(0 0)">
     <circle cx="774.8" cy="148.4" r="6" fill="currentColor"/>

@@ -2,11 +2,11 @@
 
 # BytePiece 使用指南
 
-[安装](#一安装与快速上手) · [训练](#二训练指南trainer) · [分词](#三分词与批处理tokenizer) · [特殊符号](#四特殊符号完全指南) · [下游管线](#五下游训练管线) · [保存与导出](#六模型保存与生态对接) · [API](#七公开-api-速查)
+[安装](#1-安装与快速上手) · [训练](#2-训练词表trainer) · [分词](#3-分词与批处理tokenizer) · [特殊符号](#4-特殊符号与注册词) · [下游管线](#5-下游训练管线) · [保存与导出](#6-保存加载与导出) · [API](#7-接口速查)
 
-## 一、安装与快速上手
+## 1. 安装与快速上手
 
-通过 pip 安装（Python 3.8+，运行时仅依赖 `numpy`；从源码安装仅需 C++17 编译器）：
+BytePiece 1.0.2 需要 Python 3.8 或更高版本。基本功能只依赖 `numpy`，用 pip 安装：
 
 ```bash
 pip install -U bytepiece
@@ -18,16 +18,16 @@ pip install -U bytepiece
 | 用途 | 安装命令 |
 | :--- | :--- |
 | 高阶剪枝 | `pip install -U "bytepiece[high-order]"`（包含 `any-gram>=0.2.0`） |
-| Jinja 对话模板 | `pip install jinja2` |
-| Hugging Face JSON | `pip install tokenizers` |
+| Jinja2 对话模板 | `pip install jinja2` |
+| 导出 Hugging Face JSON | `pip install tokenizers` |
 | Transformers 适配器 | `pip install transformers` |
-| SentencePiece 导出 | `pip install sentencepiece protobuf` |
+| 导出 SentencePiece 模型 | `pip install sentencepiece protobuf` |
 
-从源码安装：在仓库根目录执行 `pip install .`。使用 Python 函数作为对话模板时不需要 Jinja2。
+从源码安装时，请先准备 C++17 编译器，再在仓库根目录运行 `pip install .`。用 Python 函数编写对话模板时可省去 Jinja2。
 
 </details>
 
-最小训练与分词闭环：
+用 4 句话训练一个分词器，再用它编码新句子。`encode()` 返回 token ID，`decode()` 将 ID 序列还原为文本，`ids_to_pieces()` 列出每个 ID 对应的词片：
 
 ```python
 from bytepiece import Trainer
@@ -45,7 +45,7 @@ print(tokenizer.decode(ids))
 print([p.decode() for p in tokenizer.ids_to_pieces(ids)])
 ```
 
-输出（即便只有 4 句话，也能切出 `['今天', '天气', '不错']` 三个完整的词）：
+输出依次为 token ID、解码后的句子和 3 个词片的文本：
 
 ```text
 [264, 265, 263]
@@ -53,22 +53,24 @@ print([p.decode() for p in tokenizer.ids_to_pieces(ids)])
 ['今天', '天气', '不错']
 ```
 
-> 请用不同文档训练。重复同一批句子不会增加上下文的多样性，反而可能让模型把整句当成一个词。已有模型也可以[直接加载](../models/README.md)。
+> 训练时尽量选用上下文多样的文档。反复复制同一批句子只会增加频次，模型可能把整句学成一个词片。也可以[直接加载预训练模型](../models/README.md)。
 
 <details>
 <summary>从 0.9.x 升级到 1.0.0</summary>
 
-- **模型文件完全兼容**：`1.0.0` 可直接加载 `0.6.3`～`0.9.4` 的全部 `.model` / `.json` / `.bpk` 模型；`1.0.0` 保存的 `.bpk` / `.json` 亦可在 `0.9.4` 上加载并逐 token 一致，推理 API 无破坏性变更。
-- **两处参数调整**：`Trainer.train()` 移除了 `batch_size`（内部自动分块）；`Tokenizer(..., prune=True)` 更名为 `Tokenizer(..., drop_dead=True)`。
-- `order` 现在指剪枝时的语言模型阶数，与旧版 BNLM 的同名参数无关。1.0.0 默认使用文档级留一法，重新训练的结果可能与 0.9.4 不同。
+- **加载模型**：`1.0.0` 可直接加载 `0.6.3`～`0.9.4` 的 `.model`、`.json` 和 `.bpk` 文件。`0.9.4` 也可加载 `1.0.0` 保存的 `.bpk` 和 `.json` 文件，得到相同的 token ID 序列。推理 API 向后兼容。
+- **更新参数**：调用 `Trainer.train()` 时去掉 `batch_size`，训练器会自动分批。将 `Tokenizer(..., prune=True)` 改为 `Tokenizer(..., drop_dead=True)`。
+- **重新训练**：`order` 现在指定剪枝时的语言模型阶数，与旧版 BNLM 中的同名参数含义不同。`1.0.0` 默认采用文档级留一评分，训练结果可能与 `0.9.4` 不同。
 
 </details>
 
-## 二、训练指南（`Trainer`）
+## 2. 训练词表（`Trainer`）
 
-### 1. 语料格式：必须可重复迭代
+### 2.1 可重复迭代的语料
 
-每轮 Grow 都要读取整份语料。请传入列表，或像下面这样实现 `__iter__`，不要传一次性生成器。引擎会缓存归一化后的文本，超过 4 GB 时自动转用临时文件。
+`train()` 接受文档列表或其他可重复迭代的对象。每项是一篇文档：`str` 先做 NFC 归一化，再编码为 UTF-8；`bytes` 直接使用原始字节。默认情况下，词片可以跨空格和换行，不能跨文档。
+
+每轮 Grow 都要扫描整份语料。训练器先在内存中缓存处理后的字节，超过 4 GiB 时尝试转存到临时文件；若无法转存，就重新读取输入。因此每次迭代都应从头提供同一份语料。传入一次性生成器会触发 `TypeError`。下例中，`JsonlCorpus.__iter__()` 每次都重新打开文件，逐行取出 `text` 字段：
 
 ```python
 import json
@@ -83,49 +85,47 @@ class JsonlCorpus:
                 yield json.loads(line)['text']
 ```
 
-### 2. 核心参数
+### 2.2 训练预算与参数
 
-`max_vocab_size` 和 `min_compression` 决定训练预算，`order` 和 `cache` 决定剪枝时如何估计预测代价。训练目标可写为：
+先根据下游任务选预算。`max_vocab_size` 限制词表大小；`min_compression` 通过每个 token 平均覆盖的字节数（B/Tok）限制训练集的序列长度。设词表为 $`V`$，处理后的训练语料共 $`B`$ 字节，用该词表切出 $`T`$ 个 token。两项预算分别对应
 
 $$
-\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
+|V|\le K,\qquad \left(\frac{B}{T}\ge C\iff T\le\frac{B}{C}\right).
 $$
 
-$`V`$ 是词表，$`B`$ 是训练文本的 UTF-8 字节数，$`\text{tok}(V)`$ 是切出的 token 总数。训练时用文档级留一法（LOO）估计每字节交叉熵。
+例如，1,200 万字节的训练集要求至少 4 B/Tok，对应的目标是至多 300 万个 token。固定原文时，B/Tok 越大，序列越短。衡量预测难度则用每字节比特数（BPB），越低越好。剪枝时依据文档级留一统计估计删词代价，最终词表的泛化性能用独立留出集评测。
 
-| 参数 | 对应量 | 作用 |
+| 参数 | 记号 | 作用 |
 | :--- | :--- | :--- |
-| `order` | $`n`$ | 默认 `1`，使用内置的一阶留一评分。指定大于 1 的整数或 `'inf'` 时使用 any-gram。 |
-| `cache` | — | 默认 `True`。高阶剪枝使用文档前缀缓存；设为 `False` 使用同一版本的基座。`order=1` 时此项不起作用。 |
-| `max_vocab_size` | $`K`$ | 词表上限，包含内置和预留符号。实际词表可以更小。 |
-| `min_compression` | $`C`$ | 训练集上 B/Tok 的下限，须为不小于 1 的有限数。留出集不受此约束。 |
+| `max_vocab_size` | $`K`$ | 词表大小的上限，取正整数。内置和预留符号都计入预算，实际词表可以更小。 |
+| `min_compression` | $`C`$ | 训练集 B/Tok 的目标下限，取不小于 1 的有限数。相应的 token 预算为 $`B/C`$，只适用于训练集。 |
+| `order` | $`n`$ | 默认 `1`，使用内置的一阶留一评分。大于 1 的整数指定有限阶，`'inf'` 指定无穷阶，二者均用 any-gram 评分。 |
+| `cache` | — | 默认 `True`，高阶剪枝时启用文档前缀缓存；设为 `False` 时只用同一版本的基座。`order=1` 时此项不起作用。 |
 
-- **都不指定**：默认词表上限为 10,000。仅设 `min_compression` 时不套用这个默认值，仍受引擎上限 $`2^{20}-1`$ 约束。
-- **同时指定**：若无法兼顾两者，优先满足词表上限，再尽可能提高压缩率。词表至少需要 256 个单字节、3 个内置符号和全部预留符号。
-- **一次导出多档**：两个列表按位置配对，不做笛卡尔积。标量或单元素列表可与多档配合；否则两个列表必须等长。只要传入列表，返回值就是按输入顺序排列的 `list[Tokenizer]`。
+- **默认预算**：两项都省略时，词表上限为 10,000。只设 `min_compression` 时，由训练器确定词表大小，Grow 最多容纳 $`2^{20}-1`$ 个普通词片。
+- **预算冲突**：优先满足词表上限，再尽量达到 B/Tok 目标。即使上限过小，训练器也会保留 256 个单字节词片、3 个内置符号和全部预留符号。剪枝时估算的 token 增量可能有偏差，实际 B/Tok 以整篇重新分词为准。
+- **一次训练多档**：两项预算按位置配对。标量或单元素列表可复用于各档，否则两个列表必须等长。传入列表或元组时，即使只有一档，`train()` 也按输入顺序返回 `list[Tokenizer]`；只传标量时返回一个 `Tokenizer`。
 
-例如，`max_vocab_size=[32000, 64000]` 配合 `min_compression=[3.5, 4.0]` 得到两档，分别是 `(32000, 3.5)` 和 `(64000, 4.0)`。详见[算法原理](algorithm.md)第 3 节。
+例如，`max_vocab_size=[32000, 64000]` 和 `min_compression=[3.5, 4.0]` 对应两档预算：`(32000, 3.5)` 和 `(64000, 4.0)`。详见[算法原理 §3](algorithm.md#3-grow-and-prune)。
 
 #### 其他训练参数
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `max_piece_length` | `36` | 候选词最大字节数，取正整数或 `'inf'`（`'inf'` 表示不限） |
-| `isolate_digits` | `0` | `0` 无约束。正整数 `k` 将 ASCII 数字 `0`–`9` 与非数字分开，每个数字词片至多含 `k` 位；`'inf'` 将两者分开，数字词长仅受 `max_piece_length` 限制。 |
-| `ensure_unicode` | `True` | `True` 时保证所有多字节词片均可独立解码为合法 Unicode |
-| `special_tokens` | `None` | 训练期预留的特殊符号（见下节） |
-| `workers` | `1` | C++ 工作线程数。高阶评分中的浮点归约顺序可能影响临界候选的排名。 |
-| `verbose` | `True` | `True` 时向 `stderr` 输出阶段进度日志（Grow 阶段每轮与 Prune 阶段结束打印耗时汇总，超过 30 秒的阶段每 30 秒打印一次进度）；`False` 完全静默 |
+| `max_piece_length` | `36` | 候选词片的最大字节数。取正整数，或用 `'inf'` 取消长度限制。 |
+| `isolate_digits` | `0` | `0` 表示不单独处理数字。正整数 `k` 将 ASCII 数字 `0`–`9` 与其他内容分开，每个数字词片至多 `k` 位。`'inf'` 也将两者分开，但数字词片长度只受 `max_piece_length` 限制。 |
+| `ensure_unicode` | `True` | 开启时，最终词表中的每个多字节词片都能单独按 UTF-8 解码。单字节词片仍可表示一个字符的部分字节。 |
+| `special_tokens` | `None` | 训练时预留的特殊符号，见下一节。 |
+| `workers` | `1` | C++ 工作线程数。高阶评分时，浮点数求和顺序可能影响得分接近的候选词片的排名。 |
+| `verbose` | `True` | 每轮 Grow 和每档 Prune 结束时向 `stderr` 报告耗时，耗时较长时约每 30 秒报告一次进度。设为 `False` 可关闭日志。 |
 
-`workers` 和 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。复用训练器时，每次 `train()` 都会重新读取和检查 `max_piece_length`、`isolate_digits`、`order` 和 `cache`。
+将 `workers` 和 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。每次调用 `train()` 都会重新检查 `max_piece_length`、`isolate_digits`、`order` 和 `cache`。前三项只接受上述范围内的整数或字符串 `'inf'`，`cache` 只接受布尔值 `True` 或 `False`。值无效时抛出 `ValueError`。
 
-**数字分块与留一法。** 以 `abc12345def` 为例，`isolate_digits=1` 得到 `abc / 1 / 2 / 3 / 4 / 5 / def`；`2` 和 `'inf'` 都得到 `abc / 12345 / def`。每个数字块或非数字块在留一法（LOO）中各算一篇文档。设为 `2` 时，算法在数字块内自行学习切分位置，每个词片最多两位。
+**数字分块与留一评分。** 分块决定训练边界，词片长度限制决定块内可以学到哪些词片。以 `abc12345def` 为例，`isolate_digits=1` 分成 `abc / 1 / 2 / 3 / 4 / 5 / def`，`2` 和 `'inf'` 都分成 `abc / 12345 / def`。设为 `2` 时，训练器在 `12345` 内学习切分位置，每个词片最多两位。文档级留一评分把每个块视为一篇独立文档。
 
-`max_piece_length`、`isolate_digits` 和 `order` 只接受符合范围的整数或字符串 `'inf'`。`cache` 只接受布尔值 `True` 或 `False`。传入其他值会触发 `ValueError`。
+### 2.3 预留特殊符号 ID
 
-### 3. 训练期预留特殊符号 ID
-
-如果训练后还要添加 Chat/FIM 控制符，推荐在 `Trainer` 中直接声明 `special_tokens`：
+若对话模板或中间填充（FIM）需要控制符，可在 `Trainer(special_tokens=...)` 中预留它们的 token ID：
 
 ```python
 from bytepiece import Trainer, AddedToken
@@ -139,15 +139,17 @@ tokenizer = Trainer(
 print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bos>/<eos> 之后）
 ```
 
-这样做有两个好处：
-- **严格守住词表上限**：预留符号计入 `max_vocab_size`（$`\lvert V \rvert \le K`$），不会在训练后把词表撑大到 `100003+`；
-- **ID 跨尺寸稳定**：一次导出 `[100000, 50000]` 两个词表时，控制符 ID 始终是 `3, 4, 5...`。
+训练器先从 `max_vocab_size` 中扣除预留名额，再为普通词片分配 ID。按列表预留时，上例的三个符号依次取得 ID `3`、`4`、`5`。即使一次训练 `[100000, 50000]` 两档，它们的 ID 也相同。若等到词表已有 `100000` 项时再注册这三个新符号，词表就会增至 `100003` 项。
 
-### 4. 选择剪枝阶数与训练预算
+预留只影响名额和 ID 分配。训练时，语料中与符号同名的文本仍按普通文本处理。编码时是否整体匹配，取决于 `atomic`（见[第 4 节](#4-特殊符号与注册词)）。
 
-高阶剪枝需要 `any-gram>=0.2.0`。在 Linux 或 macOS 上首次使用时，any-gram 会调用本机的 C++17 编译器构建内核。用 `pip install -U "bytepiece[high-order]"` 安装；在源码目录可用 `pip install ".[high-order]"`。
+### 2.4 选择剪枝阶数与训练预算
 
-`Trainer(order='inf')` 默认按带文档前缀缓存的无穷阶模型评估删词。留一时，基座从训练统计中扣除当前文档。缓存仍可使用本篇已读部分的词频和后缀匹配结果；先预测再更新，换篇时清空。要单独评估基座，可设置 `cache=False`。
+默认的 `order=1` 根据词片在各篇文档中的频数评分。若要考虑上下文，可用 `pip install -U "bytepiece[high-order]"` 安装 `any-gram>=0.2.0`，或在源码目录运行 `pip install ".[high-order]"`。在 Linux 或 macOS 上首次使用时，any-gram 会调用本机的 C++17 编译器构建内核。
+
+高阶剪枝时，有限阶基座最多参考前 $`n-1`$ 个 token；`order='inf'` 使用无穷阶基座，考虑所有匹配的上下文后缀。文档级留一评分从基座的统计量中扣除当前文档。默认的 `cache=True` 还利用本篇已读前缀中的词频和后缀匹配结果。文档前缀缓存在每次预测后更新，换篇时清空。设为 `cache=False` 时，只用基座评分。
+
+下面前两次训练固定词表上限，分别启用和关闭缓存；第三次只设 B/Tok 下限，由训练器决定词表大小：
 
 ```python
 from bytepiece import Trainer
@@ -170,13 +172,16 @@ tok_c = trainer.train(corpus, workers=4, verbose=False)
 assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 ```
 
-三种配置都用一阶合并收益生长词表。只设 `min_compression` 时，达到压缩率下限后，用指定阶数的基座留一代价判断何时停止生长。`cache` 仅影响随后至多两轮的高阶删词评分。它与训练器为减少语料重读而使用的内存缓存相互独立。
+- **Grow（生长）**：三种配置都按一阶合并收益选择相邻词片。指定 `max_vocab_size` 时，词表上限决定何时转入剪枝。只设 `min_compression` 时，达到目标 B/Tok 后，训练器逐轮比较指定阶数的基座留一代价，据此确定何时停止生长。
+- **Prune（剪枝）**：估计拆分各候选词片后预测代价和 token 数的变化，再按预算选择要删除的词片。`cache` 只控制高阶删词评分（至多两轮），与重读语料用的缓存相互独立。
 
-各次训练都返回标准 `Tokenizer`。`.bpk` 保存最终词表，分词、采样和解码只使用 BytePiece。训练时的缓存开关和评测语言模型的缓存开关可以分别设置，见[高阶剪枝对照](benchmarks.md#21-高阶语言模型剪枝)。
+三次训练都返回标准的 `Tokenizer`。`.bpk` 保存最终的 Unigram 词表，分词、采样和解码只需 BytePiece。评测留出集 BPB 时可独立选择是否启用文档前缀缓存，见[高阶剪枝对照](benchmarks.md#21-高阶语言模型剪枝)。
 
-### 5. 从外部词频表导入
+### 2.5 导入外部词频表
 
-已有统计好的 `{词: 频次}` 字典（频次须为正整数）时，无需重新训练，向 `Tokenizer` 传入 `drop_dead=True` 即可自动完成 Unigram 死词消除并补齐全部 256 个单字节（保证任意文本可无损编码），直接得到可用的 `Tokenizer`：
+已有 `{词片: 频数}` 字典时，可以直接构建 `Tokenizer`。键为 `str` 或 `bytes`，值为正有限数。`str` 键直接编码为 UTF-8，字节相同的键会合并计数。
+
+若频数均为正整数，可设 `drop_dead=True`。分词器会补齐全部 256 个单字节词片，去掉频数为 1 的多字节词片，再用 Viterbi 反复切分各词条，剔除未被选中的词片，并将其频数分配给切分所得的子词片：
 
 ```python
 from bytepiece import Tokenizer
@@ -191,9 +196,13 @@ with tempfile.TemporaryDirectory() as d:
     assert Tokenizer(path).encode('你好世界') == tok.encode('你好世界')
 ```
 
-## 三、分词与批处理（`Tokenizer`）
+## 3. 分词与批处理（`Tokenizer`）
 
-### 1. 基础接口
+### 3.1 词片、ID 与文本
+
+`Tokenizer()` 默认在 3 个内置符号之外提供全部 256 个单字节词片。传入字典时，默认只使用给定的普通词片；因此 `Tokenizer({})` 只有 3 个内置符号。若词表无法覆盖输入，编码会抛出 `ValueError`。
+
+`tokenize()` 返回词片序列，`encode()` 返回对应的 token ID 列表。`iter=True` 返回已编码结果的迭代器。下面用同一段文本核对两种表示：
 
 ```python
 from bytepiece import Tokenizer
@@ -203,7 +212,7 @@ text = '今天天气不错'
 
 pieces = tok.tokenize(text)  # 普通词片为 bytes，注册符号为 str
 ids = tok.encode(text)               # list[int]
-ids_iter = tok.encode(text, iter=True)  # 惰性迭代器
+ids_iter = tok.encode(text, iter=True)  # 已编码 ID 的迭代器
 assert tok.decode(ids) == text
 
 first_id = tok.piece_to_id(pieces[0])
@@ -214,19 +223,21 @@ assert tok.ids_to_pieces(ids) == pieces
 print(tok.piece_score(pieces[0]))    # 该词片的对数概率 log(p)
 ```
 
-编码输入可以是 `str`（自动做 NFC 归一化后转 UTF-8）或原始 `bytes`。直接从内存词表构建 `Tokenizer` 时须传入 `{词片: 频次}` 字典（键支持 `str` 或 `bytes`，值为正有限数），传入空字典 `{}` 则得到仅含 `0/1/2` 三个内置元符号的分词器。
+- **编码输入**：`str` 先做 NFC 归一化，再转为 UTF-8；`bytes` 保持原样。匹配到的原子符号划定切分边界，两侧的普通文本分别分词。空格和换行本身不划分边界。
+- **词片查询**：普通词片用 `bytes` 表示，内置和注册符号用 `str` 表示。`piece_to_id()` 按这个类型区分两者。`piece_score()` 和 `piece_count()` 只接受普通词片，分别返回对数概率和原始频数。
+- **解码输出**：`decode()` 默认跳过特殊符号，拼接剩余字节，再按 UTF-8 解码为 `str`。普通字符串往返后得到 NFC 形式。无效字节默认被忽略（`errors='ignore'`）。要保留任意原始字节，可用 `pieces = tok.tokenize(data, split_special_tokens=True)` 分词，再用 `b''.join(pieces)` 拼接词片。
 
-### 2. 确定性 Viterbi 与随机采样（`alpha`）
+### 3.2 确定性分词与随机采样（`alpha`）
 
-`alpha` 是逆温度。采样时，路径 $`w`$ 的概率正比于 $`\exp(\alpha S(w))`$，其中 $`S(w)`$ 是路径的对数得分。
+`alpha` 为负时使用确定性 Viterbi 分词，非负时作为采样的逆温度。设 $`S(w)`$ 为切分路径 $`w`$ 上各词片的对数概率之和，采到该路径的概率正比于 $`\exp(\alpha S(w))`$。
 
 | `alpha` | 行为 |
 | :--- | :--- |
-| 负数（默认 `-1`） | 确定性 Viterbi 分词，选择得分最高的路径。 |
+| 负数（默认 `-1`） | 确定性地选出一条得分最高的路径。 |
 | `0` | 在所有合法切分中均匀采样。 |
-| 正数 | 按路径得分采样。值越大，分布越集中于高分路径。 |
+| 正数 | 按路径得分采样。值越大，概率越集中在高分路径上。 |
 
-`alpha` 必须是有限数；`NaN` 和 `±inf` 会触发 `ValueError`。
+`alpha` 必须是有限数。传入 `NaN` 或 `±inf` 会抛出 `ValueError`。要复现一次采样，在相同输入和参数下用 `set_seed()` 重置随机种子：
 
 ```python
 from bytepiece import Tokenizer
@@ -239,7 +250,9 @@ b = tok.encode('abcabc', alpha=0.5)
 assert a == b  # 相同种子结果可复现
 ```
 
-### 3. 多线程批处理与零拷贝输出
+### 3.3 多线程批处理与零拷贝输出
+
+`encode_batch()` 为每条输入返回 token ID 列表，`tokenize_batch()` 返回词片列表，两者都保留输入顺序。若下游使用 NumPy，可调用 `encode_batch_flat()`，直接从输出缓冲区创建两个数组视图：
 
 ```python
 from bytepiece import Tokenizer
@@ -257,28 +270,29 @@ first_doc_ids = flat_ids[offsets[0]:offsets[1]]
 assert first_doc_ids.tolist() == batch_ids[0]
 ```
 
-`num_threads <= 0`（默认 `-1`）时按机器核心数自动并行，并根据批次总字节数收敛实际线程数（小批量不产生空转线程开销）。采样模式下，每条文本按下标派生独立随机种子，**批处理结果与线程数无关**。
+`flat_ids` 是拼接后的 token ID 数组（`int32`）。`offsets`（`int64`）记录每条输入在这个数组中的起点，末项为 token 总数。第 `i` 条输入对应 `flat_ids[offsets[i]:offsets[i+1]]`。这里的偏移按 token 计数，原文中的字符或字节区间见[第 5 节](#5-下游训练管线)。
 
-## 四、特殊符号完全指南
+`num_threads <= 0`（默认 `-1`）时，线程数上限由 CPU 核心数决定。实际线程数还受批次条数和总字节数限制。采样时，分词器根据批次内下标为每条输入派生随机种子；固定种子和输入顺序后，改变线程数不影响结果。
 
-### 1. 内置元符号与正交双属性
+## 4. 特殊符号与注册词
 
-BytePiece 固定保留 `0=<pad>`、`1=<bos>`、`2=<eos>`。它们**默认不会自动插入，也不会在输入文本中按字面量匹配**，只在你显式传 `add_bos=True / add_eos=True` 或通过模板插入时出现。
+### 4.1 内置符号与两个独立属性
 
-对于额外注册的符号，BytePiece 用两个正交开关控制行为：
-- **`atomic`**：是否在输入文本中作为不可分割的整体匹配；
-- **`special`**：是否属于控制符号（`decode(skip_special_tokens=True)` 时跳过，并计入 `special_tokens` / `all_special_ids`）。
+BytePiece 固定保留 `0=<pad>`、`1=<bos>`、`2=<eos>`。默认编码既不插入这些符号，也不匹配它们的字面量。需要起止标记时，传入 `add_bos=True`、`add_eos=True` 或使用模板。批量填充默认使用 `<pad>`。
 
-`AddedToken` 中的 `content`、`lstrip`、`rstrip`、`atomic`、`special` 控制实际行为；`single_word` 与 `normalized` 仅为兼容 HuggingFace `AddedToken` 构造签名而保留，不改变字节级匹配行为（输入文本统一先做 NFC）。
+对额外注册的符号，`atomic` 和 `special` 分别控制匹配与解码：
 
-| `atomic` | `special` | 在原文中整体匹配 | 默认解码 | 用途 |
+- **`atomic=True`**：编码时将 `content` 的 UTF-8 字节串作为整体匹配。若同一起点有多个允许匹配的符号，取最长的一个。
+- **`special=True`**：将符号列入 `special_tokens` 和 `all_special_ids`。`decode()` 默认跳过它，传入 `skip_special_tokens=False` 可保留它的字面量。
+
+| `atomic` | `special` | 整体匹配 | 默认解码 | 用途 |
 | :--- | :--- | :--- | :--- | :--- |
-| `True` | `True` | 是 | 跳过 | 控制符 |
-| `True` | `False` | 是 | 保留 | 原子词 |
-| `False` | `True` | 否 | 跳过 | 仅由 ID 插入的结构符 |
-| `False` | `False` | 否 | 保留 | 普通词片，由模型切分 |
+| `True` | `True` | 是 | 跳过 | 文本中可识别的控制符 |
+| `True` | `False` | 是 | 保留 | 需要整体保留的名称或短语 |
+| `False` | `True` | 否 | 跳过 | 仅按 ID 插入的控制符 |
+| `False` | `False` | 否 | 保留 | 仅按 ID 插入、解码时保留的符号 |
 
-例如，若结束标记只能由模板插入，将它注册为 `atomic=False, special=True`。即使用户输入了相同的字面量，也不会命中这个控制符 ID。
+例如，若结束标记只应由模板插入，可将它注册为 `atomic=False, special=True`。用户输入同名文本时，分词器按普通词片切分，不会产生这个控制符的 ID。下例对比三种注册方式：
 
 ```python
 from bytepiece import Tokenizer, AddedToken
@@ -299,14 +313,18 @@ literal = tok.decode([c_id, w_id, e_id], skip_special_tokens=False)
 assert literal == '<|im_start|>OpenAI o3<|eot|>'
 ```
 
-### 2. 新增与修改规则
+### 4.2 新增与修改规则
 
-- **输入形式**：单个 `str` / `AddedToken`、列表（自动从当前 `vocab_size` 递增分配空闲 ID），或字典 `{'<|sp|>': 1000}`（显式指定 ID）。
-- **空白剥离**：`AddedToken('<|sp|>', lstrip=True, rstrip=True)` 会在匹配时吞掉左右两侧的 ASCII 空白。
-- **幂等与覆盖**：列表形式重复添加同名字符串会直接跳过（不修改已有属性）；字典形式显式指定同名字符串会覆盖其 ID 与属性。空字符串或负数 ID 会直接抛出 `ValueError`。
-- **ID 安全校验**：显式指定的 ID 若已被普通词片占用、与非同名内置 `0/1/2` 冲突、或被多个不同符号共享，会直接抛出 `ValueError`，且不会破坏原有分词器状态。
+- **选择属性**：对字符串，`add_special_tokens()` 默认为 `atomic=True, special=True`，`add_tokens()` 默认为 `atomic=True, special=False`。对 `AddedToken`，以对象自身的属性为准。`single_word` 和 `normalized` 仅用于兼容 Hugging Face 的构造参数，不改变字节匹配规则。
+- **分配 ID**：传入单个 `str`、`AddedToken` 或列表时，从当前 `vocab_size` 起依次分配空闲 ID，跳过已注册的同名符号。用 `{'<|sp|>': 1000}` 这样的字典可指定 ID，并覆盖同名符号的 ID 和属性。
+- **处理空白**：`AddedToken('<|sp|>', lstrip=True, rstrip=True)` 分别移除匹配符号左侧和右侧紧邻的 ASCII 空白。移除的空白不计入符号的偏移区间，解码时也不会恢复。
+- **检查冲突**：符号名须非空，ID 须非负且不能与普通词片或其他符号共用。内置 ID `0`、`1`、`2` 仅供对应的内置符号使用。违反这些规则会触发 `ValueError`，并保留原有注册信息。
 
-### 3. 编码时的白名单、黑名单与防注入
+### 4.3 允许、禁止与按普通文本处理
+
+以下选项作用于所有 `atomic=True` 的注册符号，包括 `special=False` 的符号。要把字面量当作普通文本，使用 `split_special_tokens=True`；要选择性识别符号，使用 `allowed_special`；要在匹配时拒绝输入，使用 `disallowed_special`。在同一起点，禁用规则优先。
+
+异常会指出符号名和从 0 开始的字节偏移，批处理时还会给出批次内下标。对 `str`，偏移按 NFC 归一化后的 UTF-8 字节计算；对 `bytes`，按原始字节计算。
 
 ```python
 from bytepiece import Tokenizer
@@ -322,7 +340,7 @@ assert a_id not in tok.encode('x<a>y', split_special_tokens=True)
 ids = tok.encode('x<a>y<b>z', allowed_special={'<a>'})
 assert a_id in ids
 
-# 3. 命中 <b> 时，异常会指出符号名、字节偏移与批次内下标。
+# 3. 命中 <b> 时，异常会指出符号名和字节偏移。批量编码还会报告批次内下标。
 try:
     tok.encode('x<b>y', disallowed_special={'<b>'})
 except ValueError as e:
@@ -335,20 +353,20 @@ except ValueError:
     print('blocked!')
 ```
 
-### 4. 与主流库的默认行为差异
+### 4.4 不同分词器的默认行为
 
-| 库 | 命中控制符 | 如何关闭原子匹配 | 默认解码 |
+| 库 | 文本中出现已注册符号时 | 原子匹配开关 | 默认解码 |
 | :--- | :--- | :--- | :--- |
-| BytePiece | 默认切为原子 token | `split_special_tokens=True` | 跳过控制符 |
-| tiktoken | **默认抛错** | `encode_ordinary()` | 保留全部字面量 |
-| HF `tokenizers` | 切为原子 token | `add_special_tokens=False` **关不掉** | 跳过控制符 |
-| SentencePiece | `USER_DEFINED` 匹配，`CONTROL` 不匹配 | 无运行时开关 | 丢 `CONTROL`，留 `USER_DEFINED` |
+| BytePiece | 整体匹配 `atomic=True` 的符号 | `split_special_tokens=True` 关闭匹配 | 跳过特殊符号 |
+| tiktoken | 遇到特殊符号时抛出异常 | `encode_ordinary()` 按普通文本编码 | 保留字面量 |
+| Hugging Face `tokenizers` | 整体匹配已注册符号 | `add_special_tokens=False` 只关闭后处理阶段的插入 | 跳过特殊符号 |
+| SentencePiece | 匹配 `USER_DEFINED`，不匹配 `CONTROL` | 无运行时开关 | 跳过 `CONTROL`，保留 `USER_DEFINED` |
 
-## 五、下游训练管线
+## 5. 下游训练管线
 
-### 1. 双句模板（`TemplateProcessor`）
+### 5.1 双句模板（`TemplateProcessor`）
 
-模板中 `$A`（或 `$0`）代表第一句，`$B`（或 `$1`）代表第二句，特殊符号后加 `:1` 可指定 `token_type_ids`：
+`single` 和 `pair` 分别指定单句和双句的拼接顺序。`$A`（或 `$0`）代表第一句，`$B`（或 `$1`）代表第二句。序列或特殊符号的类型 ID 默认为 `0`，加上 `:1` 可改为 `1`。下例将第二句和末尾的 `<eos>` 标为 `1`，用 `return_token_type_ids=True` 同时取回 token ID 和类型 ID：
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
@@ -363,9 +381,9 @@ assert ids[0] == 1 and ids[-1] == 2
 assert type_ids[-2] == 1 and type_ids[-1] == 1
 ```
 
-### 2. 结构化输出：截断、填充、Offset 与张量
+### 5.2 截断、填充、偏移量与张量
 
-直接调用 `tokenizer(...)` 即可启用类似 HuggingFace 的结构化输出：
+将文本列表传给 `tokenizer(...)`，默认返回包含 `input_ids` 和 `attention_mask` 的字典。下例将每行截断或填充到 16 个 token，并用 `return_offsets=True` 取回每个 token 的原文区间。`return_tensors='np'` 返回 NumPy 数组，`'pt'` 返回 PyTorch 张量：
 
 ```python
 from bytepiece import Tokenizer
@@ -385,13 +403,25 @@ print(batch['attention_mask'][0])     # 6 个 1，随后是填充用的 0
 print(batch['offset_mapping'][0][0])  # [0 1]：第一个字符的区间
 ```
 
-- **截断开关与方向**：由 `Tokenizer(truncation_side='right' | 'left')` 控制；直接传 `max_length` 默认启用截断，显式传 `truncation=False` 则只把 `max_length` 用作填充目标而不截断，传 `truncation=True` 时必须提供 `max_length`；
-- **`max_length` 含特殊符号**：长度上限包含 `add_bos/add_eos` 及 `TemplateProcessor` 插入的特殊符号。右截断在 `max_length >= 特殊符号数` 时保留全部特殊符号并截断正文；左截断始终保留完整序列末尾的 `max_length` 个 token；当 `max_length` 小于特殊符号数时，两侧均严格截取前/后 `max_length` 个 token；
-- **滑窗溢出**：传入 `return_overflowing_tokens=True, stride=4`（需满足 `0 <= stride < max_length`）可返回重叠窗口。右截断时主序列为首窗口、溢出窗口向右推进；左截断时与 HuggingFace 一致，主序列为末尾窗口、溢出窗口向左回退；
-- **填充与掩码**：`padding_side` 控制左填充或右填充，`pad_token_id` 默认为 `0`。批量输出的 `attention_mask` 与每行的 `input_ids` 逐项对应：实际 token 为 `1`，填充位置为 `0`。关闭填充时，各行可以不同长，空文档的掩码是 `[]`。内置 `bos_token_id` 和 `eos_token_id` 固定为 `1` 和 `2`；
-- **Offset 类型**：`offset_type='char'`（默认，映射回原字符串字符区间）或 `'byte'`（NFC 后 UTF-8 字节区间），传入其他值会抛出 `ValueError`。
+**读懂偏移。** `offset_mapping` 与 `input_ids` 逐项对应，区间从 0 开始，包含起点、不含终点。模板插入的符号、额外添加的起止标记和填充位置都用 `(0, 0)` 表示。
 
-### 3. Fill-in-the-Middle（FIM）
+| 输入 | `offset_type='char'`（默认） | `offset_type='byte'` |
+| :--- | :--- | :--- |
+| `str` | 原字符串中的字符区间 | NFC 归一化后的 UTF-8 字节区间 |
+| `bytes` | 原始字节区间 | 原始字节区间 |
+
+上例的 `Tokenizer()` 将 `你` 的 3 个 UTF-8 字节分别编码。它们的字符区间都是 `(0, 1)`，字节区间依次为 `(0, 1)`、`(1, 2)`、`(2, 3)`。其他 `offset_type` 值会触发 `ValueError`。
+
+**控制序列长度。**
+
+- **截断**：传入 `max_length` 默认启用截断。`truncation=True` 要求提供 `max_length`；`truncation=False` 关闭截断，此时仍可用 `max_length` 指定填充目标。
+- **方向与标记**：`max_length` 包含 `add_bos`、`add_eos` 和 `TemplateProcessor` 插入的标记。单句不启用滑窗时，默认右截断（`truncation_side='right'`）先为标记留位，再截短正文。若标记数已超出上限，则取完整序列的前 `max_length` 个 token。左截断（`'left'`）始终取末尾 `max_length` 个 token。
+- **滑动窗口**：传入 `return_overflowing_tokens=True, stride=4` 时，相邻窗口重叠 4 个 token，要求 `0 <= stride < max_length`。右截断从完整序列的首窗向右移动，左截断从末窗向左移动。起始窗口为主序列，其余窗口的 ID 列表放入 `overflowing_tokens`。
+- **填充与掩码**：`padding_side` 选择左填充或右填充，`pad_token_id` 默认为 `0`，`bos_token_id` 和 `eos_token_id` 固定为 `1` 和 `2`。`attention_mask` 中实际 token 为 `1`，填充位置为 `0`。不填充时各行可不等长，空序列的掩码为 `[]`。张量要求各行等长。
+
+### 5.3 中间填充（FIM）
+
+`encode_fim()` 接收前缀、后缀和可选的中间文本，按 `FIMProcessor` 指定的格式插入标记后编码。下例使用 `psm` 格式，并在解码时保留标记以查看各段的顺序：
 
 ```python
 from bytepiece import Tokenizer, FIMProcessor
@@ -402,11 +432,13 @@ ids = tok.encode_fim('def add(a, b):\n    ', 'return c', middle='a + b\n', fim_p
 print(tok.decode(ids, skip_special_tokens=False))
 ```
 
-> 若调用 `encode_fim` 时省略 `fim_processor`，会自动使用默认 `FIMProcessor()` 并向当前分词器注册 `<|fim_prefix|>`、`<|fim_suffix|>`、`<|fim_middle|>` 三个特殊符号（首次调用会使 `vocab_size` 增加 3）。
+> 省略 `fim_processor` 时，`encode_fim()` 使用默认的 `FIMProcessor()`，并在当前分词器中注册 `<|fim_prefix|>`、`<|fim_suffix|>` 和 `<|fim_middle|>`。若三个符号此前都未注册，首次调用会使 `vocab_size` 增加 3。
 
-### 4. 对话模板与 SFT 回答掩码（`apply_chat_template`）
+### 5.4 对话模板与 SFT 回答掩码（`apply_chat_template`）
 
-支持 HuggingFace 风格的 Jinja2 模板（需 `pip install jinja2`）或 Python 函数。对于 SFT 训练，使用原生 `{% generation %}...{% endgeneration %}` 包裹 assistant 回复部分，即可直接拿到只对回答区间计算 loss 的 `assistant_masks`：
+`apply_chat_template()` 用 Jinja2 模板（`pip install jinja2`）或 Python 函数将消息列表渲染成文本。默认返回编码后的 token ID，传入 `tokenize=False` 可直接查看渲染结果。
+
+监督微调（SFT）时，可用 `assistant_masks` 选出参与损失计算的回答 token。请求掩码需要 Jinja2 模板：用 `{% generation %}...{% endgeneration %}` 标记回答区间，编码时传入 `return_assistant_tokens_mask=True`。掩码与 `input_ids` 逐项对应，与回答区间有重叠的 token 标为 `1`，其余为 `0`。下例也将回答末尾的 `<|im_end|>` 和换行标为 `1`：
 
 ```python
 from bytepiece import Tokenizer
@@ -433,16 +465,15 @@ out = tok.apply_chat_template(messages, return_assistant_tokens_mask=True)
 assert len(out['input_ids']) == len(out['assistant_masks'])
 assert sum(out['assistant_masks']) > 0
 
-# 若当前对话只有 user/system（尚无 assistant 回复），掩码全为 0，不会报错；
-# 仅当模板本身不包含 {% generation %} 标签时才会抛出 ValueError。
+# 当前对话还没有回答，模板中标记的回答区间为空，掩码全为 0。
 prompt_out = tok.apply_chat_template(messages[:1], add_generation_prompt=True,
                                      return_assistant_tokens_mask=True)
 assert sum(prompt_out['assistant_masks']) == 0
 ```
 
-### 5. 流式增量解码
+### 5.5 流式增量解码
 
-自回归生成时，多字节汉字可能被拆在多个 token 中逐个输出。`IncrementalDecoder` 会缓存不完整的 UTF-8 字节，凑齐完整字符后再吐出：
+生成文本时，一个字符的 UTF-8 字节可能分散在多个 token 中。将逐个生成的 token ID 传给 `decode_stream()`，内部的 `IncrementalDecoder` 会暂存末尾不完整的字节序列，收齐后再输出字符。若生成结束时仍有残缺字节，流式解码默认按 `errors='replace'` 处理：
 
 ```python
 from bytepiece import Tokenizer
@@ -453,15 +484,17 @@ chunks = list(tok.decode_stream(ids))
 assert ''.join(chunks) == '你好世界'
 ```
 
-## 六、模型保存与生态对接
+## 6. 保存、加载与导出
 
-### 1. 三种保存方式对比
+### 6.1 三种保存方式
 
-| 格式 | 保存内容 | 用途 |
+| 保存方式 | 保存内容 | 适用场景 |
 | :--- | :--- | :--- |
-| `.bpk` | 词表、频数、预建 Trie 和注册符号。 | 单文件部署，默认 `mmap` 加载。 |
-| `.json` | 可读词表与频数，不含注册符号元数据。 | 检查词表；加载时重建 Trie。 |
-| `save_pretrained()` | 二进制词表、配置、后处理器和对话模板。 | 分发完整目录；`save_hf=True` 可同时导出 HF JSON。 |
+| `save('x.bpk')` | 普通词片、得分、频数、预建前缀树和注册符号 | 单文件部署，默认用 `mmap` 加载 |
+| `save('x.json')` | 普通词片、token ID 和频数或概率 | 检查词表，加载时重建前缀树 |
+| `save_pretrained()` | `bytepiece.bpk` 和 `tokenizer_config.json`，含 `TemplateProcessor` 配置和字符串对话模板 | 分发模型目录，可用 `save_hf=True` 另存 Hugging Face 的 `tokenizer.json` |
+
+下例先保存并重新加载普通词表，再注册符号、配置模板，最后用 `from_pretrained()` 从目录恢复分词器。示例中的 `save_hf=True` 需要安装 `tokenizers`。
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor
@@ -489,11 +522,15 @@ cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-**映射与内存。** `Tokenizer('x.bpk')` 默认以只读方式映射文件，多个进程可共享物理页。需要把文件读入普通内存时，用 `Tokenizer('x.bpk', mmap=False)`。若自行将 `mmap` 对象传给 `Tokenizer.from_bytes()`，请先释放引用该映射的分词器，再关闭映射。
+**映射与内存。** `Tokenizer('x.bpk')` 默认以只读方式映射文件，多个进程可共享物理页。用 `Tokenizer('x.bpk', mmap=False)` 可将文件读入普通内存。若向 `Tokenizer.from_bytes()` 传入自己的 `mmap` 对象，关闭映射前须先释放所有引用它的分词器。
 
-**频数与得分。** `.bpk` 和 JSON 都能保留训练得到的原始整数频数，可用 `piece_count()` 查询。JSON 每行保存一个词条，加载时由频数恢复对数得分。对于浮点权重或缺少频数的旧模型，JSON 第三列保存归一化概率 $`p_w`$。JSON 只保存 Unigram 词表；保存注册符号用 `.bpk`，连同后处理器配置一起保存用 `save_pretrained()`。
+**频数与得分。** `.bpk` 和 BytePiece JSON 都保留训练得到的原始整数频数，可用 `piece_count()` 查询。JSON 每行一个词条，以词片字节的 Base64 编码为键，值依次为 token ID、可读文本和频数。加载时由频数重建对数得分。使用浮点权重或加载缺少频数的旧模型时，第三项改存归一化概率 $`p_w`$。
 
-### 2. 导出 HuggingFace 与 SentencePiece
+**注册符号与模板。** BytePiece JSON 只保存普通词片。要保留注册符号，用 `.bpk`；要同时保留模板配置，用 `save_pretrained()`。若对话模板是 Python 函数，从目录或 `pickle` 恢复分词器后需重新设置该函数。
+
+### 6.2 导出到 Hugging Face 和 SentencePiece
+
+`to_hf_tokenizer()` 和 `to_transformers()` 返回分词器对象，`convert_to_hf()` 和 `convert_to_sentencepiece()` 写入模型文件。两种目标格式处理注册符号的规则不同。若下游依赖特定的 token ID 或切分边界，请用实际输入核对导出结果。
 
 ```python
 from bytepiece import Tokenizer
@@ -513,23 +550,29 @@ with tempfile.TemporaryDirectory() as d:
     tok.convert_to_sentencepiece(sp_path)
 ```
 
-导出的语义映射：
-- **HuggingFace**：`special=True` 转为 `HFAddedToken(special=True)`，`special=False` 转为普通 added token；主词表通过 GPT-2 字节到 Unicode 映射配合无正则 `ByteLevel` 预处理器实现无损对齐（换行符作为普通字节处理，无需额外正则预切分）。
-- **SentencePiece**：`atomic=True` 映射为 `USER_DEFINED`，`atomic=False` 映射为 `CONTROL`；启用 `byte_fallback` 与 `split_by_whitespace=False`，跨空格词片也能完整原子匹配（SP 词表内空格显示为 `▁`）。导出时会自动补齐全部 256 个 `<0xXX>` 字节词片；若原词表存在非 UTF-8 词片或与 `▁` / `<0xXX>` 重名的词片，对应槽位会写为 `<unused_i>` 占位符以保持 ID 对齐（合法 UTF-8 文本仍可无损编解码；注意 SP 引擎自身会将非法 UTF-8 输入字节替换为替换字符 `U+FFFD`）。若注册的 AddedToken 与 `<unk>` / `<s>` / `</s>` / `<0xXX>` 等保留名冲突，会抛出 `ValueError`。
+**Hugging Face。** 普通词片通过 GPT-2 的字节到 Unicode 映射写入 Unigram 词表。普通文本先经 NFC 归一化，再经 `ByteLevel` 处理。正则预切分已关闭，换行按普通字节处理。注册符号转为 `AddedToken`，保留 `special`、`lstrip` 和 `rstrip`。目标格式没有独立的 `atomic` 开关，原来只按 ID 插入的符号也可能匹配输入中的字面量。
 
-## 七、公开 API 速查
+**SentencePiece。** 注册符号的类型只取决于 `atomic`，与 `special` 无关。`atomic=True` 映射为 `USER_DEFINED`，解码时保留；`atomic=False` 映射为 `CONTROL`，解码时跳过。另有三处差异：
+
+- **文本处理**：模型使用 `identity` 归一化器，若需与 BytePiece 的 `str` 输入一致，请先做 NFC 归一化。`split_by_whitespace=False` 允许词片跨空格。空格在词表中写成 `▁`，输入中的字面量 `▁` 也会解码为空格。
+- **字节回退**：导出器启用 `byte_fallback`，在词表末尾追加全部 256 个 `<0xXX>` 字节词片。回退时使用这些新 ID。SentencePiece 处理非法 UTF-8 输入时会用 `U+FFFD` 替换无效字节。
+- **ID 与命名**：ID `0`、`1`、`2` 分别对应 `<unk>`、`<s>`、`</s>`。普通词片若无法按 UTF-8 解码、含空字节或转换后重名，原 ID 处会写入 `<unused_i>` 一类的占位符，以保留后续词片的 ID。注册符号若与已有名称或 `<unk>`、`<s>`、`</s>`、`<0xXX>` 等保留名冲突，导出会抛出 `ValueError`。
+
+## 7. 接口速查
 
 | 名称 | 作用 |
 | :--- | :--- |
-| `Trainer(...)` / `train()` | 训练词表并直接返回 `Tokenizer`（多尺寸时返回 `list[Tokenizer]`） |
-| `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典（可选去死词）、JSON、二进制缓冲区或目录加载分词器 |
-| `save()` / `to_bytes()` / `save_pretrained()` | 保存 `.bpk` 二进制、可读 JSON 词表或完整配置目录 |
-| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` / `set_seed()` | 单条、双句、多线程批量及零拷贝 NumPy 编码，以及随机采样种子设置 |
-| `tokenize()` / `tokenize_batch()` | 返回词片序列（普通词片为 `bytes`，Added Token 为 `str`） |
-| `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 批量或流式增量解码 |
-| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` / `piece_score()` / `piece_count()` | 词片与 ID 互查、查看对数概率与原始频数（无频数时为 `0`） |
-| `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | 注册与查询特殊符号 / 原子词 |
-| `special_tokens` / `all_special_ids` / `is_special_token_id()` / `vocab_size` | 词表与特殊符号属性查询 |
-| `AddedToken` / `TemplateProcessor` / `FIMProcessor` | 符号属性定义、单双句模板、FIM 拼装 |
-| `encode_fim()` / `apply_chat_template()` | FIM 编码、对话渲染与 `assistant_masks` |
-| `to_hf_tokenizer()` / `to_transformers()` / `convert_to_hf()` / `convert_to_sentencepiece()` | 导出 HuggingFace / SentencePiece 生态 |
+| `Trainer(...)` / `train()` | 训练词表，返回 `Tokenizer` 或按预算顺序排列的 `list[Tokenizer]` |
+| `Tokenizer(pieces, drop_dead=...)` / `from_bytes()` / `load_mmap()` / `from_pretrained()` | 从词频字典、模型文件、二进制缓冲区或模型目录构建分词器 |
+| `save()` / `to_bytes()` / `save_pretrained()` | 保存模型文件、获取二进制数据或写入模型目录 |
+| `encode()` / `encode_pair()` / `encode_batch()` / `encode_batch_flat()` | 将单条、双句或批量输入编码为 token ID，批量结果可用 NumPy 数组表示 |
+| `tokenize()` / `tokenize_batch()` | 返回词片序列，普通词片为 `bytes`，注册符号为 `str` |
+| `set_seed()` | 设置随机分词的种子 |
+| `decode()` / `decode_batch()` / `stream_decoder()` / `decode_stream()` | 将 token ID 解码为文本，支持单条、批量和流式解码 |
+| `piece_to_id()` / `id_to_piece()` / `pieces_to_ids()` / `ids_to_pieces()` | 在词片与 token ID 之间转换 |
+| `piece_score()` / `piece_count()` | 查询普通词片的对数概率或原始频数，无频数记录时 `piece_count()` 返回 `0` |
+| `add_special_tokens()` / `add_tokens()` / `get_special_tokens()` / `get_added_tokens()` | 注册符号，查询其中的特殊符号或全部注册符号 |
+| `special_tokens` / `all_special_ids` / `is_special_token_id()` / `vocab_size` | 查询含内置符号的特殊符号表、判断 ID 是否为特殊符号、查看词表大小 |
+| `AddedToken` / `TemplateProcessor` / `FIMProcessor` | 定义符号属性、单句和双句模板或 FIM 格式 |
+| `encode_fim()` / `apply_chat_template()` | 编码 FIM 输入，渲染对话并按需返回 `assistant_masks` |
+| `to_hf_tokenizer()` / `to_transformers()` / `convert_to_hf()` / `convert_to_sentencepiece()` | 创建 Hugging Face 分词器对象，或导出 Hugging Face 和 SentencePiece 模型文件 |

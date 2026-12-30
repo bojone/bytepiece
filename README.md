@@ -14,18 +14,22 @@
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/guide.md">使用指南</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md">算法原理</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/implementation.md">代码实现</a> ·
-  <a href="https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md">性能基准</a> &emsp; &emsp;
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/benchmarks.md">性能基准</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/models/README.md">共享模型</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG.md">更新日志</a> ·
-  <a href="https://github.com/bojone/bytepiece/blob/main/tests/README.md">测试套件</a> |
+  <a href="https://github.com/bojone/bytepiece/blob/main/tests/README.md">测试套件</a> &nbsp;|&nbsp;
   <a href="https://github.com/bojone/bytepiece/blob/main/README_en.md">English</a>
 </p>
 
 </div>
 
-**BytePiece** 是一个以 UTF-8 字节为基本单元的 Unigram 分词器。它不按空格、标点或换行预切分，既能学到中文词语，也能把换行和缩进学成一个词片。
+**BytePiece** 是一个以字节为基本单元的 Unigram 分词器。它从语料中学习词片及其分数。给定一段输入，默认选择词片总分最高的切分。空格、标点和换行都可以成为词片的一部分，例如代码中的换行和缩进可以合成一个 token。
+
+只用四句话训练，能把「今天天气不错」切成哪些词片？下面的语料里出现过「今天」「天气」和「不错」，却没有出现过这个完整的句子。
 
 ## 快速上手
+
+需要 Python 3.8+ 和 NumPy。若从源码安装，还需支持 C++17 的编译器。
 
 ```bash
 pip install -U bytepiece
@@ -51,33 +55,43 @@ assert tok.decode(ids) == '今天天气不错'
 ['今天', '天气', '不错']
 ```
 
-[共享模型](https://github.com/bojone/bytepiece/blob/main/models/README.md)提供预训练词表。训练、分词和保存示例见[使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)。
+**看一个词片。** 「天气」在前两句中都出现过。模型把它学成了一个词片，用一个 ID 表示它的 6 个 UTF-8 字节。示例中的三个词片都能单独解码。一般情况下，一个字符可能分属几个词片，恢复文本时应像最后一行那样解码整个 ID 序列。
+
+**看整句。** 六个汉字共 18 字节，切成 3 个 token，平均每个 token 覆盖 6 字节，记作 6 B/Tok。这个比值描述序列有多短。要知道序列有多容易预测，还需要用语言模型打分。
 
 ## 核心特性
 
-- **按预算训练**：`max_vocab_size` 设定词表上限，`min_compression` 设定训练集上平均每个 token 覆盖字节数的下限。两者可以单独设置，也可以同时设置。
-- **高阶剪枝**：默认 `order=1`。指定更高阶数时，用 [any-gram](https://github.com/bojone/any-gram) 评估删词，默认启用文档前缀缓存。设 `cache=False` 可单独使用基座。
-- **确定性分词与完美采样**：默认选择概率最大的切分。设置 `alpha >= 0` 即可从所有合法切分中采样，固定种子时结果不随线程数变化。
-- **批处理与模型对接**：支持多线程 NumPy 批量编码、流式解码、特殊符号、FIM 和对话模板，以及 Hugging Face 与 SentencePiece 导出。
+| 要回答的问题 | 接口与约定 |
+| :--- | :--- |
+| 可以处理哪些输入？ | `str` 先做 NFC 规范化，再编码为 UTF-8；`bytes` 保留原始字节。训练得到的词表保留全部 256 个单字节。 |
+| 怎样控制词表大小和序列长度？ | `max_vocab_size` 设定词表上限，`min_compression` 指定训练集的目标 B/Tok 下限。两者可单独或同时设置，冲突时优先满足词表上限。 |
+| 怎样选择剪枝模型？ | 默认 `order=1`。更高阶数用 [any-gram](https://github.com/bojone/any-gram) 评估删词，默认开启文档前缀缓存；`cache=False` 只用基座。 |
+| 同一段输入能有多种切分吗？ | `encode()` 默认用 Viterbi 选择总分最高的切分。设 `alpha >= 0` 则按切分得分采样；`alpha=0` 时，各种合法切分等概率。固定种子和批次后，采样结果与线程数无关。 |
+| 怎样批量处理文档？ | `encode_batch()` 返回逐篇 ID 列表，`encode_batch_flat()` 返回连续的 NumPy 数组和文档偏移量。两者都支持多线程。 |
+| 怎样接入下游模型？ | [使用指南](https://github.com/bojone/bytepiece/blob/main/docs/guide.md)介绍特殊符号、中间填充（FIM）训练、对话模板、流式解码，以及如何导出到 Hugging Face 和 SentencePiece。[共享模型](https://github.com/bojone/bytepiece/blob/main/models/README.md)提供预训练词表。 |
 
 ## 算法原理
 
-**Grow-and-Prune** 从 256 个单字节出发，分两步学习词表：
+**词表怎样学出来？** Grow-and-Prune 从全部 256 个单字节出发，先扩充候选词表，再判断哪些词片值得保留。
 
-1. **Grow**：用当前词表做 Viterbi 分词，按一阶合并收益选出一批相邻词片，合并为新词。
-2. **Prune**：用文档级留一法估计拆分各个词片的代价，按预测损失和预算剪枝。高阶剪枝至多执行两轮，每轮重新分词和统计词频。
+| 阶段 | 要比较的两种切分 | 选择依据 |
+| :--- | :--- | :--- |
+| 生长（Grow） | 保留相邻词片 `u`、`v`，或把它们合成 `uv` | 按一阶模型估计合并能节省多少代价，分批加入有收益的词片。 |
+| 剪枝（Prune） | 保留 `uv`，或禁用它并用其余词片重新切分这段字节 | 用文档级留一统计估计拆分对预测代价的影响，结合词表和序列长度预算选择删除集合。 |
 
-高阶训练需要 `any-gram>=0.2.0`。在 Linux 或 macOS 上，准备 C++17 编译器后执行 `pip install -U "bytepiece[high-order]"`。例如，`Trainer(max_vocab_size=64000, order='inf')` 按带缓存的无穷阶模型剪枝。缓存只利用当前文档已经读到的前缀，换篇时清空。
+**高阶模型用在哪里？** `order` 决定剪枝时用什么模型评估拆分。即使采用无穷阶剪枝，生长时仍按一阶合并收益选词。高阶剪枝至多两轮，每轮都用当前词表重新切分语料、统计词频。最终词表可以小于上限；训练结束后，分词和采样只需导出的 Unigram 词表。
 
-最终词表可以小于上限。训练完成后，分词和采样只使用导出的 Unigram 词表。
+在 Linux 或 macOS 上准备好 C++17 编译器后，执行 `pip install -U "bytepiece[high-order]"` 即可安装高阶训练依赖 `any-gram>=0.2.0`。例如，`Trainer(max_vocab_size=64000, order='inf')` 使用带缓存的无穷阶模型剪枝。缓存只读取本篇已见的前缀，换篇时清空。
 
-[数学推导](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md) · [代码实现](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md)
+[算法推导](https://github.com/bojone/bytepiece/blob/main/docs/algorithm.md) · [代码实现](https://github.com/bojone/bytepiece/blob/main/docs/implementation.md) · [高阶拆分评分](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)
 
 ## 性能摘要
 
 ### 剪枝配置与留出集预测代价
 
-在 900 MB 中英代码混合语料上，词表上限为 64,000，使用 16 线程训练。第一行为一阶剪枝，后三行均为无穷阶剪枝，分别使用 BytePiece 1.0.1 的旧基座、1.0.2 的新基座和新基座加缓存。每份词表都用 any-gram 0.2.0 在同一份 24 MB 留出集上测无穷阶 BPB。**行表示剪枝方式，最后两列表示评测方式。**
+**固定训练语料，改变剪枝方式。** 四份词表都在 900 MB 中文、英文和代码上用 16 线程训练，词表上限为 64,000。第一行用一阶剪枝，后三行用无穷阶剪枝。行内版本号指剪枝所用的 any-gram：0.1.3 搭配 BytePiece 1.0.1，0.2.0 搭配 BytePiece 1.0.2。
+
+每份词表都重新编码训练集和同一份 24 MB 留出集，再用 any-gram 0.2.0 拟合并评测无穷阶 BPB（每字节比特数）。**沿列比较剪枝方式，沿行比较评测时开关缓存的效果。**
 
 | 剪枝 | 实际词表 | 耗时 (s) | 峰值 (GiB) | 留出 B/Tok | Base BPB ↓ | + Cache BPB ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -114,6 +128,10 @@ B/Tok 越高，序列越短；BPB 越低，预测代价越小。与 0.2.0 基座
 }
 ```
 
+## 许可证
+
+[Apache License 2.0](https://github.com/bojone/bytepiece/blob/main/LICENSE)
+
 ## 交流
 
-QQ 群：67729435，微信群请加机器人 spaces_ac_cn
+QQ 群：67729435。加入微信群，请添加机器人 `spaces_ac_cn`。

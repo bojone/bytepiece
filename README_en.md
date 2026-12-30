@@ -13,19 +13,23 @@
 <p align="center">
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md">Guide</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md">Algorithm</a> ·
-  <a href="https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md">Code</a> ·
-  <a href="https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md">Benchmarks</a> &emsp; &emsp;
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md">Implementation</a> ·
+  <a href="https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md">Benchmarks</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/models/README_en.md">Models</a> ·
   <a href="https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md">Changelog</a> ·
-  <a href="https://github.com/bojone/bytepiece/blob/main/tests/README_en.md">Tests</a> |
+  <a href="https://github.com/bojone/bytepiece/blob/main/tests/README_en.md">Tests</a> &nbsp;|&nbsp;
   <a href="https://github.com/bojone/bytepiece/blob/main/README.md">中文</a>
 </p>
 
 </div>
 
-**BytePiece** is a Unigram tokenizer that works directly on UTF-8 bytes. It learns pieces without first splitting on spaces, punctuation, or line breaks. A Chinese word or a newline followed by indentation can each form a single token.
+**BytePiece** is a byte-based Unigram tokenizer. It learns a vocabulary of pieces and their scores from a corpus. By default, it chooses the segmentation with the highest sum of piece scores. Spaces, punctuation and line breaks can all occur inside a piece, so a newline and the indentation that follows it can form a single token.
+
+How will a tokenizer trained on just four sentences split `今天天气不错` (the weather is nice today)? The training corpus contains `今天` (today), `天气` (weather) and `不错` (nice), but never the full sentence.
 
 ## Quickstart
+
+BytePiece requires Python 3.8+ and NumPy. Building from source also requires a C++17 compiler.
 
 ```bash
 pip install -U bytepiece
@@ -51,33 +55,43 @@ assert tok.decode(ids) == '今天天气不错'
 ['今天', '天气', '不错']
 ```
 
-[Pretrained vocabularies](https://github.com/bojone/bytepiece/blob/main/models/README_en.md) are available. See the [user guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) for training, tokenization and storage examples.
+**One piece.** `天气` occurs in both of the first two sentences. The tokenizer learns it as a single piece, so one ID represents its six UTF-8 bytes. All three pieces in this example can be decoded separately. In general, a character can span several pieces. To recover the text, decode the entire ID sequence as in the last line.
 
-## Key features
+**The whole sentence.** Six Chinese characters occupy 18 bytes. The three tokens therefore cover six bytes each on average, or 6 B/Tok. This ratio measures sequence length. To measure how predictable the sequence is, we also need a language model.
 
-- **Training budgets.** `max_vocab_size` caps vocabulary size. `min_compression` sets a minimum average number of bytes per token on the training corpus. Use either or both.
-- **Higher-order pruning.** The default is `order=1`. Higher orders use [any-gram](https://github.com/bojone/any-gram) to score deletions, with the document-prefix cache enabled by default. Set `cache=False` for the base model alone.
-- **Deterministic tokenization and perfect sampling.** Choose the most probable segmentation by default, or set `alpha >= 0` to sample from all valid segmentations. A fixed seed gives reproducible results across thread counts.
-- **Batching and integration.** Use threaded NumPy batches, streaming decoding, special tokens, FIM and chat templates, or export to Hugging Face and SentencePiece.
+## Core features
+
+| Question | Interface and conventions |
+| :--- | :--- |
+| What can I tokenize? | BytePiece normalizes `str` input to NFC and encodes it as UTF-8. It preserves `bytes` input as supplied. The trained vocabulary retains all 256 single bytes. |
+| How do I control vocabulary size and sequence length? | `max_vocab_size` caps the vocabulary. `min_compression` sets a target minimum B/Tok on the training corpus. Use either or both. If they conflict, the vocabulary cap takes priority. |
+| Which model scores deletions? | The default is `order=1`. Higher orders use [any-gram](https://github.com/bojone/any-gram) with its document-prefix cache enabled by default. Set `cache=False` to use the base model alone. |
+| Can the same input have several segmentations? | By default, `encode()` uses Viterbi to maximize the total score. Set `alpha >= 0` to sample instead. At `alpha=0`, all valid segmentations are equally likely. For a fixed seed and batch, the sample is independent of the thread count. |
+| How do I process a batch? | `encode_batch()` returns a list of IDs per document. `encode_batch_flat()` returns a flat NumPy array of IDs and an array of document offsets. Both support multiple threads. |
+| How do I use the tokenizer with a model? | The [user guide](https://github.com/bojone/bytepiece/blob/main/docs/guide_en.md) covers special tokens, fill-in-the-middle (FIM) training, chat templates, streaming decoding and export to Hugging Face and SentencePiece. The [model catalog](https://github.com/bojone/bytepiece/blob/main/models/README_en.md) provides pretrained vocabularies. |
 
 ## Algorithm
 
-**Grow-and-Prune** starts with all 256 individual bytes and learns the vocabulary in two steps:
+**How does BytePiece learn a vocabulary?** Grow-and-Prune starts with all 256 single bytes. It first expands the candidate vocabulary, then decides which pieces to keep.
 
-1. **Grow.** Tokenize with the current vocabulary using Viterbi, then merge a batch of adjacent pieces ranked by unigram gain.
-2. **Prune.** Estimate the cost of splitting each piece by leaving out one document at a time. Select deletions by prediction cost and budget. Higher-order pruning runs for up to two rounds, each with fresh tokenization and counts.
+| Stage | Alternatives | Selection criterion |
+| :--- | :--- | :--- |
+| Grow | Keep adjacent pieces `u` and `v` separate or merge them into `uv`. | Estimate the savings under a unigram model and add profitable merges in batches. |
+| Prune | Keep `uv` or disable it and segment its bytes using the remaining pieces. | Use leave-one-document-out statistics to estimate the change in prediction cost. Select deletions subject to the vocabulary and sequence length budgets. |
 
-Higher-order training requires `any-gram>=0.2.0`. On Linux or macOS, install a C++17 compiler and run `pip install -U "bytepiece[high-order]"`. For example, `Trainer(max_vocab_size=64000, order='inf')` prunes with the cached unbounded-order model. The cache uses only the observed document prefix and resets at document boundaries.
+**Where does the higher-order model enter?** `order` selects the model that scores splits during pruning. Grow ranks merges by unigram gain even when Prune uses an unbounded-order model. Higher-order pruning runs for up to two rounds. Each round starts by tokenizing the corpus and counting pieces with the current vocabulary. The final vocabulary may be smaller than the cap. After training, tokenization and sampling require only the exported Unigram vocabulary.
 
-The final vocabulary can be smaller than the cap. After training, tokenization and sampling use only the exported Unigram vocabulary.
+On Linux or macOS, install a C++17 compiler and run `pip install -U "bytepiece[high-order]"` to install `any-gram>=0.2.0` for higher-order training. For example, `Trainer(max_vocab_size=64000, order='inf')` prunes with the cached unbounded-order model. The cache uses only the observed prefix and resets at each document boundary.
 
-[Mathematical derivation](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) · [Implementation](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md)
+[Derivation](https://github.com/bojone/bytepiece/blob/main/docs/algorithm_en.md) · [Implementation](https://github.com/bojone/bytepiece/blob/main/docs/implementation_en.md) · [Higher-order split scoring](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md)
 
 ## Performance
 
 ### Pruning and held-out prediction cost
 
-Training used 900 MB of Chinese, English and code, a 64,000-token cap and 16 threads. The first row uses unigram pruning. The other three use unbounded-order pruning: BytePiece 1.0.1 with the earlier base, then 1.0.2 with the new base and with caching. Each vocabulary was evaluated at unbounded order with any-gram 0.2.0 on the same 24 MB held-out set. **Rows select pruning; the last two columns select scoring.**
+**Vary the pruning method and keep the training corpus fixed.** All four runs used 900 MB of Chinese, English and code, a vocabulary cap of 64,000 and 16 threads. The first row uses unigram pruning. The other three use unbounded-order pruning. Their labels name the any-gram version: 0.1.3 with BytePiece 1.0.1, or 0.2.0 with BytePiece 1.0.2.
+
+For each vocabulary we re-encoded the training corpus and the same 24 MB held-out set, then fitted any-gram 0.2.0 and measured unbounded-order bits per byte (BPB). **Read down a column to compare pruning methods. Read across a row to see the effect of the cache at evaluation time.**
 
 | Pruning | Vocab | Time (s) | Peak (GiB) | Held-out B/Tok | Base BPB ↓ | + Cache BPB ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -114,6 +128,10 @@ On 96 MB of mixed text, BytePiece 1.0.2 trained and saved a 49,995-entry vocabul
 }
 ```
 
-## Communication
+## License
 
-QQ Group: 67729435, for WeChat group please add robot spaces_ac_cn
+[Apache License 2.0](https://github.com/bojone/bytepiece/blob/main/LICENSE)
+
+## Community
+
+QQ group: 67729435. To join the WeChat group, add the bot `spaces_ac_cn`.

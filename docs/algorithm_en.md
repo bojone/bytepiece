@@ -1,321 +1,333 @@
-[Home](../README_en.md) · [Guide](guide_en.md) · **Algorithm** · [Code](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Models](../models/README_en.md) · [Changelog](CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](algorithm.md)
+[Home](../README_en.md) · [Guide](guide_en.md) · **Algorithm** · [Implementation](implementation_en.md) · [Benchmarks](benchmarks_en.md) · [Models](../models/README_en.md) · [Changelog](CHANGELOG_en.md) · [Tests](../tests/README_en.md) &nbsp;|&nbsp; [中文](algorithm.md)
 
-# BytePiece: Algorithm & Mathematical Principles
+# How BytePiece works
 
-Which segmentation best explains a text? Which pieces are worth keeping across documents? The first question concerns paths; the second concerns vocabulary learning. For stochastic tokenization, we sample a path instead of maximizing its score.
+Suppose a vocabulary contains `a`, `b`, `c`, `ab` and `bc`. Should we split `abc` into `ab + c` or `a + bc`? If both are useful, how can we sample a segmentation according to its weight? And why did we add `ab` to the vocabulary in the first place?
 
-[Bytes](#1-bytes-and-preprocessing) · [Tokenization](#2-viterbi-tokenization) · [Training](#3-grow-and-prune) · [Sampling](#4-perfect-sampling) · [References](#references)
+All three questions concern the same graph. **Tokenization** finds a highest-scoring path, **sampling** draws a path according to its weight, and **training** determines which edges exist and what each edge scores.
+
+[1. Bytes and boundaries](#1-bytes-and-preprocessing) · [2. Best path](#2-viterbi-tokenization) · [3. Vocabulary learning](#3-grow-and-prune) · [4. Sampling paths](#4-perfect-sampling) · [References](#references)
 
 ## 1. Bytes and preprocessing
 
-### 1.1 Why Bytes?
+### 1.1 From bytes to pieces
 
-Let the UTF-8 encoding of an input text be a byte sequence $`\boldsymbol{c} = (c_1, c_2, \dots, c_l)`$, where $`c_i \in \{0, 1, \dots, 255\}`$. Operating on bytes offers two key advantages:
+Write an ordinary span of input as a byte sequence $`x=(x_1,\ldots,x_l)`$, with $`x_i\in\{0,\ldots,255\}`$. A **piece** is a nonempty byte string in the ordinary vocabulary $`V`$. Each occurrence of a piece in a segmentation is a token. One piece can occur many times in a document.
 
-1. **Byte coverage.** Trained vocabularies retain all 256 individual bytes. Even an unseen word can be represented byte by byte without replacing it with an unknown token.
-2. **Language independence**: No whitespace, punctuation, or language-specific regex rules are needed to define a "word"; segmentation is driven purely by corpus statistics.
+A trained vocabulary retains all 256 single bytes. Every byte string therefore has at least one valid path: one token per byte. Even if a Chinese character has no entry of its own, the tokenizer can represent its UTF-8 bytes individually. To recover text, concatenate the bytes of the pieces before decoding.
 
-### 1.2 Normalization & Chunking Strategy
+### 1.2 Normalization and boundaries
 
-For `str` inputs, **NFC normalization** precedes UTF-8 encoding. For example, `e` followed by `\u0301` and `é` have the same encoding. Decoding therefore recovers the normalized text. Passing `bytes` preserves the original bytes.
+- **Input.** BytePiece normalizes `str` to Unicode NFC before encoding it as UTF-8. For example, `e` followed by `\u0301` yields the same bytes as `é`. Decoding recovers the normalized text. For `bytes` input, BytePiece uses the bytes as supplied.
+- **Training.** Pieces cannot cross document boundaries. Spaces, punctuation and newlines can all occur in a piece, as in `:\n    `. The default `isolate_digits=0` adds no boundaries. A positive integer `k` separates ASCII digits from other content and limits each digit piece to `k` digits. With `'inf'`, digit runs remain separate and only `max_piece_length` limits their length.
+- **Encoding.** The tokenizer emits recognized atomic symbols separately and segments the ordinary spans between them. The training option `ensure_unicode=True` constrains the construction of multibyte pieces, as described in §3.2.
 
-**Newlines (`\n`) carry no special boundary status**: they participate in counting and decoding just like spaces or punctuation, so cross-line structures such as `:\n    ` and `\n    ` can merge into single tokens. Training and inference handle long inputs according to their own optimal properties:
-
-- **Inference.** Dynamic programming spans the text between special tokens. Forward scores need only cover the longest piece. Backpointers use one or four bytes depending on text and piece length. Only segments beyond 1 GB fall back to a sliding window.
-- **Training: full-document exact single-pass decoding (16 MiB safety cap)**: No regex or whitespace pre-tokenization is applied beyond document boundaries and `isolate_digits`. Each training Viterbi pass shares the exact same full-segment decoder as inference—decoding all realistic documents ($`\le 16`$ MiB) in one shot with zero window-boundary approximation, and only falling back to a safe prefix commit at least $`L_{\max}`$ bytes before the 16 MiB cap (seamlessly stitching adjacent token pairs across chunk boundaries) on pathological multi-megabyte single strings.
-
-Two optional training constraints are also available:
-
-- **`ensure_unicode` (default `True`)**: Enables **6-state UTF-8 valid-prefix merge gating** during the Grow phase (see Section 3.2), allowing 2–4 byte characters to close sequentially along valid byte prefixes while blocking cross-character partial-byte merges; any rare unclosed transitional prefixes remaining before the Prune phase redistribute their counts conservatively back to single bytes, guaranteeing every multi-byte token decodes as valid standalone Unicode.
-- **`isolate_digits` (default `0`)**: Takes a non-negative integer or `'inf'`. `0` imposes no constraint; for `k >= 1`, ASCII digits `'0'`–`'9'` and non-digits are chunked separately and never merge, and each digit token contains at most `k` consecutive digits (`k = 1` treats every digit as its own minimal chunk; `'inf'` is bounded only by `max_piece_length`).
+The optimality and sampling results below apply to **one complete span**. Training and encoding use windows of at most 16 MiB and 1 GiB, respectively. For longer spans the decoder traces back from the window end to a piece boundary, emits the leading portion and resumes at that boundary. Training counts adjacent pairs across windows. Later windows cannot revise the portion already emitted.
 
 ## 2. Viterbi tokenization
 
-### 2.1 Maximum-Likelihood Objective
+### 2.1 Scoring a path
 
-Given a vocabulary $`V`$ where each token $`w \in V`$ has probability $`p(w)`$ (estimated from normalized counts during training), let $`\Omega(\boldsymbol{c})`$ be the set of all valid segmentations of $`\boldsymbol{c} = c_1 c_2 \cdots c_l`$. Unigram tokenization selects the segmentation $`\boldsymbol{w} = (w_1, w_2, \dots, w_k)`$ with the highest joint probability:
+Take byte boundaries $`0,1,\ldots,l`$ as vertices. Whenever $`w_{i,e}=x_{i+1}\cdots x_e`$ is an available piece, draw an edge from $`i`$ to $`e`$ with score $`s(w_{i,e})`$. All edges point to the right. Each path from 0 to $`l`$ corresponds to exactly one segmentation. Write $`\Omega(x)`$ for the set of all valid segmentations.
 
-$$
-\boldsymbol{w}^{\ast} = \mathop{\arg\max}_{\boldsymbol{w} \in \Omega(\boldsymbol{c})} P(\boldsymbol{w}) = \mathop{\arg\max}_{(w_1,\dots,w_k)} \prod_{i=1}^{k} p(w_i)
-$$
-
-From an information-theoretic perspective, $`-\log P(\boldsymbol{w}) = \sum_i [-\log p(w_i)]`$ is the code length (minimum description length) of the sequence under this segmentation. Maximizing joint probability is therefore equivalent to **minimizing cross-entropy code length (BPB)**, aligning naturally with the maximum-likelihood objective of large language models.
-
-**Closed byte alphabet**: Because all 256 single bytes always remain in $`V`$ and share the same normalization ($`\sum_{w \in V} p(w) = 1`$), every byte string is segmentable without `<unk>`. BytePiece thus defines a **strictly normalized, complete probability model** over all byte strings. By contrast, open-character-set Unigram models must approximate unseen characters via $`P(\langle\text{unk}\rangle) \cdot Q(w \mid \langle\text{unk}\rangle)`$; treating the aggregate `<unk>` event probability as the probability of each individual unseen character would leak total probability mass ($`\gt 1`$).
-
-### 2.2 Dynamic Programming
-
-In log space, let $`s(w) = \log p(w)`$ (with $`s(w) = -\infty`$ for $`w \notin V`$). Let $`S^{\ast}(e)`$ denote the optimal segmentation score of the prefix $`c_1 c_2 \cdots c_e`$, with $`S^{\ast}(0) = 0`$. The Bellman recurrence is:
+In a Unigram vocabulary built from counts, $`s(w)=\ln p(w)`$. The score of a path is the sum of its edge scores:
 
 $$
-S^{\ast}(e) = \max_{0 \le s \lt e} \Big[ S^{\ast}(s) + s(c_{s+1} \cdots c_e) \Big]
+S(\boldsymbol w)=\sum_{j=1}^k s(w_j),\qquad
+\boldsymbol w^\ast\in\mathop{\arg\max}_{\boldsymbol w\in\Omega(x)} S(\boldsymbol w).
 $$
 
-Recording the maximizing start position $`r(e) = \arg\max_s [\cdots]`$ allows backtracking from $`e = l`$ to recover the optimal segmentation. If the longest token in the vocabulary has $`L_{\max}`$ bytes, enumerating all vocabulary prefix matches at each start position via a Trie or Double-Array Trie yields a total time complexity of $`\mathcal{O}(l \cdot L_{\max})`$, which is strictly linear in the text length $`l`$.
+**Example: three paths.** Give `a`, `b`, `c`, `ab` and `bc` probabilities 0.20, 0.10, 0.10, 0.10 and 0.15, respectively. The remaining pieces account for 0.35 of the probability mass and do not match `abc`. For ease of calculation, the table shows path weights $`\exp S`$.
 
-**Tie-breaking rule**: When two segmentations have exactly equal scores, the **longer** token ending at $`e`$ (i.e., the smaller start index $`s`$) is preferred, implemented by updating the maximum only on strict inequality (`>`).
+| Segmentation | Calculation | Path weight |
+| :--- | :--- | ---: |
+| `a + b + c` | 0.20 × 0.10 × 0.10 | 0.002 |
+| `ab + c` | 0.10 × 0.10 | 0.010 |
+| `a + bc` | 0.20 × 0.15 | **0.030** |
+
+`a + bc` wins. Both it and `ab + c` have two tokens, but its weight is three times as large. Taking the negative base-2 logarithm of the weight gives the path cost in bits, $`-S/\ln 2`$. Dividing by the fixed input length in bytes gives the BPB of this segmentation under the model.
+
+**What is normalized?** Piece probabilities satisfy $`\sum_{w\in V}p(w)=1`$. For a fixed token count $`k`$, the product weights also sum to one over $`V^k`$. Summing over all lengths would contribute one for each length. A probability distribution over all finite byte strings would require a length or stopping rule and a sum over paths spelling the same string. In §4 we normalize only over the finite set $`\Omega(x)`$ for a given input.
+
+### 2.2 A recurrence over the last piece
+
+Let $`I(e)=\{i:0\le i\lt e,\ w_{i,e}\in V\}`$ contain the valid predecessors of endpoint $`e`$, counting only available edges. If an optimal path ends with $`i\to e`$, its prefix ending at $`i`$ must also be optimal. Otherwise we could improve the whole path by replacing just that prefix. Hence
+
+$$
+F(0)=0,\qquad
+F(e)=\max_{i\in I(e)}\big[F(i)+s(w_{i,e})\big].
+$$
+
+Record a maximizing predecessor $`r(e)`$. Start at $`e=l`$ and repeatedly set $`e\leftarrow r(e)`$ until reaching 0 to recover the pieces in reverse order. The implementation visits starts in ascending order and updates only on a strict improvement. At a tied endpoint, the earlier start wins, giving the longer final piece.
+
+A double-array trie finds matching pieces starting at each byte. If the longest piece occupies $`L_{\max}`$ bytes, the forward pass takes $`O(lL_{\max})`$ time, linear in the input length for a fixed vocabulary. Forward scores need only the last $`L_{\max}`$ positions. Traceback storage grows with the span length. See [Implementation](implementation_en.md).
 
 ## 3. Grow-and-Prune
 
-**Grow** identifies adjacent pieces worth merging. **Prune** asks which merges remain useful in other documents. The first step uses the [minimum-entropy merge criterion](https://kexue.fm/archives/5476); the second uses document-level leave-one-out (LOO) scoring. `order` changes how pruning is scored, not the structure of the resulting tokenizer.
+So far we have taken the vocabulary and scores as given. To learn them, **Grow** estimates how much a merge would save. **Prune** estimates how much it would cost to split a piece back up. The two stages use the following sign conventions and units:
 
-![BytePiece Grow-and-Prune: unigram growth and optional higher-order pruning with a prefix cache](assets/architecture_en.svg)
+| Stage | Quantity | Favorable sign | Unit |
+| :--- | :--- | :--- | :--- |
+| Grow | Cost before merging minus cost after merging | Positive gain | nat |
+| Unigram Prune | Cost after splitting minus cost before splitting | Negative delta | nat |
+| Higher-order Prune | Cost after splitting minus cost before splitting | Negative delta | bit |
 
-| Symbol | Meaning |
-| :--- | :--- |
-| $`V`$ | Current vocabulary |
-| $`C_w`$ · $`C_{d,w}`$ | Count of a piece in the corpus and in document d, respectively |
-| $`T = \sum_{w\in V} C_w`$ | Total number of tokens |
-| $`B`$ | Total UTF-8 bytes in the source text |
-| $`\phi(x) = x \ln x`$ | Set $`\phi(0) = 0`$ |
+![Growing a vocabulary from single bytes and pruning it with unigram or higher-order leave-one-out costs](assets/architecture_en.svg)
 
-### 3.1 Grow Phase Objective: 1st-Order Merge Loss
+Let $`C_{d,w}`$ count occurrences of piece $`w`$ in document $`d`$. Write $`C_w=\sum_d C_{d,w}`$, $`T_d=\sum_w C_{d,w}`$ and $`T=\sum_d T_d`$. The corpus contains $`B`$ bytes after the preprocessing in §1. Changing the segmentation changes $`T`$ while keeping $`B`$ fixed. Natural logarithms give costs in nats. Divide by $`\ln 2`$ to convert to bits.
 
-Under the round-$`r`$ vocabulary $`V_r`$ (starting at $`V_0 = \{0, 1, \dots, 255\}`$), deterministic global Viterbi segmentation gives empirical probabilities $`p(x) = C_x / T`$ and corpus-wide 1st-order negative log-likelihood (NLL, in natural-log nats):
+### 3.1 Grow: the gain from a merge
 
-$$
-\mathrm{NLL}_1(V_r) = -\sum_{x \in V_r} C_x \ln \frac{C_x}{T} = T \ln T - \sum_{x \in V_r} C_x \ln C_x = \phi(T) - \sum_{x \in V_r} \phi(C_x)
-$$
-
-Dividing by the constant $`B \ln 2`$ yields 1st-order bits per byte ($`\text{BPB-1}`$), so minimizing $`\mathrm{NLL}_1`$ is strictly equivalent to minimizing $`\text{BPB-1}`$.
-
-On the current segmented stream, count every adjacent token pair $`(u, v)`$ as $`C_{uv}`$ (for $`u = v`$, count non-overlapping pairs in runs—e.g. `aaa` counts once—so $`2 C_{uu} \le C_u`$). Merging $`(u, v)`$ into a new piece $`w = u \circ v`$ applies effectively $`f = \min(C_{uv}, C_u, C_v)`$ times (or $`f = \min(C_{uu}, \lfloor C_u / 2 \rfloor)`$ if $`u = v`$). After merging:
-- Total tokens drop from $`T`$ to $`T - f`$;
-- The new piece $`w`$ gets count $`f`$;
-- Component counts drop to $`C_u - f`$ and $`C_v - f`$ (or $`C_u - 2f`$ when $`u = v`$).
-
-All other counts stay fixed. Define the **merge gain** as NLL before the merge minus NLL after it. A positive value favors merging. Writing $`A(x, f) = \phi(x) - \phi(x-f)`$, we obtain
+**Fix the current segmentation.** The unigram maximum likelihood estimate is $`p(w)=C_w/T`$. Write $`\phi(x)=x\ln x`$, with $`\phi(0)=0`$. The in-sample negative log likelihood is
 
 $$
-\Delta\mathrm{NLL}_{\text{merge}}(u,v) = A(T,f) + \phi(f) - \begin{cases}
-A(C_u,f) + A(C_v,f), & u \ne v \\
-A(C_u,2f), & u = v
+\mathcal L_1=-\sum_{w:C_w\gt 0} C_w\ln\frac{C_w}{T}
+=\phi(T)-\sum_{w\in V}\phi(C_w).
+$$
+
+Consider a single merge $`u+v\to uv`$ that creates a new piece `uv` from $`f`$ disjoint adjacent pairs. The total falls to $`T-f`$, and the new piece has count $`f`$. For $`u\ne v`$, each component loses $`f`$ occurrences. For $`u=v`$, one piece loses $`2f`$ occurrences. For instance, a run of three `a` tokens yields only one `aa` merge.
+
+Set $`A(x,f)=\phi(x)-\phi(x-f)`$. The other terms cancel, giving the [unigram merge gain](https://kexue.fm/archives/5476):
+
+$$
+G(u,v)=\mathcal L_{\mathrm{before}}-\mathcal L_{\mathrm{after}}
+=A(T,f)+\phi(f)-\begin{cases}
+A(C_u,f)+A(C_v,f), & u\ne v, \\
+A(C_u,2f), & u=v.
 \end{cases}
 $$
 
-When $`f \ll C_u, C_v \ll T`$, a first-order Taylor expansion gives $`A(x,f) \approx f(\ln x + 1)`$. Substitution yields:
+The difference is exact for this change in counts. When ranking candidates, the trainer gives even an unobserved single byte a count of one and uses the resulting working counts and total. Several merges can compete for the same position. After adding a batch of pieces, the trainer tokenizes the corpus again to see how often each piece is used.
+
+**Connection to pointwise mutual information.** When $`f`$ is small relative to the counts, $`A(x,f)\approx f(\ln x+1)`$. For distinct $`u,v`$, substitution yields
 
 $$
-\begin{aligned}
-\Delta\mathrm{NLL}_{\text{merge}}(u,v) &\approx f(\ln T + 1) + f\ln f - f(\ln C_u + 1) - f(\ln C_v + 1) \\
-&= f\left(\ln\frac{fT}{C_u C_v} - 1\right) \\
-&= f\big(\mathrm{PMI}(u,v) - 1\big)
-\end{aligned}
+G(u,v)\approx f\left(\ln\frac{fT}{C_u C_v}-1\right).
 $$
 
-where $`\mathrm{PMI}(u, v) = \ln \frac{p(u, v)}{p(u)\, p(v)} = \ln \frac{f \cdot T}{C_u C_v}`$ is the **Pointwise Mutual Information** of $`(u, v)`$, measuring how much more often $`u`$ and $`v`$ co-occur than expected under independence. This is the core result of [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476): merge loss naturally enforces a dual gate of frequency $`f`$ and cohesion $`\mathrm{PMI} \gt 1`$, scoring cohesive subwords strongly positive while rejecting loose cross-boundary pairs ($`\mathrm{PMI} \lt 1`$) with negative scores—discovering complete words and cross-line indentation without any hand-crafted regex.
+The logarithm has the form of pointwise mutual information (PMI). It compares the observed pair count $`f`$ with the reference count $`C_uC_v/T`$ under independence. Document boundaries and disjoint pairing affect this approximation. For $`T=400`$, $`C_u=C_v=25`$ and $`f=4`$, the approximation gives −0.240 nats while the original expression gives **+0.417 nats**. The trainer uses the original expression. A threshold on PMI alone would miss this candidate.
 
-### 3.2 Grow Phase Procedure: Geometric Batch Growth & 6-State UTF-8 Valid-Prefix Gating
+### 3.2 Grow: batches and vocabulary snapshots
 
-Let $`K_1, K_2, \dots`$ be the requested piece budgets (after reserving `<pad>`, `<bos>`, `<eos>`, and any training-time special tokens), with per-tier overshoot thresholds $`K_{\text{grow}, i} = \lceil 1.5 K_i \rceil`$ (pure single-byte tiers $`K_i \le 256`$ export directly from Round 0 single-byte counts) and maximum threshold $`K_{\text{grow}} = \max_i K_{\text{grow}, i}`$. Training grows $`V_0`$ along the fixed $`1.5\times`$ geometric trajectory (without clamping step sizes to any intermediate $`K_i`$) until $`|V_r| \ge K_{\text{grow}}`$:
+**How are candidates generated?** Round zero starts with all single bytes. A $`256\times256`$ table counts adjacent byte pairs, from which the trainer adds up to 256 new pieces. Subsequent rounds use the current vocabulary to run Viterbi and collect piece counts and pair counts in the same pass. A candidate must satisfy the length and byte constraints, occur at least twice as a pair and have positive merge gain.
 
-1. **Round 0 (byte pairs)**: Each byte is one piece. A single pass over the corpus populates a dense $`256 \times 256`$ table of adjacent byte counts. Rank eligible pairs with positive $`\Delta\mathrm{NLL}_{\text{merge}}`$ by decreasing gain and add up to 256 of them, for at most 512 pieces.
-2. **Round $`r`$ ($`|V_r| \lt K_{\text{grow}}`$, geometric step $`g = 1.5`$):**
-   - Runs a **single-pass global Viterbi scan** over the corpus under $`V_r`$, accumulating token counts $`C_x`$ and adjacent pair counts $`C_{uv}`$ simultaneously;
-   - Drops multi-byte "ghost" pieces whose Viterbi count hit zero (completely shadowed by better segmentations) to obtain the surviving set $`V_r^{\text{alive}}`$ (recording them as tried so they are never re-added; since zero-count pieces appear in zero pairs, removing them immediately does not affect pair counts);
-   - Sorts all candidate pairs with $`\Delta\mathrm{NLL}_{\text{merge}}(u, v) \gt 0`$ and $`|u| + |v| \le L_{\max}`$ deterministically in descending order of merge loss, pair count, and lexicographical byte order, adding up to $`\max(1, \lfloor |V_r^{\text{alive}}| / 2 \rfloor)`$ previously untried pieces (never clamped to $`K_{\text{grow}}`$).
-3. **6-state UTF-8 valid-prefix merge gating (`ensure_unicode=True`)**:
-   Multi-byte UTF-8 characters (3-byte CJK, 4-byte emoji) must pass through 2- or 3-byte transitional prefixes during pairwise merging (for example, `中` is `E4 B8 AD`, progressing `E4` $`\to`$ `E4 B8` $`\to`$ `E4 B8 AD`). To allow valid characters to close cleanly while blocking all cross-character partial-byte merges (e.g., `continuation + valid char` or `valid char + half char`), each piece is pre-tagged with a 6-state label $`k(w) \in \{0, 1, 2, 3, 4, 5\}`$:
-   - $`k = 0`$ (`COMPLETE`): valid standalone UTF-8 (ASCII or complete multi-byte characters/words);
-   - $`k = 1`$ (`CONT`): single UTF-8 continuation byte (`0x80`–`0xBF`);
-   - $`k = 2, 3, 4`$ (`NEED1 / NEED2 / NEED3`): valid proper prefix of a single multi-byte character needing $`k - 1`$ more continuation bytes;
-   - $`k = 5`$ (`INVALID`): invalid byte or overlong/surrogate prefix.
+Rank pairs by decreasing gain, then decreasing pair count. Break remaining ties by ascending bytewise lexicographic order, first on the left piece and then on the right. Different pairs can spell the same byte string. The trainer skips strings it has already tried.
 
-   Merging $`(u, v)`$ is permitted if and only if:
+**How many pieces can a round add?** Suppose a round starts with $`M`$ ordinary pieces. Removing unused multibyte pieces leaves $`M_{\mathrm{live}}`$ entries. After round zero, the maximum number of additions per round is
 
 $$
-(k(u) = 0 \thinspace \wedge\thinspace k(v) = 0) \quad \vee\quad (2 \le k(u) \le 4 \thinspace \wedge\thinspace k(v) = 1)
+\min\big(\lfloor 1.5M\rfloor,2^{20}-1\big)-M_{\mathrm{live}}.
 $$
 
-4. **In-flight branching & final sync**: Each target $`K_i`$ is exported at the first milestone with $`|V_r| \ge K_{\text{grow}, i}`$, reusing the full-corpus Viterbi counts already computed for that milestone (if the top tier's final batch has not yet been re-segmented, a count-only Viterbi pass refreshes frequencies before exporting). Before exporting, when `ensure_unicode=True`, any remaining unclosed transitional prefixes ($`k(w) \neq 0`$ multi-byte pieces) are removed with their counts redistributed to their constituent single bytes.
+For example, a round starting with 1,000 pieces and retaining 950 can add up to 550. Actual growth also depends on the number of eligible candidates.
 
-### 3.3 Prune Phase (1st-Order): Document-Level LOO & Deletion Loss
+**How does a character emerge from bytes?** The UTF-8 bytes of `中` are `E4 B8 AD`. The first merge gives `E4 B8`, which cannot yet be decoded on its own. Appending `AD` completes the character. The default `ensure_unicode=True` uses six states to distinguish complete pieces from intermediate prefixes:
 
-Bottom-up pairwise merging inevitably leaves two kinds of undesirable pieces: **transitional fragments** (partial subwords that survive with tiny residual counts after full words emerge) and **single-document overfit pieces** (for example, a log file repeating `exp_id_1024` 50 times looks frequent in aggregate counts yet never generalizes outside that document).
-
-To catch both cleanly, the Prune phase uses **document-level leave-one-out (LOO)**: when evaluating the probability of piece $`w`$ inside document $`d`$, subtract document $`d`$'s own contribution $`C_{d,w}`$ from the global count $`C_w`$, using the leave-one-out count $`C_w - C_{d,w} + \varepsilon`$ (where tiny smoothing $`\varepsilon = 10^{-4}`$ prevents $`\ln 0`$ divergence). Intuitively:
-- For common words spread across many documents, $`C_w - C_{d,w} \approx C_w`$ and scores barely change;
-- If a string occurs only in this document, $`C_w - C_{d,w} = 0`$. Its probability then comes from smoothing.
-
-At the **first geometric milestone satisfying $`|V_r| \ge K_{\text{grow}, i}`$** (multi-tier training `[200k, 150k, 100k, 50k]` simply forks on the fly at each crossed milestone, guaranteeing 100% bit-exact parity with standalone training at zero extra scan cost), pruning alternates two steps:
-
-1. **Dead-piece elimination (`drop_dead`)**: Build the Unigram model $`s(w) = \ln(C_w / T)`$ over $`V`$ and Viterbi-decode each piece itself; any $`w`$ whose optimal split is not itself (i.e., $`w = u_1 \circ u_2 \circ \cdots`$ with $`\prod_i p(u_i) \gt p(w)`$) can never be emitted in any text, so it is removed with its count redistributed along its optimal split until convergence.
-2. **Deletion-loss pruning ($`|V| \to K`$)**: Measure how much global NLL increases when deleting a multi-byte piece $`w`$ (higher loss means a more valuable piece; negative loss means deleting $`w`$ directly lowers LOO cross-entropy).
-
-To derive the exact 1st-order deletion loss of $`w`$, find its optimal alternative split $`\mathrm{alt}(w) = (u_1, \dots, u_k)`$ ($`k \ge 2`$, sub-piece multiplicity $`m_u`$ with $`\sum_u m_u = k`$) forbidding the whole-piece edge. Deleting $`w`$ redirects all $`C_w`$ occurrences to $`\mathrm{alt}(w)`$: total tokens rise from $`T`$ to $`T' = T + (k - 1) C_w`$, and each sub-piece count rises from $`C_u`$ to $`C_u + m_u C_w`$.
-
-Under in-sample MLE, the global NLL increase is:
-
-$$
-\begin{aligned}
-\Delta\mathrm{NLL}_{\text{MLE}}(w) &= \mathrm{NLL}_1(V \setminus \lbrace w \rbrace) - \mathrm{NLL}_1(V) \\
-&= \phi(T') - \phi(T) + \phi(C_w) \\
-&\quad - \sum_u \big[\phi(C_u + m_u C_w) - \phi(C_u)\big]
-\end{aligned}
-$$
-
-Replacing $`w`$'s in-sample self-term $`\phi(C_w) = C_w \ln C_w`$ with its document-level LOO counterpart gives:
-
-$$
-\begin{aligned}
-\Phi_{\text{LOO}}(w) &= \sum_{d:\thinspace C_{d,w} \gt 0} C_{d,w}\thinspace \ln(C_w - C_{d,w} + \varepsilon) \\
-\delta\Phi(w) &= \min\big(0,\thinspace \Phi_{\text{LOO}}(w) - C_w \ln C_w\big)
-\end{aligned}
-$$
-
-Here $`\delta\Phi(w) \le 0`$ is $`w`$'s document-level LOO correction (computed in one lightweight self-consistent histogram pass and reused across halving steps to avoid corpus rescans; external corpus-free `Tokenizer(..., drop_dead=True)` uses $`\varepsilon = 0,\; \delta\Phi(w) = 0`$, recovering pure MLE). Setting smoothed totals $`\tilde{T} = T + \varepsilon |V|`$ and $`\tilde{C}_u = C_u + \varepsilon`$, and grouping $`C_w \ln \tilde{T}`$ with $`\sum_u m_u C_w \ln \tilde{T} = k C_w \ln \tilde{T}`$ to prevent catastrophic cancellation yields a numerically stable approximation to the 1st-order document-level LOO deletion loss (in nats):
-
-$$
-\begin{aligned}
-\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) &= C_w \ln\frac{C_w}{\tilde{T}} + \delta\Phi(w) \\
-&\quad + \big[T + (k-1) C_w\big]\ln\left(1 + \frac{(k-1) C_w}{\tilde{T}}\right) \\
-&\quad - \sum_u \left[\tilde{C}_u \ln\left(1 + \frac{m_u C_w}{\tilde{C}_u}\right) + m_u C_w \ln\frac{\tilde{C}_u + m_u C_w}{\tilde{T}}\right]
-\end{aligned}
-$$
-
-With only `min_compression` set, the Grow stopping probe recomputes the full leave-one-out objective on the current segmentation: $`\sum_d T_d\ln(T-T_d+\varepsilon |V|)-\sum_w \Phi_{\text{LOO}}(w)`$, where $`T_d`$ is the token count of document $`d`$. Prune applies the leave-one-out correction to the candidate itself and estimates the subpiece and length changes from pooled counts.
-
-All 256 single bytes receive $`+\infty`$ so fallbacks are always preserved. While $`|V| \gt K`$, pruning halves down to $`\max(K, \lfloor |V| / 2 \rfloor)`$ per step (via the Section 3.5 solver), redistributing counts and removing dead pieces; once $`|V| \le K`$, it runs up to 2 equally split constrained cleanup rounds to clear any remaining overfit pieces with $`\Delta\mathrm{NLL}_{\text{del}}^{(1)}(w) \lt 0`$.
-
-### 3.4 Prune Phase (High-Order): $`\text{BPB-}n`$ & High-Order LOO Perturbation
-
-#### Held-out prediction cost
-
-Bytes per token measures sequence length. BPB measures the average prediction cost per original byte for a given tokenizer and language model. To compare vocabularies, hold the training corpus, held-out set, language model version, query order and cache setting fixed.
-
-Let $`\tau`$ segment the $`L_d`$ bytes of held-out document $`d`$ into $`T_d`$ tokens. Apply the same tokenizer to the training documents and fit the [any-gram](https://github.com/bojone/any-gram) hierarchical gated model. Write $`a\in\lbrace 0,1\rbrace`$ for the evaluation cache setting and $`x_{d,\lt t}`$ for the prefix before token $`t`$ in that document. Held-out BPB is
-
-$$
-\mathrm{BPB}_{n,a}(\tau) = -\frac{1}{\sum_d L_d}\sum_d\sum_{t=1}^{T_d}\log_2 P_{n,a}(x_{d,t}\mid x_{d,\lt t}).
-$$
-
-- **Base** ($`a=0`$). The unigram uses smoothed frequencies. Finite order $`n`$ uses at most $`n-1`$ previous tokens as context; unbounded order uses all matching suffixes. One fit provides the index and gates for all orders.
-- **Base and document-prefix cache** ($`a=1`$). The model adjusts the base prediction with frequencies from the entire observed prefix. Higher orders also use successor counts for matching suffixes in that document. The cache updates after prediction and resets at document boundaries.
-
-Pruning and evaluation can use different cache settings. Varying the evaluator with a fixed tokenizer measures the predictive effect of caching. Varying the tokenizer with a fixed evaluator measures the effect of pruning. See the [pruning comparison](benchmarks_en.md#21-higher-order-pruning).
-
-#### High-Order Pruning Procedure
-
-For an integer `order` above 1 or `'inf'`, Grow still ranks candidate merges by unigram gain. With only `min_compression` set, the growth stopping probe measures the base leave-one-out cost at the requested order. During Prune, `cache=True` (default) selects the model with the document-prefix cache and `cache=False` selects the base.
-
-**Candidate rules.** Each round tokenizes the training corpus by Viterbi with the current vocabulary, yielding document token sequences $`D`$. For each multi-byte piece $`w`$ with positive count, exclude it and find the best Unigram segmentation $`u=(u_1,\dots,u_k)`$ of its bytes with the remaining pieces. Replacing every occurrence of $`w`$ in $`D`$ with $`u`$ yields $`D_w`$. Each candidate acts independently on the same $`D`$.
-
-**Leave-one-out cost.** Let $`p`$ be the gates calibrated on $`D`$ and $`a`$ the pruning cache setting. For a tokenization $`X`$, $`P_{n,a}^{(-d)}`$ uses global counts from $`X`$ after excluding document $`d`$. If enabled, the cache also uses the observed prefix of that document. At fixed gates, the change in bits is
-
-$$
-\begin{aligned}
-\mathcal L_{n,a}(X;p) &= -\sum_d \sum_{t=1}^{|X_d|} \log_2 P_{n,a}^{(-d)}(X_{d,t}\mid X_{d,\lt t};p), \\
-\Delta_{\mathrm{fix}}(w) &= \mathcal L_{n,a}(D_w;p)-\mathcal L_{n,a}(D;p).
-\end{aligned}
-$$
-
-**Batch estimation.** For in-vocabulary splits, finite-order scoring can compute the fixed-gate delta directly. The unbounded-order fast path shares the original corpus scores, recomputes the replacement block and affected following positions locally, and estimates the effects of changes in global counts and document histories. Even a document without $`w`$ can see different global counts after edits elsewhere. See [any-gram replacement perturbation](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md) for evaluation paths and approximation errors.
-
-**Budget and re-tokenization.** The returned bit delta supplies $`\Delta\mathrm{NLL}^{(n)}_{\mathrm{del}}(w)`$. Negative values indicate expected savings. Each round selects a set of deletions under §3.5, then re-tokenizes the corpus and updates frequencies. Higher-order pruning runs for at most two rounds, followed by dead-piece removal with all individual bytes retained. Inference uses the resulting Unigram vocabulary.
-
-### 3.5 Unified Constrained Optimization: Vocabulary Cap & Minimum Compression
-
-Vocabulary size affects embedding parameters; sequence length affects training cost. Let $`K`$ cap the vocabulary and $`C`$ set the training compression floor. The objective is:
-
-$$
-\min_V \text{BPB-}n(V)\qquad\text{s.t.}\qquad |V|\leq K,\quad B/\text{tok}(V)\geq C
-$$
-
-Let $`T_0`$ be the total corpus token count under candidate vocabulary $`V_0`$, and let $`w_1, \dots, w_M`$ be the multi-byte candidate pieces. Introduce binary variables $`x_i \in \{0, 1\}`$ ($`x_i = 1`$ deletes $`w_i`$), deletion losses $`\Delta_i = \Delta\mathrm{NLL}^{(n)}_{\text{del}}(w_i)`$, and 1st-order token increases $`\delta_i = (k_i - 1) C_{w_i}`$. For any deletion subset $`S \subseteq \{1, \dots, M\}`$, define $`\Delta(S) = \sum_{i \in S} \Delta_i`$ and $`T(S) = \sum_{i \in S} \delta_i`$. The task is to minimize $`\Delta(S)`$ while deleting at least $`D = \max(0,\, |V_0| - K)`$ pieces and keeping token growth within the budget $`B_{\text{tok}} = \max(0,\, B / C - T_0)`$ ($`+\infty`$ when $`C`$ is unset).
-
-1. **Fix the price of one extra token.** Attach a non-negative penalty (Lagrange multiplier) $`\lambda \ge 0`$ to the compression constraint $`T(S) \le B_{\text{tok}}`$, keeping the minimum deletion count as a constraint:
-
-$$
-S^\ast(\lambda) = \mathop{\arg\min}_{|S| \ge D}\thinspace \Big[\Delta(S) + \lambda\thinspace T(S)\Big] = \mathop{\arg\min}_{|S| \ge D} \sum_{i \in S} (\Delta_i + \lambda\thinspace \delta_i)
-$$
-
-   Its exact solution is immediate: compute the penalized score $`s_i(\lambda) = \Delta_i + \lambda \delta_i`$ for each piece, sort ascending, and **select every piece with $`s_i(\lambda) \lt 0`$, padding to the first $`D`$ pieces if fewer than $`D`$ are negative**.
-
-   Crucially, $`T(S^\ast(\lambda))`$ is guaranteed to be **monotonically non-increasing** in $`\lambda \ge 0`$, with a two-line elementary proof: for any $`0 \le \lambda_1 \lt \lambda_2`$, let $`S_1 = S^\ast(\lambda_1)`$ and $`S_2 = S^\ast(\lambda_2)`$. By optimality of each set:
-
-$$
-\begin{aligned}
-\Delta(S_1) + \lambda_1 T(S_1) &\le \Delta(S_2) + \lambda_1 T(S_2) \\
-\Delta(S_2) + \lambda_2 T(S_2) &\le \Delta(S_1) + \lambda_2 T(S_1)
-\end{aligned}
-$$
-
-   Adding both inequalities cancels $`\Delta(S_1)`$ and $`\Delta(S_2)`$ immediately, leaving $`(\lambda_2 - \lambda_1)\big(T(S_2) - T(S_1)\big) \le 0`$, so $`T(S_2) \le T(S_1)`$.
-
-This monotonicity allows a one-dimensional binary search. The three budgets differ as follows:
-
-| Budget | When to prune | Deletion rule |
+| State | Meaning | Allowed state on the right |
 | :--- | :--- | :--- |
-| K only | First round at or above the growth threshold. | No token budget; use $`\lambda=0`$. |
-| C only | After reaching C, monitor LOO loss. Grow two more rounds after the first increase. | Select beneficial deletions within budget. Compression may remain above C. |
-| K and C | Use the growth threshold for K. | Prioritize the vocabulary cap, then the compression floor. |
+| 0 | Complete UTF-8 string | 0 |
+| 1 | One continuation byte, `80`–`BF` in hexadecimal | None |
+| 2, 3, 4 | Valid proper prefix of one character, needing 1, 2 or 3 more continuation bytes, respectively | 1 |
+| 5 | Any other byte string | None |
 
-2. **Check the entire set against the budget.** Removing `abc` alone might yield `ab + c`, adding one token per occurrence. If the same batch removes `ab`, the best remaining split may be `a + b + c`, adding two tokens instead.
+This table checks the states of the two operands. The result is classified again because some leading bytes place tighter restrictions on the second byte. When exporting a snapshot, the trainer removes incomplete or invalid multibyte pieces and credits their counts to the constituent bytes, including repeated bytes. All single bytes remain available.
 
-   `eval_nested_inc` temporarily masks all members of $`S`$ and runs Viterbi on each deleted piece using the surviving vocabulary $`V \setminus S`$. Let $`k_w(V \setminus S)`$ denote the resulting number of pieces. With original boundaries and counts held fixed, the token increase for the set is:
+**When does pruning begin?** Subtract the three built-in symbols and any entries reserved at training time from `max_vocab_size` to get the ordinary piece budget $`K`$, with a minimum of 256. A tier with $`K=256`$ can be exported at round zero. Larger budgets use the threshold $`\lceil 1.5K\rceil`$. For `min_compression` alone, see §3.5.
+
+Each round collects counts before checking the vocabulary size at the start of that round. Tiers that reach their thresholds prune independent copies of the current snapshot. The remaining tiers then take the new pieces. If there are no more candidates, all remaining tiers use the current snapshot. Tiers share the growth process. Unigram pruning can also share leave-one-out statistics for the same snapshot. Higher-order pruning re-encodes the corpus for each tier.
+
+### 3.3 Unigram Prune: from a count delta to a leave-one-out correction
+
+**Why leave out a document?** Suppose a piece occurs 50 times. If all 50 occurrences fall in one document, the count drops to zero when we exclude it. If they occur once each in 50 documents, excluding any one of them leaves 49 occurrences. Leave-one-document-out (LOO) scoring distinguishes these cases.
+
+Take $`\varepsilon=10^{-4}`$. For a fixed segmentation and vocabulary, the unigram LOO probability and the full LOO loss are
 
 $$
-\widehat{\Delta T}_{\text{nested}}(S) = \sum_{w \in S} \big(k_w(V \setminus S) - 1\big)\thinspace C_w
+\begin{aligned}
+p^{(-d)}(w)&=\frac{C_w-C_{d,w}+\varepsilon}{T-T_d+\varepsilon |V|},\\
+\Phi(w)&=\sum_{d:C_{d,w}\gt0} C_{d,w}\ln(C_w-C_{d,w}+\varepsilon),\\
+\mathcal L_{\mathrm{LOO}}&=\sum_d T_d\ln(T-T_d+\varepsilon |V|)-\sum_w\Phi(w).
+\end{aligned}
 $$
 
-In higher-order pruning, let $`m`$ be the number of rounds left (2 in the first round, 1 in the second). Allocate $`(D_r,B_r)=(\lceil D/m\rceil,B_{\text{tok}}/m)`$ and check $`\widehat{\Delta T}_{\text{nested}}(S^\ast(\lambda)) \le B_r`$.
+With only a compression target, unigram Grow uses this full loss to decide when to stop. Recomputing the same objective for every deletion would require updating subpiece counts and lengths in each document. Pruning starts from a simpler difference.
 
-> The monotonicity proof applies to the unrounded linear subproblem. The implementation rounds costs to the nearest millionth and checks the budget using the nested-split estimate. Piece boundaries can move during full-document decoding, so the actual token increase is measured by re-tokenizing the corpus.
+**Step 1: derive the in-sample delta with all other boundaries fixed.** Temporarily disable multibyte piece $`w`$ and run Viterbi on its bytes using the remaining pieces. Suppose the replacement has length $`k\ge2`$ and contains $`m_u`$ copies of each piece $`u`$, with $`\sum_u m_u=k`$. Replacing all $`f=C_w`$ occurrences of $`w`$ adds $`a_u=m_u f`$ occurrences of each subpiece and increases the total by $`h=(k-1)f`$. The count identity in §3.1 gives
 
-### 3.6 Fundamental Differences from Classic BPE
+$$
+\Delta_{\mathrm{MLE}}(w)=\phi(T+h)-\phi(T)+\phi(f)
+-\sum_u\big[\phi(C_u+a_u)-\phi(C_u)\big].
+$$
 
-Although BytePiece shares BPE's bottom-up pairwise Grow-phase shell from the 256 raw bytes, it differs fundamentally in four structural ways:
+For example, both copies of `a` in `aa → a + a` contribute to the same count, adding $`2f`$ in total. Since $`\phi`$ is nonlinear, combine these contributions before taking the difference. This delta is exact for the counts under one substitution rule. A positive value means the split increases cost.
 
-1. **Global optimal probabilistic decoding vs. greedy merge replay**: BPE produces an ordered merge table and must replay merges greedily during both training and inference (no global optimum, no exact posterior sampling). BytePiece maintains an unordered probabilistic vocabulary and runs global Viterbi at both training and inference time, preserving fast Double-Array Trie decoding and exact reservoir sampling.
-2. **Batched geometric reversible growth vs. strictly sequential irreversible steps**: Standard BPE must merge strictly one pair per step (~50,000 sequential dependent steps for a 50k vocab, underutilizing many-core CPUs) and cannot delete transitional or ghost tokens without breaking downstream rules. Because BytePiece re-segments with global Viterbi, it grows geometrically at $`1.5\times`$ in just **12–15 embarrassingly parallel read-only passes**, drops zero-count ghosts every round, and removes transitional fragments in the Prune phase.
-3. **Stateless sequential streaming vs. in-memory doubly linked lists and inverted indices**: Without whitespace pre-tokenization, standard BPE (e.g., `SP-BPE-Raw`) must maintain corpus-wide doubly linked lists and inverted position indices for in-place updates, consuming tens of GB of RAM with cache-hostile random jumps. BytePiece performs purely sequential read-only scans without any inverted index or in-place rewriting, achieving ~10× higher speed at ~1/10th the memory on un-pretokenized byte streams.
-4. **Zero hand-crafted regex pre-tokenization**: Because greedy BPE maximizes raw pair counts (`1` per token), removing hand-crafted regexes causes severe cross-boundary gluing and poor cross-entropy. BytePiece's intrinsic $`\Delta\mathrm{NLL}_{\text{merge}} \approx f(\mathrm{PMI} - 1)`$ gate outperforms BPE on both compression and cross-entropy without any regex.
+**Step 2: correct the contribution of the deleted piece.** On entering unigram pruning, compute and save a correction for each candidate from the initial snapshot:
 
-> [!NOTE]
-> **Historical note**: Earlier versions (`0.6.3`–`0.9.3`) used a 6-gram Byte-based N-gram Language Model (BNLM) for single-pass candidate pre-segmentation, progressively adding boundary calibration (`0.9.0`), unified halving pruning (`0.9.1`), an adaptive square-root count threshold (`0.9.2`), and bidirectional fusion (`0.9.3`). Starting in `0.9.4`, with a high-throughput single-pass streaming Viterbi engine in place, Grow-and-Prune outperformed the legacy BNLM pipeline simultaneously on speed, memory, compression, and BPB across all scales and became the sole training engine.
+$$
+\delta\Phi(w)=\min\big(0,\Phi(w)-\phi(C_w)\big).
+$$
+
+Subsequent rounds retain this correction and use current pooled counts for the subpieces and total length. Set $`\widetilde T=T+\varepsilon |V|`$ and $`\widetilde C_u=C_u+\varepsilon`$. Grouping common logarithmic terms gives the unigram deletion score used in the implementation:
+
+$$
+\begin{aligned}
+\widehat\Delta_1(w)={}& f\ln\frac{f}{\widetilde T}+\delta\Phi(w)
++(T+h)\ln\left(1+\frac{h}{\widetilde T}\right)\\
+&-\sum_u\left[\widetilde C_u\ln\left(1+\frac{a_u}{\widetilde C_u}\right)
++a_u\ln\frac{\widetilde C_u+a_u}{\widetilde T}\right].
+\end{aligned}
+$$
+
+Setting $`\varepsilon=0`$ and $`\delta\Phi=0`$ and using $`\sum_u a_u=f+h`$ recovers $`\Delta_{\mathrm{MLE}}`$. This is also the score used with external counts and no document statistics. With the correction, $`\widehat\Delta_1`$ approximates the change in the full LOO loss.
+
+**Step 3: delete a batch and redistribute counts.** Single bytes are exempt from deletion. The trainer first filters out multibyte pieces with counts below two, then removes dead pieces. If splitting a piece's own bytes strictly improves its score, any ordinary path containing that piece can be improved in place. The trainer removes the piece, credits its count to the replacements, updates scores and repeats the check.
+
+While the vocabulary exceeds its budget, each round uses a temporary cap of $`\max(K,\lfloor |V|/2\rfloor)`$, applies the selection rule in §3.5, redistributes counts and removes dead pieces. Once the cap is met, unigram pruning with LOO corrections allows up to two cleanup rounds for further beneficial deletions within budget.
+
+### 3.4 Higher-order Prune: the cost of a split in context
+
+#### Training: compare rules on a common corpus
+
+With `order` set to an integer above 1 or `'inf'`, Grow still ranks merges by unigram gain. Prune uses the [any-gram](https://github.com/bojone/any-gram) hierarchical gated model with its document-prefix cache enabled by default (`cache=True`).
+
+Each round starts by tokenizing the training corpus with Viterbi under the current vocabulary, yielding token sequences $`D`$ grouped by document. For each observed multibyte piece $`w`$, the trainer still uses unigram scores to find the alternative segmentation. Replacing every occurrence of $`w`$ in $`D`$ with that segmentation yields $`D_w`$. Each rule starts from the same $`D`$.
+
+Let $`\theta`$ denote the gates calibrated on $`D`$, $`n`$ the order and $`a`$ the cache setting. Given a corpus $`X`$, $`P_{n,a}^{(-d)}`$ uses global counts from $`X`$ with document $`d`$ excluded. At fixed gates, the target delta for a single rule is
+
+$$
+\begin{aligned}
+\mathcal L_{n,a}(X;\theta)&=-\sum_d\sum_{t=1}^{|X_d|}\log_2 P_{n,a}^{(-d)}(X_{d,t}\mid X_{d,\lt t};\theta),\\
+\Delta_{\mathrm{fix}}(w)&=\mathcal L_{n,a}(D_w;\theta)-\mathcal L_{n,a}(D;\theta).
+\end{aligned}
+$$
+
+The base model uses counts from the training fold. At finite order $`n`$ it uses at most the last $`n-1`$ tokens. At unbounded order it uses all matching suffixes with successors. The optional cache also uses frequencies and suffix matches from the observed prefix of the current document. It updates after each prediction and resets at document boundaries.
+
+For in-vocabulary splits, finite-order scoring can compute the fixed-gate delta directly. The unbounded-order fast path shares the original corpus scores, recomputes the replacement block and affected following positions locally, and estimates effects outside that window. Even documents without $`w`$ can see different global counts after edits elsewhere. See [Replacement perturbations in any-gram](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md).
+
+The native interface defines `left + right` as the total gain. The any-gram 0.2.0 adapter writes the total gain to `left` and sets `right` to zero. BytePiece takes `-(left + right)` to recover the cost delta, matching the sign of Python's `delta_bits()`.
+
+Each round selects deletions as in §3.5, then re-encodes the corpus and updates counts. Higher-order scoring runs for up to two rounds, followed by cleanup of unused and dead pieces. The exported tokenizer still uses a Unigram vocabulary.
+
+#### Evaluation: compare vocabularies on a common held-out set
+
+Use each tokenizer $`\tau`$ to encode both the training corpus and the held-out set, fitting a language model on the training corpus. Let held-out document $`d`$ occupy $`L_d`$ bytes and contain $`T_d`$ tokens after segmentation. Evaluation uses all training counts (`loo=-1`):
+
+$$
+\mathrm{BPB}_{n,a}(\tau)=-\frac{1}{\sum_d L_d}\sum_d\sum_{t=1}^{T_d}\log_2 P_{n,a}(x_{d,t}\mid x_{d,\lt t}).
+$$
+
+With a fixed tokenizer, switching the evaluation cache on and off measures its contribution to prediction. With a fixed evaluator version, order and cache setting, switching tokenizers compares pruning methods. Training uses LOO statistics to select pieces. The held-out set measures the performance of the resulting vocabulary. See the [pruning comparison](benchmarks_en.md#21-higher-order-pruning).
+
+### 3.5 Vocabulary cap and minimum compression
+
+Vocabulary size affects the number of rows in the embedding table. Sequence length affects the number of tokens the model processes. For $`B`$ training bytes, a target minimum of $`C`$ B/Tok implies a target token count of at most $`B/C`$. Here $`K`$ excludes reserved entries.
+
+| Budget | When Grow exports | How Prune selects |
+| :--- | :--- | :--- |
+| Only $`K`$ | At the growth threshold in §3.2 | Meet the vocabulary cap and allow further beneficial deletions |
+| Only $`C`$ | Once compression reaches the target, compare successive LOO costs to set the threshold as described below | Select beneficial deletions within the token budget. Compression may exceed the target. |
+| Both $`K,C`$ | Use the threshold for $`K`$ | Prioritize the vocabulary cap if the two constraints conflict |
+
+With only $`C`$ set, the trainer monitors the full LOO loss in §3.3 for unigram pruning or the base model's LOO cost at the requested higher order. At the first increase over the previous observation, let $`M`$ be the vocabulary size at the start of the round. Set the export threshold to $`\min(\lceil 1.5^2 M\rceil,2^{20}-1)`$. This allows roughly two rounds at full growth. Actual growth may be slower, or a lack of candidates may stop it early.
+
+**How much of the budget goes to this round?** Suppose there are $`M_{\mathrm{live}}`$ active pieces and $`T_0`$ tokens. The remaining deletion quota is $`D=\max(0,M_{\mathrm{live}}-K)`$, and the remaining token budget is $`B_{\mathrm{tok}}=\max(0,B/C-T_0)`$. Without a cap, set $`D=0`$. Without a compression target, set $`B_{\mathrm{tok}}=+\infty`$.
+
+With $`m`$ higher-order rounds left, allocate a minimum of $`D_r=\lceil D/m\rceil`$ deletions and a budget of $`B_r=B_{\mathrm{tok}}/m`$ to this round. Recompute both from the actual counts in the next round. Unigram pruning uses the temporary cap in §3.3 to set the quota and has access to the entire remaining token budget. Once the cap is met, the cleanup rounds share only the token budget.
+
+For candidate $`w_i`$, let $`\Delta_i`$ be its individual deletion score, $`k_i`$ the length of its alternative split and $`\delta_i=(k_i-1)C_{w_i}`$ the extra tokens. Set a price $`\lambda\ge0`$ per extra token and choose a deletion set $`S`$ by solving
+
+$$
+\begin{aligned}
+\Delta(S)&=\sum_{i\in S}\Delta_i,\qquad H(S)=\sum_{i\in S}\delta_i,\\
+S^\ast(\lambda)&\in\mathop{\arg\min}_{|S|\ge D_r}\big[\Delta(S)+\lambda H(S)\big].
+\end{aligned}
+$$
+
+At a fixed price, each deletion costs $`\Delta_i+\lambda\delta_i`$. Select every negative-cost item. If fewer than $`D_r`$ qualify, take the cheapest remaining items until the quota is met. This gives an optimum of the linear subproblem.
+
+**Why can raising the price never increase the linear estimate of token growth?** Take $`0\le\lambda_1\lt\lambda_2`$ and write $`S_j=S^\ast(\lambda_j)`$. Optimality at the two prices gives
+
+$$
+\begin{aligned}
+\Delta(S_1)+\lambda_1 H(S_1)&\le\Delta(S_2)+\lambda_1 H(S_2),\\
+\Delta(S_2)+\lambda_2 H(S_2)&\le\Delta(S_1)+\lambda_2 H(S_1).
+\end{aligned}
+$$
+
+Adding the inequalities gives $`(\lambda_2-\lambda_1)[H(S_2)-H(S_1)]\le0`$, hence $`H(S_2)\le H(S_1)`$. This monotonicity motivates a search over prices.
+
+**Check the whole set against the budget.** Suppose the vocabulary contains `abc` and `ab` but no `bc`. If the best alternative to `abc` is `ab + c`, deleting `abc` alone adds one token per occurrence. If the batch also deletes `ab`, only `a + b + c` remains, adding two tokens per occurrence. To capture this dependency, the trainer masks all pieces in $`S`$ at once and segments each deleted piece with the remaining vocabulary. Keeping the original outer boundaries and counts fixed gives
+
+$$
+\widehat{\Delta T}_{\mathrm{nested}}(S)=\sum_{w\in S}\big[k_w(V\setminus S)-1\big]C_w,
+$$
+
+where $`k_w(V\setminus S)`$ counts the pieces in the replacement for $`w`$ under the remaining vocabulary. The trainer tries a price of zero first. If the joint increase exceeds the round's budget $`B_r`$, it checks a set that meets the quota by taking the smallest individual token increases. If that set uses up or exceeds the budget, the quota takes priority. If there is room to spare, the trainer raises the price and uses bisection, retaining a feasible set it has checked. It rounds costs to the nearest millionth for comparison.
+
+The monotonicity proof applies to the unrounded linear quantity $`H`$. Removing several pieces can change their alternatives, and re-encoding a whole document can move the outer boundaries as well. To check the achieved compression, encode the training corpus with the exported vocabulary.
+
+### 3.6 Comparison with classical BPE
+
+Both approaches can start with single bytes and merge adjacent pieces. They differ in how a merge affects later segmentations.
+
+| Question | Classical byte-level BPE | BytePiece |
+| :--- | :--- | :--- |
+| Which pairs are merged during training? | Typically the most frequent pair at each step | Batches of candidates ranked by unigram merge gain |
+| How are competing segmentations resolved? | By learned merge priority | By the total score of each path |
+| What does the encoder retain? | Vocabulary and merge priorities | Vocabulary and piece scores |
+
+Return to `abc`. If `a + b` takes priority over `b + c` in BPE and no longer merge applies, the result is `ab + c`. The Unigram vocabulary in §2 selects `a + bc`. The two decisions reflect different scoring rules. Speed, memory and compression also depend on the implementation and corpus. See [Benchmarks](benchmarks_en.md) for the configurations measured.
 
 ## 4. Perfect sampling
 
-![Full-Segment Deterministic Viterbi and Linear-Time Perfect Sampling](assets/viterbi_sampling_en.svg)
+![Two recurrences on the same graph: Viterbi takes the maximum, sampling sums path weights](assets/viterbi_sampling_en.svg)
 
-Introducing randomized segmentations (Subword Regularization) during LLM training improves robustness. We wish to sample a segmentation $`\boldsymbol{w}`$ from the Boltzmann distribution over all valid segmentations:
+### 4.1 From the best path to a distribution over paths
 
-$$
-P(\boldsymbol{w}) = \frac{\exp(\alpha S(\boldsymbol{w}))}{\sum_{\boldsymbol{w}' \in \Omega(\boldsymbol{c})} \exp(\alpha S(\boldsymbol{w}'))}, \qquad S(\boldsymbol{w}) = \sum_{i} s(w_i)
-$$
-
-Here $`\alpha`$ is inverse temperature. Zero gives uniform sampling over valid paths. As it tends to infinity, probability concentrates on the highest-scoring paths. Negative values in the API select deterministic Viterbi instead.
-
-### 4.1 The Flaw of Naive Pairwise Sampling
-
-A tempting shortcut is to accept a new candidate during the Viterbi update with probability $`\sigma(\alpha(s_{\text{new}} - s_{\text{old}}))`$. However, this subjects early candidates to a series of unfair pairwise duels. For example, if three equal-score candidates arrive in sequence, the first two compete with probability $`1/2`$, and the winner competes with the third with probability $`1/2`$. The resulting probabilities are $`1/4, 1/4, 1/2`$—systematically favoring later-arriving (typically shorter) candidates and distorting the distribution.
-
-### 4.2 Exact Recurrence via Reservoir Sampling
-
-Define the partition function over all segmentations of the prefix $`c_1 \cdots c_e`$:
+For a given input $`x`$ and inverse temperature $`\alpha\ge0`$, define a distribution on the same paths as in §2:
 
 $$
-Z(e) = \sum_{\boldsymbol{w} \in \Omega(c_1 \cdots c_e)} \exp(\alpha S(\boldsymbol{w})) = \sum_{0 \le s \lt e} Z(s) \exp\big(\alpha \cdot s(c_{s+1} \cdots c_e)\big)
+P_\alpha(\boldsymbol w\mid x)=\frac{\exp(\alpha S(\boldsymbol w))}{Z(l)},\qquad
+Z(l)=\sum_{\boldsymbol v\in\Omega(x)}\exp(\alpha S(\boldsymbol v)).
 $$
 
-In log space, replacing $`\max`$ in Viterbi with $`\mathrm{logsumexp}`$ yields the recurrence for $`Z^{\log}(e) = \log Z(e)`$:
+In the `abc` example, at $`\alpha=1`$ the three weights sum to $`0.002+0.010+0.030=0.042`$. The probability of drawing `a + bc` is therefore $`0.030/0.042=5/7`$. At $`\alpha=0`$, each valid path has probability $`1/3`$. As $`\alpha`$ tends to infinity, the mass concentrates on the paths of highest score. A negative `alpha` has a separate meaning in the API: it selects deterministic Viterbi decoding.
+
+Suppose three equally weighted candidates arrive in sequence. Tossing a fair coin between each new candidate and the current winner gives each of the first two candidates probability $`1/4`$, but the last one probability $`1/2`$. At the second toss, the current winner represents both earlier candidates. It should carry their combined weight.
+
+### 4.2 Prefix partition functions and weighted reservoir sampling
+
+Group the paths to $`e`$ by their last edge. For each valid predecessor $`i\in I(e)`$, all paths to $`i`$ can take the same final edge. The empty prefix has exactly one empty path of weight one, so
 
 $$
-Z^{\log}(e) = \mathop{\mathrm{logsumexp}}_{0 \le s \lt e} \Big[ Z^{\log}(s) + \alpha \cdot s(c_{s+1} \cdots c_e) \Big]
+Z(0)=1,\qquad Z(e)=\sum_{i\in I(e)}Z(i)\exp\big(\alpha s(w_{i,e})\big).
 $$
 
-Since candidate start positions $`s`$ ending at $`e`$ are processed one by one, we maintain a running log-partition $`Z^{\log}_{\text{acc}}`$. When a new candidate with score $`x = Z^{\log}(s) + \alpha \cdot s(c_{s+1}\cdots c_e)`$ arrives:
+Let $`A(e)=\ln Z(e)`$. Replacing the maximum in §2 by a log-sum-exp gives the forward recurrence for sampling:
 
-1. Update the accumulator: $`Z^{\log}_{\text{new}} = \mathrm{logsumexp}(Z^{\log}_{\text{acc}}, x)`$;
-2. Replace $`r(e)`$ with the new candidate with probability $`p = \exp(x-Z^{\log}_{\text{new}})`$.
+$$
+A(0)=0,\qquad A(e)=\mathop{\mathrm{logsumexp}}_{i\in I(e)}\big[A(i)+\alpha s(w_{i,e})\big].
+$$
 
-By mathematical induction (reservoir sampling), once all start positions are processed, $`r(e)`$ selects start $`s`$ with probability exactly proportional to $`\exp(Z^{\log}(s) + \alpha \cdot s(c_{s+1}\cdots c_e))`$. Because the prefix $`c_1 \cdots c_s`$ was itself sampled independently by the same rule, backtracking from $`e = l`$ produces a full segmentation $`\boldsymbol{w}`$ drawn strictly from $`P(\boldsymbol{w}) \propto \exp(\alpha S(\boldsymbol{w}))`$.
+The decoder keeps one sampled predecessor per endpoint. Let $`W`$ be the total weight of the groups seen so far and $`q`$ the weight of the incoming group. Replace the predecessor with the incoming start with probability $`q/(W+q)`$, then set $`W\leftarrow W+q`$. The first group with positive weight is always selected. If an earlier group has weight $`u`$, its probability of remaining selected after the update is
 
-This is **perfect sampling**: it is exactly equivalent to enumerating all segmentations for Subword Regularization, while retaining the same $`\mathcal{O}(l \cdot L_{\max})`$ linear complexity as Viterbi decoding. Here $`l`$ is the full plain-text segment length between special tokens, so for any realistic input (up to the 1 GB safety cap), sampling is strictly equivalent to enumerating all segmentations of the entire segment for Subword Regularization.
+$$
+\frac{u}{W}\cdot\frac{W}{W+q}=\frac{u}{W+q}.
+$$
+
+Thus each predecessor is selected in proportion to its group's weight. Consider a path through $`0=e_0\lt e_1\lt\cdots\lt e_k=l`$. Each endpoint's choice depends only on the group weights and an independent random draw. Multiplying the conditional probabilities along the traceback cancels all intermediate partition functions:
+
+$$
+\prod_{j=1}^k\frac{Z(e_{j-1})\exp\big(\alpha s(w_j)\big)}{Z(e_j)}
+=\frac{\exp(\alpha S(\boldsymbol w))}{Z(l)}.
+$$
+
+This is **perfect sampling**: in exact arithmetic, the recurrence is equivalent to enumerating all valid segmentations of the complete span and sampling from the target distribution. The implementation accumulates weights in log space and visits the same edges as Viterbi, with the same $`O(lL_{\max})`$ time bound. See §1.2 for the windowing rule on long inputs.
 
 ## References
 
-1. Su, J. [BytePiece: A More Pure and Effective Tokenizer](https://kexue.fm/archives/9752), 2023. (in Chinese)
+1. Su, J. [BytePiece: A More Pure and Higher-Compression Tokenizer](https://kexue.fm/archives/9752), 2023. (in Chinese)
 2. Su, J. [Minimum Entropy Principle (II): Vocabulary Construction](https://kexue.fm/archives/5476), 2018. (in Chinese)
 3. Su, J. [Random Segmentation: From Viterbi Decoding to Viterbi Sampling](https://kexue.fm/archives/9768), 2023. (in Chinese)
 4. Su, J. [Random Segmentation Revisited: From Viterbi Sampling to Perfect Sampling](https://kexue.fm/archives/9811), 2023. (in Chinese)
