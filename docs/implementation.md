@@ -304,7 +304,9 @@ $$
 
 **为什么取负号？** C 接口约定两项之和是原代价减新代价。any-gram 0.2.0 的 `delta_bits()` 适配层把总收益写入 `left`，将 `right` 置零。BytePiece 取 `-(left[i] + right[i])`，还原为新代价减原代价，与 Python 的 `delta_bits()` 同号。例如，拆分预计节省 3 bit，回调返回的收益为 3，`loss` 为 −3。
 
-**近似在哪里？** 回调使用 `exact=False`。对这些词表内拆分，有限阶计算固定门控表下单条规则的代价增量。无穷阶快速路径共享原语料打分，局部重算替换块和受影响的后续位置，估计窗口外的影响。其他文档的改写也可能改变当前篇使用的全局计数。逐条重拟合还会重新校准门控。详见[算法原理 §3.4](algorithm.md#34-高阶-prune上下文中的拆分代价) 和 [any-gram 的替换微扰](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)。
+**近似在哪里？** `ag_score_delete_words_ex` 使用 `exact=False`。有限阶（`order >= 2`）沿用本轮模型的门控。无论是否开启缓存，符合条件的多条拆分规则都可像无穷阶一样共享原语料扫描，快速估计各自的代价增量。快速路径局部重算替换块和受影响的后续位置，估计窗口外的影响。其他文档的改写也可能改变当前篇使用的全局计数。
+
+**怎样复核有限阶估计？** 未走快速路径或需要复核的有限阶规则按原门控完整重计。也可以在同一模型上保持阶数、`loo=1` 和缓存设置，每次只向 any-gram 的 `delta_bits()` 传入一条有效规则。此时 `exact=False` 给出固定门控下的精确增量，可能与批量估计不同。`exact=True` 还会重新校准门控。详见[算法原理 §3.4](algorithm.md#34-高阶-prune上下文中的拆分代价) 和 [any-gram 的替换微扰](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)。
 
 #### 2.4.5 两条路径怎样检查整组预算？
 

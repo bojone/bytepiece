@@ -203,7 +203,9 @@ $$
 
 The base model uses counts from the training fold. At finite order $`n`$ it uses at most the last $`n-1`$ tokens. At unbounded order it uses all matching suffixes with successors. The optional cache also uses frequencies and suffix matches from the observed prefix of the current document. It updates after each prediction and resets at document boundaries.
 
-For in-vocabulary splits, finite-order scoring can compute the fixed-gate delta directly. The unbounded-order fast path shares the original corpus scores, recomputes the replacement block and affected following positions locally, and estimates effects outside that window. Even documents without $`w`$ can see different global counts after edits elsewhere. See [Replacement perturbations in any-gram](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md).
+At finite orders (`order >= 2`), pruning uses `exact=False` and keeps the gates $`\theta`$ calibrated on $`D`$. In a batch, eligible split rules can share a scan of $`D`$ to estimate each $`\Delta_{\mathrm{fix}}(w)`$. If only one distinct rule changes the corpus, any-gram fully rescores it with the original gates to obtain the exact fixed-gate delta.
+
+The unbounded-order fast path also shares the original corpus scores. Both fast paths recompute the replacement block and affected following positions locally and estimate effects outside that window. Even documents without $`w`$ can see different global counts after edits elsewhere. See [Replacement perturbations in any-gram](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md).
 
 The native interface defines `left + right` as the total gain. The any-gram 0.2.0 adapter writes the total gain to `left` and sets `right` to zero. BytePiece takes `-(left + right)` to recover the cost delta, matching the sign of Python's `delta_bits()`.
 

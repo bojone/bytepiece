@@ -2,17 +2,11 @@
 
 # Benchmarks
 
-**Fewer tokens or fewer bits?** With a vocabulary cap of 64,000, BytePiece 1.0.2 unigram pruning produced the fewest held-out tokens on all three mixed corpora (96, 300 and 900 MB). When any-gram 0.2.0 scored the sequences at unbounded order, the result was consistent across scales: base pruning used the fewest bits per byte (BPB) with the base evaluator, and cached pruning did so with the document-prefix cache enabled.
+**Are shorter token sequences easier to predict?** With 900 MB each for training and testing, BytePiece 1.0.2 produced the shortest sequences with unigram pruning. With any-gram 0.2.0, `6 + Cache` pruning gave the lowest BPB in both order-six columns. At unbounded order, `∞` pruning scored best without the evaluation cache and `∞ + Cache` with it.
 
-[Setup](#1-benchmark-setup) · [Pruning](#21-higher-order-pruning) · [Training](#22-training-time-memory-and-compression) · [Speed](#24-encoding-and-decoding-throughput) · [Metrics](#3-vocabulary-size-and-scoring) · [Vocabularies](#4-pretrained-vocabularies) · [Analysis](#5-performance-analysis) · [History](#6-historical-results) · [Outlook](#7-future-work)
+[Across libraries: 900 + 900 MB](#21-higher-order-pruning) · [Scaling and cost](#22-training-time-memory-and-compression) · [Reproduction](#13-commands-and-baseline-settings) · [CSV by domain](assets/tokenizer_900m.csv) · [Archive](#historical-results-and-additional-experiments)
 
 ## 1. Benchmark setup
-
-**Where to start**
-
-- **Choosing a pruning method:** [§2.1](#21-higher-order-pruning) compares tokenizers trained with BytePiece 1.0.2 and 1.0.1 on the same corpora, using the same set of evaluators for every vocabulary.
-- **Estimating default training costs:** the first table in [§2.2](#22-training-time-memory-and-compression) uses BytePiece 1.0.2 with unigram pruning, a 50k cap and 32 threads.
-- **Comparing libraries:** the historical results at the end of §2.1, the rest of §2.2 and §§2.3–2.4 use BytePiece 1.0.0 as the main reference. §3 examines scoring conventions, §4 covers pretrained vocabularies, and §§5–6 examine performance and earlier releases.
 
 ### 1.1 Metrics and comparisons
 
@@ -22,43 +16,26 @@ Suppose the held-out set contains $`L`$ UTF-8 bytes. Deterministic tokenization 
 - **BPB ↓** is $`H/L=(H/N)/(L/N)`$, or mean bits per token divided by B/Tok. Even a shorter sequence can cost more bits if its tokens are harder to predict. Some tables label this unit Bit/B. BPB measures prediction cost under the specified statistical model. Downstream neural model quality requires a separate evaluation.
 - **MB/s ↑** measures millions of original bytes processed per second. The standard encoding benchmark warms up once and reports the best of three timed runs.
 
-**Which model assigns probabilities to the tokens?**
+**How to read the tables.** Rows determine how to segment the text; columns determine how to predict the tokens. Read down a column to compare tokenizers, or across a row to compare contexts or cache settings. For each vocabulary we re-encode both splits, fit [any-gram](https://github.com/bojone/any-gram) once on the training sequences and query that model in six settings.
 
-- In §2.1, BPB-n comes from a separately fitted [any-gram](https://github.com/bojone/any-gram) model of order $`n`$.
-- In §2.2, piece BPB (BPB-1 in the historical tables) uses the tokenizer’s own unigram scores or training frequencies.
-
-Even for two columns labeled BPB-1, check the probability source, held-out set and vocabulary settings before comparing values.
-
-<details>
-<summary>Scoring, timing and memory</summary>
-
-- **any-gram:** the base model uses global frequencies at order 1, up to five preceding tokens at order 6 and all matching suffixes at unbounded order. The document-prefix cache also uses statistics from the observed prefix of the current document. It updates after each prediction and resets at each document boundary.
-- **Piece scores:** when each piece has a unigram probability, $`H=-\sum_{i=1}^{N}\log_2 p(w_i)`$. For Unigram models, exclude sentinel scores and subtract $`\ln Z`$ from the log scores of ordinary pieces. For BPE, re-encode the training set after the timer stops and estimate probabilities from relative frequencies.
-- **Special cases:** §3.2 covers penalties for uncovered characters and zero-count pieces. The standard script reports B/Tok for the pretrained `o200k_base` but does not fit piece probabilities for it.
-- **Throughput interfaces:** `1T` encodes one document at a time on one thread. `Batch` returns `list[list[int]]` with 32-way parallelism. `Flat` uses BytePiece’s 32-thread `encode_batch_flat` to return contiguous IDs and offsets as zero-copy NumPy arrays.
-- **Training resources:** each run uses a fresh process. The main experiment in §2.1 measures `train()` wall time and peak process resident set size (RSS). §2.2 includes saving time. With `psutil` installed, the standard script also samples the sum of RSS across the process tree every 10 ms.
-- **Units and variation:** corpus sizes use decimal MB ($`10^6`$ bytes). The standard script divides RSS by $`2^{20}`$ bytes; historical tables and charts retain the original MB labels. Load on the shared host affects timings. The order of floating-point reductions in higher-order scoring can change close rankings. Record the thread count and vocabulary file when repeating a run.
-
-</details>
-
-<details>
-<summary>Hardware and software versions</summary>
-
-- Intel Xeon Platinum 8575C (192 vCPUs, all cores at 3.2 GHz, no single-core turbo), Python 3.12.
-- BytePiece 1.0.2 with any-gram 0.2.0; BytePiece 1.0.1 and the historical 1.0.0 runs in §2.1 with any-gram 0.1.3.
-- `sentencepiece 0.2.3` (C++), `tokenizers 0.23.3` and `tiktoken 0.14.0` (Rust). §6.4 compares them with `0.1.99`, `0.21.1` and `0.9.0`, respectively.
-- `mistral-common 1.13.1` (`tekken v11`, Rust) and public Qwen3 / Qwen2.5 vocabularies. The `PreTrainedTokenizerFast` adapter was tested with `transformers 5.24.1`.
-
-</details>
+- **Base** uses global frequencies at order one, up to five preceding tokens at order six, and all matching suffixes at unbounded order. A fixed token limit can cover different numbers of bytes across tokenizers.
+- **Cache** adds the document-prefix cache to the same base model. Even a unigram query can use frequencies in the current prefix. The cache updates after prediction and resets at each document boundary.
+- **BPB-1, BPB-6 and BPB-∞** use `order=1`, `order=6` and `order='inf'`, respectively, with `loo=-1`. Only input tokens are scored, with no extra end-of-document prediction. The default training table in §2.2 separately reports **piece BPB** from the tokenizer itself.
 
 ### 1.2 Corpora and splits
 
-The public benchmark mixes Chinese Wikipedia, English Wikipedia and GitHub Python code. By default, each domain contributes its first 8 MB to the held-out set and the next 32 MB to the training set (about 24 MB and 96 MB in total). Each split ends at a document boundary, so the last document can take it slightly over budget.
+Chinese Wikipedia, English Wikipedia and Python code each contribute about a third of the text. In each stream we reserve the first 8 MB, take 300 MB for training, then about 300 MB for testing. Each slice ends at a document boundary, using original UTF-8 bytes for the budget. We normalize to NFC before tokenization and count normalized bytes for the main comparison.
 
-The main experiment in §2.1 deduplicates the held-out set; §2.2 uses the original slices. The 30 GB WuDao run is a separate scaling check on Chinese text.
+| Split | Documents | Bytes | Use |
+| :--- | ---: | ---: | :--- |
+| Training | 439,889 | 900,019,621 | Learn vocabularies and fit language models |
+| Test | 338,385 | 900,037,370 | §2.1 Cross-library comparison |
+| Reserved, deduplicated | 11,496 | 24,013,238 | §2.2 Vary training size on a fixed held-out set |
+
+Training retains duplicates. We deduplicate test documents and check for exact matches after normalization. None occur in the training set, the reserved set or the [any-gram initialization tasks](https://github.com/bojone/any-gram/blob/main/docs/distinction_en.md#4-matched-corpus-results). The test and reserved slices come from different positions in the source streams. Compare methods within a table.
 
 <details>
-<summary>Public datasets, licenses and split sizes</summary>
+<summary>Sources, licenses and slicing order</summary>
 
 All three sources allow downloads without signing in. The script reads each domain’s shards in order and takes disjoint slices by original UTF-8 byte count. Training uses a 1:1:1 byte budget across domains and shuffles documents with seed `42`.
 
@@ -68,60 +45,332 @@ All three sources allow downloads without signing in. The script reads each doma
 | English | `wikimedia/wikipedia` (`20231101.en/train-00028-of-00041.parquet`) | CC BY-SA 3.0 / GFDL | 316.1 MB | 13,276 docs / 32.15 MB | 3,685 docs / 8.00 MB |
 | Code | `codeparrot/codeparrot-clean` (`file-000000000001.json.gz`, auto-generated files removed, permissive licenses only) | MIT / Apache-2.0 / BSD / ISC / MPL-2.0 | 594.3 MB | 3,035 files / 32.00 MB | 853 files / 8.00 MB |
 
-For long-text throughput, the script takes the first 500 held-out Chinese articles and joins groups of 50 with newlines. This gives 10 documents averaging about 51.5 KB each.
+The 900 MB test set continues into `20231101.en/train-00027-of-00041.parquet` for English and `file-000000000002.json.gz` for code. Within each domain, discard documents already in the reserved, training or test slices until at least 300 MB of test text remains.
 
 </details>
 
 ### 1.3 Commands and baseline settings
 
-Run these commands from the repository root. Use `--quick` to check the environment. The other training commands prepare the splits in §1.2 and run the standard benchmark. §2.1 reuses these splits with separate training and scoring commands. The installation commands specify minimum versions; pin the versions in §1.1 to match the reported runs.
+The main comparison uses Python 3.12.2, NumPy 2.5.5, BytePiece 1.0.2 and any-gram 0.2.0, with 16 worker threads for training and evaluation.
 
-Choose the runs you need. Use a separate `--out-dir` for each scale to avoid overwriting models. With `--skip-train --sampling`, select the directory containing the trained models and reuse the original split settings. In mainland China, you can set `HF_ENDPOINT=https://hf-mirror.com`. With `numpy < 2.0`, first run `pip install "pyarrow<18"`.
-
-```bash
-pip install . pyarrow huggingface_hub requests psutil
-pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
-
-python benchmarks/run_benchmark.py --quick
-python benchmarks/run_benchmark.py
-python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
-python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
-python benchmarks/run_benchmark.py --skip-train --sampling
-
-# Optional: run pip install . in the 0.6.3 checkout first.
-python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
-```
+**Upgrading from any-gram 0.1.3.** BytePiece 1.0.2 enables the document-prefix cache by default for higher-order pruning. Set `cache=False` to use the 0.2.0 base model. To reproduce the earlier experiments, pair `bytepiece==1.0.1` with `any-gram==0.1.3`. Unigram pruning uses the built-in scorer.
 
 <details>
-<summary>Script options and baseline settings</summary>
+<summary>1 · Prepare 900 MB of training data and 900 MB of test data</summary>
 
-**Standard script options**
+Run from the BytePiece 1.0.2 repository root. The training command prepares `benchmarks/data/t300_e8`; every tokenizer uses its `train_mix.jsonl`. The standard script evaluates on the reserved set. Then run the Python block to build the separate `benchmarks/data/eval900` from the same streams.
 
-- Splits and size: `--train-mb` and `--eval-mb` set training and held-out MB per domain (32 and 8 by default). `--vocab-size` defaults to 50000. `--quick` uses 8 MB for training and 2 MB for evaluation per domain, a 16k vocabulary and `--min-count 4`.
-- Parallelism and libraries: `--threads` defaults to `min(32, CPU cores)` and also sets the HF Rayon thread count. `--libs` selects a subset of libraries. The script reports and skips missing dependencies and failed training runs.
-- Earlier releases: `--legacy-repo` points to an older checkout (`0.6.3` in the example). When both engines are available, the script compares token IDs on the first 200 documents per domain (600 in total) using the same legacy vocabulary.
-- Storage and reuse: `--data-dir` and `--out-dir` default to `benchmarks/data` and `benchmarks/results`, both listed in `.gitignore`. Use `--data-dir docs/data --out-dir docs/results` for the earlier directory layout. `--skip-train` evaluates existing models only.
+```bash
+pip install -e ".[high-order]" any-gram==0.2.0 pyarrow huggingface_hub requests psutil
+pip install sentencepiece==0.2.3 tokenizers==0.23.3 tiktoken==0.14.0
+python benchmarks/run_benchmark.py --train-mb 300 --eval-mb 8 --threads 16 \
+    --vocab-size 64000 --libs bytepiece --out-dir benchmarks/results/900m-64k
+```
 
-**BytePiece** uses `max_piece_length=36, ensure_unicode=True, isolate_digits=0`. The higher-order runs in §2.1 set `order='inf'`; §2.2 uses the default `order=1`. See §6 for the earlier BNLM settings.
+```python
+from pathlib import Path
+from hashlib import sha256
+import sys
+
+sys.path.insert(0, 'benchmarks')
+from run_benchmark import SOURCES, iter_source, take_bytes, write_jsonl
+
+data = Path('benchmarks/data')
+large = data / 'eval900'
+large.mkdir(exist_ok=True)
+for domain, extra in [('zh', []), ('en', ['20231101.en/train-00027-of-00041.parquet']),
+                      ('code', ['file-000000000002.json.gz'])]:
+    files = SOURCES[domain][1]
+    files.extend(f for f in extra if f not in files)
+    stream = iter_source(domain, data)
+    seen = set()
+    for budget in (8_000_000, 300_000_000):
+        docs, _ = take_bytes(stream, budget)
+        seen.update(sha256(s.encode()).digest() for s in docs)
+    selected, total = [], 0
+    for text in stream:
+        raw = text.encode()
+        key = sha256(raw).digest()
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(text)
+        total += len(raw)
+        if total >= 300_000_000:
+            break
+    assert total >= 300_000_000
+    write_jsonl(large / f'eval_{domain}.jsonl', selected)
+```
+
+</details>
+
+<details>
+<summary>2 · Train tokenizers and set splitting rules</summary>
+
+**BytePiece.** All five tokenizers use the defaults `max_piece_length=36, ensure_unicode=True, isolate_digits=0`. A trailing `c` denotes cached pruning. For the two compression-floor runs, keep only the `order='inf'` configurations and replace `max_vocab_size=64000` with `min_compression=4.0`.
+
+```python
+from pathlib import Path
+import sys
+sys.path.insert(0, 'benchmarks')
+from run_benchmark import JsonlCorpus
+from bytepiece import Trainer
+
+corpus = JsonlCorpus(Path('benchmarks/data/t300_e8/train_mix.jsonl'))
+for name, order, cache in [('bp1', 1, False),
+                           ('bp6', 6, False), ('bp6c', 6, True),
+                           ('bpinf', 'inf', False), ('bpinfc', 'inf', True)]:
+    trainer = Trainer(max_vocab_size=64000, order=order, cache=cache)
+    trainer.train(corpus, workers=16, verbose=False).save(name + '.bpk')
+```
+
+**Other libraries.** See [`train_worker`](../benchmarks/run_benchmark.py) for the training options. Both SP and HF target 64,000 entries.
 
 **SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False`, `train_extremely_large_corpus=True` and `max_sentence_length=1 << 20`. By default, the script compares two sets of splitting rules:
 
 - Default: `sp_unigram_default`, `sp_bpe_default`, `sp_bpe_raw_default`.
 - Tuned for compression: `sp_unigram`, `sp_bpe`, `sp_bpe_raw`. These set `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True` (ablations in §3.2).
 
-In both groups, only Raw disables whitespace splitting (`split_by_whitespace=False`). Disabling it for SP Unigram triggered an `isfinite` error in these experiments.
+In both groups, only Raw disables whitespace splitting (`split_by_whitespace=False`).
 
-In runs of 900 MB or more, very long unbroken strings in whole documents could also cause the EM forward pass to underflow in probability space. On a `RuntimeError`, the script restarts the timer and retries with streamed chunks of at most 32 lines and 2,048 bytes, splitting at UTF-8 character boundaries and preserving internal newlines.
+For this comparison, SP BPE trains on whole documents. To avoid EM underflow on long strings, SP Unigram trains on consecutive chunks of at most 2,048 bytes, ending at UTF-8 character boundaries. Chunking starts fresh in each document and preserves newlines. Only SP Unigram vocabulary learning uses these chunks. The standard script’s retry path also enforces a 32-line limit.
 
-**Hugging Face (HF) `tokenizers 0.23.3`** uses `NFC` and `ByteLevel(add_prefix_space=False, use_regex=True)` with all 256 bytes in the alphabet. On long paragraphs without pre-tokenization, Unigram EM in probability space raised `likelihood is NAN`. Both BPE and Unigram therefore use the GPT-2 regex for pre-tokenization. BPE defaults to `min_frequency=16` here; Unigram uses `unk_token='<pad>'`.
+**Hugging Face (HF) `tokenizers 0.23.3`** uses `NFC` and `ByteLevel(add_prefix_space=False, use_regex=True)` with all 256 bytes in the alphabet. Both BPE and Unigram use the GPT-2 regex for pre-tokenization. BPE uses `min_frequency=16` and Unigram uses `unk_token='<pad>'`.
 
-**tiktoken `o200k_base`** uses the official pretrained vocabulary as an inference baseline with `encode_ordinary`.
+HF reserves `<pad>`, `<bos>` and `<eos>`. Encoding adds no special tokens; literal occurrences in the input are retained and scored. Tie breaking and parallel reductions can cause small variations across runs.
+
+**tiktoken 0.14.0** uses `encode_ordinary` with the pretrained `o200k_base` vocabulary.
+
+</details>
+
+<details>
+<summary>3 · Score with one evaluator and recompute the columns</summary>
+
+**Evaluate BytePiece.** The commands below use the 900 MB test set. For §2.2, set `--eval-dir` to `benchmarks/data/t300_e8` and `--orders` to `1,3,6,inf`. At 96 and 300 MB, use `t32_e8` and `t100_e8`, respectively, for both tokenizer training and language model fitting. Evaluate only `bp1`, `bpinf` and `bpinfc` at those two scales.
+
+```bash
+for name in bp1 bp6 bp6c bpinf bpinfc; do
+    python benchmarks/eval_high_order.py --model "$name.bpk" \
+        --train benchmarks/data/t300_e8/train_mix.jsonl \
+        --eval-dir benchmarks/data/eval900 --orders 1,6,inf --dedup-eval --threads 16 \
+        --output "$name.json"
+done
+```
+
+**One evaluator.** For every tokenizer, encode whole documents deterministically and verify that decoding each one recovers its NFC text. SP uses `▁` to mark spaces. Three test code files each contain one literal `▁`. Encode the spans on either side separately and emit the three byte-fallback IDs for that character (`E2 96 81`), retaining the original document boundary.
+
+Pack the ID sequences into contiguous `uint32` arrays `(flat, lengths)`. Fit `AnyGram(n_threads=16).fit(train, vocab_size=V)` with the actual vocabulary size `V`. For each domain call `lm.bits(test, order=[1, 6, 'inf'], cache=flag, loo=-1)` with `flag` set to `False` and `True`. The following code recovers each column from the per-domain bit totals in the [CSV](assets/tokenizer_900m.csv).
+
+```python
+import csv
+from math import isclose
+from pathlib import Path
+
+with Path('docs/assets/tokenizer_900m.csv').open(encoding='utf-8') as f:
+    rows = list(csv.DictReader(f))
+for mix in (r for r in rows if r['domain'] == 'mix'):
+    name = mix['tokenizer']
+    parts = [r for r in rows if r['tokenizer'] == name and r['domain'] != 'mix']
+    size = sum(int(r['eval_bytes']) for r in parts)
+    count = sum(int(r['eval_tokens']) for r in parts)
+    assert size == 900_037_370 and count == int(mix['eval_tokens'])
+    scores = []
+    for mode in ('base', 'cache'):
+        for order in ('1', '6', 'inf'):
+            bits = sum(float(r[f'{mode}_bits_{order}']) for r in parts)
+            assert isclose(bits / size, float(mix[f'{mode}_bpb_{order}']), rel_tol=1e-12)
+            scores.append(f'{bits / size:.6f}')
+    print(name, f'{size / count:.4f}', *scores)
+```
+
+`model_sha256` identifies each trained tokenizer file. The pretrained reference uses a library version and encoding name. For text hashes, feed SHA-256 each document’s NFC UTF-8 byte count as an unsigned 8-byte little-endian integer followed by its bytes, in order. Test hashes are listed per domain.
 
 </details>
 
 ## 2. Training and tokenization results
 
 ### 2.1 Higher-order pruning
+
+#### Across libraries: 900 MB for training, 900 MB for testing
+
+We train **13 tokenizers on the same documents**. BytePiece has a vocabulary cap of 64,000; SentencePiece (SP) and Hugging Face (HF) target 64,000. The table reports actual sizes. SP Raw disables whitespace splitting. Tuned SP uses the five compression settings in §1.3.
+
+**Rows specify pruning; columns specify evaluation.** BytePiece grows the vocabulary using unigram gains, then prunes at order one (`1`), order six (`6`) or unbounded order (`∞`). A row marked `+ Cache` uses the cache during pruning. For example, in the `6 + Cache` row, `Base ∞` evaluates the resulting vocabulary with an unbounded model without the cache. Bold marks the highest B/Tok and the lowest BPB in each column. Differences below use unrounded values.
+
+| Tokenizer · pruning | Vocab | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 63,999 | **4.9849** | **2.734582** | 1.712635 | 1.704286 | **2.256868** | 1.344051 | 1.331083 |
+| BytePiece · 6 | 25,429 | 3.2568 | 3.290226 | 1.638958 | 1.607702 | 2.715918 | 1.287248 | 1.253873 |
+| BytePiece · 6 + Cache | 39,470 | 3.6262 | 3.070843 | **1.638502** | 1.613386 | 2.520299 | **1.278775** | 1.250708 |
+| BytePiece · ∞ | 15,835 | 2.5886 | 3.673636 | 1.667660 | **1.596769** | 3.075900 | 1.311852 | 1.249228 |
+| BytePiece · ∞ + Cache | 30,204 | 3.1481 | 3.269227 | 1.649887 | 1.603518 | 2.706362 | 1.289192 | **1.244630** |
+| SP Unigram | 64,000 | 3.2920 | 3.117194 | 1.710283 | 1.647877 | 2.557915 | 1.348268 | 1.285935 |
+| SP Unigram · Tuned | 64,000 | 4.5185 | 2.888098 | 1.693412 | 1.679119 | 2.379814 | 1.329721 | 1.311074 |
+| SP BPE | 64,000 | 3.4189 | 3.202452 | 1.712416 | 1.653357 | 2.616329 | 1.353819 | 1.294358 |
+| SP BPE · Tuned | 64,000 | 4.5407 | 2.979175 | 1.701316 | 1.687621 | 2.468662 | 1.345156 | 1.327116 |
+| SP BPE Raw | 64,000 | 4.1841 | 3.071585 | 1.701854 | 1.679308 | 2.537632 | 1.344082 | 1.318242 |
+| SP BPE Raw · Tuned | 64,000 | 4.9673 | 2.871211 | 1.725991 | 1.717869 | 2.391243 | 1.366387 | 1.354337 |
+| HF BPE | 64,000 | 3.9387 | 3.074500 | 1.673108 | 1.646562 | 2.529344 | 1.309477 | 1.280712 |
+| HF Unigram | 64,000 | 3.0841 | 3.380857 | 1.696035 | 1.639310 | 2.841007 | 1.331382 | 1.278979 |
+
+**Order-six prediction.** Switching from `6` to `6 + Cache` pruning changed the vocabulary size from 25,429 to 39,470. The test token count fell by 10.19%. Base 6 fell by 0.000456 and Cache 6 fell by 0.008474.
+
+**Switching from unbounded to order-six pruning.**
+
+- Cache off for both pruning and evaluation: Base 6 fell by 0.028702 and Base ∞ rose by 0.010933.
+- Cache on for both pruning and evaluation: Cache 6 fell by 0.010418 and Cache ∞ rose by 0.006078.
+
+**Unbounded pruning and prediction.** Compared with base pruning, cached pruning yields 17.77% fewer test tokens, raises base BPB by 0.006750 and lowers cached BPB by 0.004599. HF Unigram has the lowest BPB-∞ in both settings among the third-party tokenizers trained here. Relative to it, BytePiece with base pruning scores 2.60% lower in Base ∞, and BytePiece with cached pruning scores 2.69% lower in Cache ∞.
+
+**By domain.** In both order-six columns, `∞ + Cache` scores best on Chinese and `6 + Cache` on English and code. For Cache ∞ on code, `∞` scores lowest (0.675069). The [per-domain CSV](assets/tokenizer_900m.csv) gives BPB and bit totals for all three orders.
+
+<details>
+<summary>BPB-6 by domain: Chinese, English and code</summary>
+
+| Tokenizer · pruning | Base · ZH | Base · EN | Base · Code | Cache · ZH | Cache · EN | Cache · Code |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 2.106394 | 1.722845 | 1.308705 | 1.743845 | 1.503881 | 0.784482 |
+| BytePiece · 6 | 2.022769 | 1.622992 | 1.271150 | 1.689851 | 1.402495 | 0.769451 |
+| BytePiece · 6 + Cache | 2.023429 | **1.622070** | **1.270045** | 1.680044 | **1.397955** | **0.758377** |
+| BytePiece · ∞ | 2.020753 | 1.637580 | 1.344678 | 1.700215 | 1.412874 | 0.822516 |
+| BytePiece · ∞ + Cache | **2.016880** | 1.627867 | 1.304950 | **1.679516** | 1.399303 | 0.788808 |
+| SP Unigram | 2.070071 | 1.648353 | 1.412454 | 1.721887 | 1.420690 | 0.902272 |
+| SP Unigram · Tuned | 2.100751 | 1.678385 | 1.301139 | 1.749821 | 1.454820 | 0.784575 |
+| SP BPE | 2.079586 | 1.649048 | 1.408645 | 1.734017 | 1.424792 | 0.902695 |
+| SP BPE · Tuned | 2.105809 | 1.691294 | 1.306885 | 1.763566 | 1.473155 | 0.798800 |
+| SP BPE Raw | 2.089657 | 1.690344 | 1.325599 | 1.736109 | 1.474671 | 0.821518 |
+| SP BPE Raw · Tuned | 2.115917 | 1.739677 | 1.322419 | 1.767200 | 1.525065 | 0.806954 |
+| HF BPE | 2.074513 | 1.644639 | 1.300208 | 1.727725 | 1.417028 | 0.783731 |
+| HF Unigram | 2.061982 | 1.660626 | 1.365531 | 1.722083 | 1.437978 | 0.834133 |
+
+</details>
+
+<details>
+<summary>BPB-∞ by domain: Chinese, English and code</summary>
+
+| Tokenizer · pruning | Base · ZH | Base · EN | Base · Code | Cache · ZH | Cache · EN | Cache · Code |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 2.105568 | 1.722236 | 1.285095 | 1.742630 | 1.503091 | 0.747587 |
+| BytePiece · 6 | 2.016489 | 1.611467 | 1.195191 | 1.683791 | 1.392044 | 0.685841 |
+| BytePiece · 6 + Cache | 2.019644 | 1.614626 | 1.205928 | 1.676576 | 1.391036 | 0.684567 |
+| BytePiece · ∞ | **2.007344** | **1.602661** | **1.180343** | 1.688604 | 1.384070 | **0.675069** |
+| BytePiece · ∞ + Cache | 2.011459 | 1.609570 | 1.189568 | **1.674594** | **1.383918** | 0.675434 |
+| SP Unigram | 2.068192 | 1.644607 | 1.230874 | 1.719669 | 1.417068 | 0.721125 |
+| SP Unigram · Tuned | 2.099887 | 1.676898 | 1.260614 | 1.748567 | 1.453119 | 0.731593 |
+| SP BPE | 2.078073 | 1.646177 | 1.235862 | 1.732088 | 1.421951 | 0.729091 |
+| SP BPE · Tuned | 2.104755 | 1.689933 | 1.268216 | 1.762210 | 1.471602 | 0.747593 |
+| SP BPE Raw | 2.088473 | 1.688715 | 1.260779 | 1.734148 | 1.472906 | 0.747727 |
+| SP BPE Raw · Tuned | 2.115144 | 1.739172 | 1.299334 | 1.766139 | 1.524407 | 0.772523 |
+| HF BPE | 2.072571 | 1.641169 | 1.225988 | 1.725398 | 1.413609 | 0.703187 |
+| HF Unigram | 2.059996 | 1.643027 | 1.214950 | 1.718669 | 1.422351 | 0.695974 |
+
+</details>
+
+<details>
+<summary>Pretrained reference: tiktoken 0.14.0</summary>
+
+`o200k_base` uses a pretrained vocabulary and `encode_ordinary`. Only any-gram is fitted on this 900 MB training set. The test set and scoring protocol match the main table.
+
+| Tokenizer · pruning | Vocab | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tiktoken · `o200k_base` | 200,019 | 3.7728 | 3.265377 | 1.675958 | 1.652625 | 2.669226 | 1.313852 | 1.287597 |
+
+</details>
+
+#### Minimum training compression only
+
+On the same 900 + 900 MB split, `Trainer(min_compression=4.0, order='inf', cache=...)` lets training determine the vocabulary size. Here `C` is a lower bound on training B/Tok. We report these runs separately because the constraint differs.
+
+| Tokenizer · pruning | Vocab | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · ∞, C = 4 | 34,244 | 3.8657 | 3.019175 | 1.641956 | 1.620473 | 2.476232 | 1.287017 | 1.261579 |
+| BytePiece · ∞ + Cache, C = 4 | 36,827 | 3.8790 | 3.003395 | 1.645714 | 1.624331 | 2.467794 | 1.284250 | 1.258903 |
+
+Training B/Tok reaches 4.0456 with base pruning and 4.0484 with cached pruning. Both meet the floor. Piece frequencies can change on new text, so test B/Tok can fall below four. Relative to `∞ + Cache` in the main table, switching to the compression floor reduces the test token count by a further 18.84% and lowers Cache 6 by 0.004942, but raises Cache ∞ by 0.014274.
+
+<details>
+<summary>Stopping with a compression floor</summary>
+
+**When does Grow stop?** With only a compression floor specified, once the target is met, Grow monitors the LOO cost of the corresponding base model at unbounded order, even when Prune uses the cache. Let $`M`$ be the vocabulary size at the start of the round in which the cost first rises. The export threshold is $`\min(\lceil 2.25 M\rceil,2^{20}-1)`$. This allows about two rounds at full growth. Fewer candidates can mean more rounds, or an early stop if candidates run out.
+
+</details>
+
+### 2.2 Training time, memory, and compression
+
+#### Vary training size on a fixed 24 MB held-out set
+
+All three training sizes use the same held-out documents and a vocabulary cap of 64,000. Both BPB columns use unbounded evaluation. The five 900 MB tokenizer files have the same SHA-256 digests as in §2.1. On this held-out set, the Cache ∞ score for `∞ + Cache` changes from 1.244630 to 1.166264.
+
+**Corpora.** The three training sets use 32, 100 and 300 MB of whole documents per domain. After NFC normalization, they contain 47,918, 172,439 and 439,889 documents totaling 96,151,981, 300,005,400 and 900,019,621 bytes, respectively. Duplicates within each training set are retained.
+
+All three share a held-out set. Comparing whole documents after normalization found no matches between the held-out set and any training set. Removing three duplicate English documents left 11,496 documents and 24,013,238 bytes for evaluation.
+
+Each training run used 16 workers on an Intel Xeon Platinum 8575C. The four higher-order runs at 900 MB ran in two parallel streams on disjoint sets of physical cores. Timing covers JSONL input, normalization, Grow and Prune. Peak memory is the process high-water RSS when `train()` returned. Compilation, saving and evaluation are timed separately. Bold marks the lowest BPB in each column at each training size.
+
+| Training set | Pruning | Vocab | Time (s) | Peak (GiB) | Held-out B/Tok | Base ∞ | Cache ∞ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 MB | 1 | 63,999 | 4.34 | 0.53 | 5.0914 | 2.016961 | 1.518093 |
+| 96 MB | ∞ | 18,356 | 14.20 | 1.07 | 2.1694 | **1.828983** | 1.376786 |
+| 96 MB | ∞ + Cache | 26,462 | 15.84 | 1.06 | 2.7653 | 1.839128 | **1.370220** |
+| 300 MB | 1 | 64,000 | 11.34 | 0.92 | 5.1540 | 1.799595 | 1.390590 |
+| 300 MB | ∞ | 15,157 | 45.36 | 2.84 | 2.3696 | **1.653622** | 1.280166 |
+| 300 MB | ∞ + Cache | 27,173 | 49.15 | 2.57 | 2.9755 | 1.662557 | **1.274630** |
+| 900 MB | 1 | 63,999 | 32.11 | 1.83 | 5.1724 | 1.571255 | 1.253233 |
+| 900 MB | 6 | 25,429 | 171.69 | 7.71 | 3.3207 | 1.477640 | 1.175412 |
+| 900 MB | 6 + Cache | 39,470 | 205.86 | 6.99 | 3.6731 | 1.484036 | 1.172042 |
+| 900 MB | ∞ | 15,835 | 152.76 | 8.32 | 2.5944 | **1.467771** | 1.170006 |
+| 900 MB | ∞ + Cache | 30,204 | 165.42 | 7.29 | 3.1407 | 1.474282 | **1.166264** |
+
+With 900 MB of training data, `∞` scores best in Base ∞ and `∞ + Cache` in Cache ∞. Between the two order-six pruning runs, Cache ∞ fell by 0.003370 when pruning used the cache. The [per-vocabulary CSV](assets/pruning_comparison.csv) gives BPB by order and domain, timings and file digests.
+
+<details>
+<summary>900 MB: split scoring by round and the compression constraint</summary>
+
+All four higher-order runs scored 96,890 split rules in round one. Each run then re-encoded the corpus with its remaining vocabulary, changing the candidate count for round two. The table below times only `ag_score_delete_words_ex`. The training times above also include fitting, re-encoding and piece selection.
+
+| Pruning | Round 1 candidates | Round 1 (s) | Round 2 candidates | Round 2 (s) |
+| :--- | ---: | ---: | ---: | ---: |
+| 6 | 96,890 | 30.41 | 30,940 | 80.60 |
+| 6 + Cache | 96,890 | 48.07 | 45,563 | 98.94 |
+| ∞ | 96,890 | 24.52 | 26,008 | 64.53 |
+| ∞ + Cache | 96,890 | 35.91 | 39,848 | 68.22 |
+
+**Unbounded pruning: effect of the cache.** Compared with 0.2.0 base pruning, cached pruning retained more pieces and reduced held-out token counts by **21.55%, 20.36% and 17.39%** on 96, 300 and 900 MB, respectively. Differences computed from unrounded BPB scores were as follows:
+
+- Cached evaluator: BPB fell by 0.006566, 0.005537 and 0.003742.
+- Base evaluator: BPB rose by 0.010145, 0.008935 and 0.006511.
+
+On code alone at 900 MB, `∞` gives the lowest Cache ∞ (0.674849).
+
+With `min_compression=4.0` as the only constraint, both runs scored 64,310 rules in round one. Training costs and results on the 24 MB held-out set follow.
+
+| Pruning | Vocab | Time (s) | Train B/Tok | Held-out B/Tok | Base ∞ | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ∞ | 34,244 | 134.50 | 4.0456 | 3.9706 | 1.492418 | 1.185044 |
+| ∞ + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
+
+</details>
+
+#### BytePiece 1.0.2: default unigram pruning
+
+Run `python benchmarks/run_benchmark.py --libs bytepiece --threads 32 --vocab-size 50000` with `--train-mb` set to 32, 100 and 300 in turn. Timing includes training and saving. The last column gives single-thread encoding throughput for Chinese, English and code, in that order.
+
+**This table uses unigram piece BPB.** The script scores each full 8 MB held-out slice with the tokenizer’s own piece scores, keeps duplicate documents and divides by the original UTF-8 byte count. The evaluator, deduplication policy, vocabulary cap and thread count all differ from the preceding scaling experiment.
+
+| Training set | Vocab | Time (s) | Peak (MiB) | Mixed B/Tok | Piece BPB | Encoding (MB/s) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 MB | 49,995 | 4.32 | 646.8 | 4.887 | 2.7197 | 48.1 / 23.6 / 30.2 |
+| 300 MB | 49,995 | 8.68 | 1,040.6 | 4.932 | 2.7049 | 53.1 / 24.6 / 32.7 |
+| 900 MB | 49,995 | 20.47 | 1,985.4 | 4.948 | 2.7003 | 54.9 / 25.0 / 32.9 |
+
+Across the three scales, the vocabulary stayed at 49,995 entries. From 96 MB to 900 MB, mixed B/Tok rose from 4.887 to 4.948 and piece BPB fell from 2.7197 to 2.7003. Training and saving took 4.32 and 20.47 s, respectively, with peak RSS rising from 646.8 to 1,985.4 MiB.
+
+## Historical results and additional experiments
+
+Each entry retains its original tokenizer, evaluator and data split. Section numbers are preserved for earlier references.
+
+<details>
+<summary>§2.1 · BytePiece 1.0.1 → 1.0.2: pruning and evaluator versions</summary>
 
 #### Vocabulary cap of 64,000
 
@@ -135,7 +384,7 @@ In runs of 900 MB or more, very long unbroken strings in whole documents could a
 
 All three share a held-out set. Comparing whole documents after normalization found no matches between the held-out set and any training set. Removing three duplicate English documents left 11,496 documents and 24,013,238 bytes for evaluation.
 
-**Training resources.** The runs used Linux x86-64, Python 3.12.2, NumPy 2.5.5 and 16 workers. The 12 runs with a vocabulary cap and the three with a compression target ran sequentially on the same logical CPUs on a shared host. Each time covers one run, including JSONL input, normalization, Grow and Prune. Initial compilation, saving and evaluation ran separately. Peak memory is the process’s maximum RSS in GiB recorded when `train()` returned.
+**Training resources.** The runs used Linux x86-64, Python 3.12.2, NumPy 2.5.5 and 16 workers. This section compares 12 runs with a vocabulary cap and three with a compression target. Section 2.2 also reports two order-six runs. Each time covers one run, including JSONL input, normalization, Grow and Prune. Initial compilation, saving and evaluation ran separately. Peak memory is the process’s maximum RSS in GiB recorded when `train()` returned.
 
 **Cross-evaluation.** Each tokenizer re-encodes the training and held-out sets. Both versions of any-gram fit the training sequences using the actual vocabulary size and predict the held-out set using all training counts (`loo=-1`). The last three columns give mixed BPB at unbounded order (BPB-∞) for the 0.1.3 base, the 0.2.0 base and 0.2.0 with the document-prefix cache. Bold marks the minimum per scoring column at each scale.
 
@@ -154,21 +403,21 @@ All three share a held-out set. Comparing whole documents after normalization fo
 | 300 MB | 0.2.0 + Cache | 27,173 | 49.15 | 2.57 | 2.9755 | 1.667470 | 1.662557 | **1.274630** |
 | 900 MB | Unigram | 63,999 | 32.11 | 1.83 | 5.1724 | 1.574536 | 1.571255 | 1.253233 |
 | 900 MB | 0.1.3 Base | 29,188 | 119.62 | 9.27 | 3.1775 | 1.478136 | 1.473590 | 1.169013 |
-| 900 MB | 0.2.0 Base | 15,834 | 141.99 | 8.32 | 2.5943 | **1.473618** | **1.467774** | 1.170010 |
-| 900 MB | 0.2.0 + Cache | 30,204 | 144.30 | 7.29 | 3.1407 | 1.478854 | 1.474282 | **1.166264** |
+| 900 MB | 0.2.0 Base | 15,835 | 152.76 | 8.32 | 2.5944 | **1.473614** | **1.467771** | 1.170006 |
+| 900 MB | 0.2.0 + Cache | 30,204 | 165.42 | 7.29 | 3.1407 | 1.478854 | 1.474282 | **1.166264** |
 
 ![Bits saved per 1,000 bytes relative to 0.1.3 base pruning, evaluated without the cache on the left and with it on the right](assets/pruning_comparison.svg)
 
-**Reading the chart.** Within each evaluation column, subtract the BPB of the tokenizer being compared from that of the 0.1.3 base-pruned tokenizer and multiply by 1,000. Positive values are bits saved per 1,000 bytes. On the right at 900 MB, the three higher-order rows score 1.169013, 1.170010 and 1.166264 BPB, giving savings of 0, −1.00 and +2.75 bits per 1,000 bytes.
+**Reading the chart.** Within each evaluation column, subtract the BPB of the tokenizer being compared from that of the 0.1.3 base-pruned tokenizer and multiply by 1,000. Positive values are bits saved per 1,000 bytes. On the right at 900 MB, the three higher-order rows score 1.169013, 1.170006 and 1.166264 BPB, giving savings of 0, −0.99 and +2.75 bits per 1,000 bytes.
 
-**Trade-offs when pruning with the cache.** Compared with 0.2.0 base pruning, cached pruning retained more pieces and reduced held-out token counts by **21.55%, 20.36% and 17.40%** on 96, 300 and 900 MB, respectively. Differences computed from unrounded BPB scores were as follows:
+**Trade-offs when pruning with the cache.** Compared with 0.2.0 base pruning, cached pruning retained more pieces and reduced held-out token counts by **21.55%, 20.36% and 17.39%** on 96, 300 and 900 MB, respectively. Differences computed from unrounded BPB scores were as follows:
 
-- Cached evaluator: BPB fell by 0.006566, 0.005537 and 0.003746.
-- Base evaluator: BPB rose by 0.010145, 0.008935 and 0.006509.
+- Cached evaluator: BPB fell by 0.006566, 0.005537 and 0.003742.
+- Base evaluator: BPB rose by 0.010145, 0.008935 and 0.006511.
 
-On 900 MB, base and cached pruning took 141.99 and 144.30 s and peaked at 8.32 and 7.29 GiB, respectively.
+On 900 MB, base and cached pruning took 152.76 and 165.42 s and peaked at 8.32 and 7.29 GiB, respectively.
 
-**Results by domain.** On 900 MB, cached pruning had the lowest mixed BPB with the cache enabled at evaluation. On code alone, 0.2.0 base pruning scored 0.674859, slightly below the 0.674874 for cached pruning. The CSV below gives the scores for each domain.
+**Results by domain.** On 900 MB, cached pruning had the lowest mixed BPB with the cache enabled at evaluation. On code alone, 0.2.0 base pruning scored 0.674849, slightly below the 0.674874 for cached pruning. The CSV below gives the scores for each domain.
 
 **Same corpus, different tokenizers.** The [any-gram benchmarks, §3](https://github.com/bojone/any-gram/blob/main/docs/benchmarks_en.md#3-held-out-scoring) vary the amount of language model training data while using a fixed 29,814-entry vocabulary trained by BytePiece 1.0.1.
 
@@ -179,8 +428,8 @@ At 900 MB, that vocabulary scores **1.165945** cached BPB-∞. The **1.166264** 
 | Pruning | Round 1 candidates | Round 1 (s) | Round 2 candidates | Round 2 (s) |
 | :--- | ---: | ---: | ---: | ---: |
 | 0.1.3 Base | 96,890 | 22.35 | 39,316 | 44.33 |
-| 0.2.0 Base | 96,890 | 24.64 | 26,008 | 56.24 |
-| 0.2.0 + Cache | 96,890 | 30.38 | 39,848 | 59.85 |
+| 0.2.0 Base | 96,890 | 24.52 | 26,008 | 64.53 |
+| 0.2.0 + Cache | 96,890 | 35.91 | 39,848 | 68.22 |
 
 #### Minimum training compression only
 
@@ -196,39 +445,11 @@ On 900 MB, `Trainer(min_compression=4.0, order='inf')` sets a floor on training 
 
 Re-encoding the training set with each exported vocabulary confirmed that all three met the 4.0 B/Tok target. The default cached run yielded 36,827 entries and 4.0484 training B/Tok versus 3.9568 held-out B/Tok. The floor applies only to the training set; the frequencies of the pieces can change in new documents.
 
-<details>
-<summary>Reproduction and per-vocabulary measurements</summary>
-
-Run `pip install -e ".[high-order]"` from the repository root and pin `any-gram==0.2.0` to reproduce this table. Use the standard script in §1.3 to prepare the splits in [§1.2](#12-corpora-and-splits).
-
-The example trains and evaluates two BytePiece 1.0.2 higher-order tokenizers on 900 MB. For the other scales, replace `t300_e8` in both commands with `t32_e8` or `t100_e8`. For the compression-only run, replace `max_vocab_size=64000` with `min_compression=4.0`.
-
-```python
-from pathlib import Path
-from benchmarks.run_benchmark import JsonlCorpus
-from bytepiece import Trainer
-
-corpus = JsonlCorpus(Path('benchmarks/data/t300_e8/train_mix.jsonl'))
-for name, opts in [('base', {'cache': False}), ('cache', {})]:
-    tok = Trainer(max_vocab_size=64000, order='inf', **opts).train(
-        corpus, workers=16, verbose=False)
-    tok.save(name + '.bpk')
-```
-
-```bash
-for mode in base cache; do
-    python benchmarks/eval_high_order.py --model "$mode.bpk" \
-        --train benchmarks/data/t300_e8/train_mix.jsonl \
-        --eval-dir benchmarks/data/t300_e8 --dedup-eval --threads 16 \
-        --output "$mode.json"
-done
-```
-
 - **Unigram control:** use `Trainer(max_vocab_size=64000)`.
 - **Earlier pruning method:** install `bytepiece==1.0.1` and `any-gram==0.1.3` in a separate environment and train with `Trainer(max_vocab_size=64000, order='inf')`. Score all `.bpk` files in the 0.2.0 environment above. The `inf` entries in `bpb` and `bpb_cache` in the JSON output correspond to the last two columns.
 - **Earlier evaluator:** for each tokenizer, fit the training sequences with `AnyGram(order='inf').fit(train, vocab_size=tok.vocab_size, compact=False)` in the 0.1.3 environment. Call `score(docs, order='inf', loo=-1)` on the deduplicated held-out sequences for each domain. Sum the first return value (bits) across domains and divide by total held-out bytes.
 
-The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times, peak memory, candidate counts, `.bpk` SHA-256 digests, training and held-out token counts, BPB at orders 1, 3, 6 and ∞ with each evaluator, and BPB at unbounded order by domain for all 15 runs.
+The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times, peak memory, candidate counts, `.bpk` SHA-256 digests, training and held-out token counts, BPB at orders 1, 3, 6 and ∞ with each evaluator, and BPB at unbounded order by domain for all 17 runs.
 
 - `prune_cache` is a training option. The prefixes `ag013`, `ag020` and `ag020_cache` identify evaluators.
 - `round1_delta_s` and `round2_delta_s` give split scoring times for the two rounds. They are empty for unigram pruning, which uses neither higher-order scoring interface.
@@ -237,7 +458,7 @@ The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times,
 </details>
 
 <details>
-<summary>Historical comparison: BytePiece 1.0.0 by order, library and compression target</summary>
+<summary>§2.1 · BytePiece 1.0.0 by order, library and compression target</summary>
 
 **Historical protocol.** These runs used BytePiece 1.0.0 with any-gram 0.1.3 in isolated training processes. Both the 300 MB and 900 MB runs used a **900 MB held-out set** (300 MB per domain). The 10 GB run held out 24 MB. The `order` columns give the pruning order, while BPB-n rows give the order used for evaluation by any-gram. `32T` and `64T` denote 32 and 64 threads.
 
@@ -414,21 +635,8 @@ Consider the two almost overlapping points for `order='inf'`, C = 4. With a 64k 
 
 </details>
 
-### 2.2 Training time, memory, and compression
-
-#### BytePiece 1.0.2: default unigram pruning
-
-Run `python benchmarks/run_benchmark.py --libs bytepiece --threads 32 --vocab-size 50000` with `--train-mb` set to 32, 100 and 300 in turn. Timing includes training and saving. The last column gives single-thread encoding throughput for Chinese, English and code, in that order.
-
-**This table uses unigram piece BPB.** The script scores each full 8 MB held-out slice with the tokenizer’s own piece scores, keeps duplicate documents and divides by the original UTF-8 byte count. §2.1 uses a separately fitted any-gram model on an NFC-normalized, deduplicated held-out set. The two tables also use different vocabulary caps and thread counts.
-
-| Training set | Vocab | Time (s) | Peak (MiB) | Mixed B/Tok | Piece BPB | Encoding (MB/s) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 96 MB | 49,995 | 4.32 | 646.8 | 4.887 | 2.7197 | 48.1 / 23.6 / 30.2 |
-| 300 MB | 49,995 | 8.68 | 1,040.6 | 4.932 | 2.7049 | 53.1 / 24.6 / 32.7 |
-| 900 MB | 49,995 | 20.47 | 1,985.4 | 4.948 | 2.7003 | 54.9 / 25.0 / 32.9 |
-
-Across the three scales, the vocabulary stayed at 49,995 entries. From 96 MB to 900 MB, mixed B/Tok rose from 4.887 to 4.948 and piece BPB fell from 2.7197 to 2.7003. Training and saving took 4.32 and 20.47 s, respectively, with peak RSS rising from 646.8 to 1,985.4 MiB.
+<details>
+<summary>§2.2 · Training time, memory and compression (1.0.0)</summary>
 
 #### Historical comparison: BytePiece 1.0.0 and other libraries
 
@@ -511,6 +719,11 @@ BytePiece adds pieces in batches over multiple passes, avoiding updates to a cor
 
 </details>
 
+</details>
+
+<details>
+<summary>§2.3 · Single-domain corpora: compression and piece BPB</summary>
+
 ### 2.3 Single-domain corpora: compression and piece BPB
 
 **Historical comparison, 32 MB for training and 4 MB held out.** Each of six public datasets has its own training run with a 50k vocabulary target and 32 threads. Each cell gives B/Tok followed by unigram piece BPB. The final column includes training time in parentheses. BytePiece 1.0.0 uses `order=1`; SP uses the compression settings in §3.2, including whitespace as a suffix.
@@ -536,9 +749,14 @@ BytePiece 1.0.0 had the lowest BPB on Chinese, English, contest code, Japanese a
 
 Relative to BytePiece 0.9.3 with `bi-am` at the same scale, B/Tok rose by 2.7%–11.8% across the five domains. Compared with the single-domain results in §6.3, BPB was lower on Chinese, Japanese, Russian and math, and slightly higher on English (2.2320 vs. 2.2283). The math comparison here is with 0.9.3 (2.6448). The SP results in the table use different training and held-out set sizes.
 
+</details>
+
+<details>
+<summary>§2.4 · Encoding and decoding throughput</summary>
+
 ### 2.4 Encoding and decoding throughput
 
-**Historical comparison.** The main deterministic and randomized encoding tables cover BytePiece 1.0.0 and contemporary libraries. They use 96 MB / 50k models, except for the pretrained tiktoken reference. Throughput is in MB/s. Triples give Chinese, English and code, in that order. See the first table in [§2.2](#22-training-time-memory-and-compression) for BytePiece 1.0.2 single-thread results.
+**Historical comparison.** The main deterministic and randomized encoding tables cover BytePiece 1.0.0 and contemporary libraries. They use 96 MB / 50k models, except for the pretrained tiktoken reference. Throughput is in MB/s. Triples give Chinese, English and code, in that order. See the default training table in [§2.2](#22-training-time-memory-and-compression) for BytePiece 1.0.2 single-thread results.
 
 #### Deterministic tokenization: single-thread and batch encoding
 
@@ -614,6 +832,11 @@ $$
 $$
 
 At $`K=251`$ and $`N=10^5`$, the estimated asymptotic mean is 0.00125 nats. A single observation can fall below this value. The approximation can be less accurate when rare paths have small expected counts.
+
+</details>
+
+<details>
+<summary>§3 · Vocabulary size and scoring</summary>
 
 ## 3. Vocabulary size and scoring
 
@@ -704,6 +927,11 @@ Uncovered characters accounted for 0.106%–0.140% of held-out bytes across the 
 
 **Zero-count BPE pieces.** Later merges can leave a piece with no occurrences in the final training sequences. Such entries accounted for 0.39%–2.05% of the measured vocabularies and occurred about 1,300–2,200 times on the held-out set. The script assigns them `min_logprob - 10`, where `min_logprob` is the lowest log probability among pieces observed in training. Reported BPB includes this fallback cost.
 
+</details>
+
+<details>
+<summary>§4 · Pretrained vocabularies</summary>
+
 ## 4. Pretrained vocabularies
 
 These public vocabularies share the three-domain held-out set from §1.2. The `1T` and `32T` columns report encoding throughput in MB/s. The remaining performance columns report B/Tok. Asterisks mark the `zh.id.eu` series trained on Chinese WuDao data. See the [model catalog](../models/README_en.md) for corpus proportions and segmentation constraints. Training data, vocabulary sizes and inference implementations vary across families.
@@ -725,11 +953,16 @@ These public vocabularies share the three-domain held-out set from §1.2. The `1
 - **Training domain.** The in-domain BytePiece 1.0.0 runs in §2.2 reached 5.561 mixed B/Tok at 900 MB / 100k and 6.189 at 10 GB / 200k. A smaller in-domain vocabulary can yield shorter sequences. These comparisons vary training data, vocabulary budget and model settings together, so they cannot isolate the contribution of each.
 - **Versions.** Mistral Small 3.2 `tekken v11` and Nemo `v3` both have 131,072 core BPE entries. Qwen3 and Qwen2.5 have matching `vocab.json` hashes. `o200k_harmony` adds conversation control tokens to `o200k_base`; their B/Tok values here are identical.
 
+</details>
+
+<details>
+<summary>§5 · Performance analysis</summary>
+
 ## 5. Performance analysis
 
 ### 5.1 How do byte prefixes and document length affect throughput?
 
-The table uses one instrumented BytePiece 0.8.x model with a 50k vocabulary. Trie probes and dynamic programming (DP) updates per byte help explain why throughput varies by domain. For version-specific measurements, see the first table in §2.2 for 1.0.2 and §2.4 for 1.0.0.
+The table uses one instrumented BytePiece 0.8.x model with a 50k vocabulary. Trie probes and dynamic programming (DP) updates per byte help explain why throughput varies by domain. For version-specific measurements, see the default training table in §2.2 for 1.0.2 and §2.4 for 1.0.0.
 
 | Eval Set (same open 50k model) | Avg Doc Length | Trie Steps / Byte `steps/B` | DP Updates / Byte `upd/B` | 1-Thread Throughput |
 | :--- | ---: | ---: | ---: | ---: |
@@ -750,6 +983,11 @@ Whitespace, including indentation and newlines, accounted for 27.1% of bytes in 
 - **Pieces spanning lines.** By default, BytePiece allows sequences such as `:\n    ` and `\n    return ` to form single pieces. See §3.2 to isolate the effects of SP splitting rules.
 
 In §2.2, code B/Tok on 300 MB and 900 MB was 5.384 and 6.066 for 1.0.0, compared with 5.347 and 6.059 for tuned SP BPE Raw. At 96 MB, the latter scored slightly higher (5.280 vs. 5.265). On code, BytePiece’s unigram piece BPB was 2.4623 at 96 MB and 2.2861 at 900 MB.
+
+</details>
+
+<details>
+<summary>§6 · Historical results</summary>
 
 ## 6. Historical results
 
@@ -986,9 +1224,90 @@ See the [original blog post](https://kexue.fm/archives/9752#%E6%95%88%E6%9E%9C%E
 
 </details>
 
+</details>
+
+<details>
+<summary>Appendix · Standard benchmarks, environments and earlier commands</summary>
+
+<details>
+<summary>Scoring, timing and memory</summary>
+
+- **any-gram:** the base model uses global frequencies at order 1, up to five preceding tokens at order 6 and all matching suffixes at unbounded order. The document-prefix cache also uses statistics from the observed prefix of the current document. It updates after each prediction and resets at each document boundary.
+- **Piece scores:** when each piece has a unigram probability, $`H=-\sum_{i=1}^{N}\log_2 p(w_i)`$. For Unigram models, exclude sentinel scores and subtract $`\ln Z`$ from the log scores of ordinary pieces. For BPE, re-encode the training set after the timer stops and estimate probabilities from relative frequencies.
+- **Special cases:** §3.2 covers penalties for uncovered characters and zero-count pieces. The standard script reports B/Tok for the pretrained `o200k_base` but does not fit piece probabilities for it.
+- **Throughput interfaces:** `1T` encodes one document at a time on one thread. `Batch` returns `list[list[int]]` with 32-way parallelism. `Flat` uses BytePiece’s 32-thread `encode_batch_flat` to return contiguous IDs and offsets as zero-copy NumPy arrays.
+- **Training resources:** each run uses a fresh process. The main experiment in §2.1 measures `train()` wall time and peak process resident set size (RSS). §2.2 includes saving time. With `psutil` installed, the standard script also samples the sum of RSS across the process tree every 10 ms.
+- **Units and variation:** corpus sizes use decimal MB ($`10^6`$ bytes). The standard script divides RSS by $`2^{20}`$ bytes; historical tables and charts retain the original MB labels. Load on the shared host affects timings. The order of floating-point reductions in higher-order scoring can change close rankings. Record the thread count and vocabulary file when repeating a run.
+
+</details>
+
+<details>
+<summary>Hardware and software versions</summary>
+
+- Intel Xeon Platinum 8575C (192 vCPUs, all cores at 3.2 GHz, no single-core turbo), Python 3.12.
+- BytePiece 1.0.2 with any-gram 0.2.0; BytePiece 1.0.1 and the historical 1.0.0 runs in §2.1 with any-gram 0.1.3.
+- `sentencepiece 0.2.3` (C++), `tokenizers 0.23.3` and `tiktoken 0.14.0` (Rust). §6.4 compares them with `0.1.99`, `0.21.1` and `0.9.0`, respectively.
+- `mistral-common 1.13.1` (`tekken v11`, Rust) and public Qwen3 / Qwen2.5 vocabularies. The `PreTrainedTokenizerFast` adapter was tested with `transformers 5.24.1`.
+
+</details>
+
+For long-text throughput, the script takes the first 500 held-out Chinese articles and joins groups of 50 with newlines. This gives 10 documents averaging about 51.5 KB each.
+
+Run these commands from the repository root. Use `--quick` to check the environment. The other training commands prepare the splits in §1.2 and run the standard benchmark. §2.1 reuses these splits with separate training and scoring commands. The installation commands specify minimum versions; pin the versions in §1.1 to match the reported runs.
+
+Choose the runs you need. Use a separate `--out-dir` for each scale to avoid overwriting models. With `--skip-train --sampling`, select the directory containing the trained models and reuse the original split settings. In mainland China, you can set `HF_ENDPOINT=https://hf-mirror.com`. With `numpy < 2.0`, first run `pip install "pyarrow<18"`.
+
+```bash
+pip install . pyarrow huggingface_hub requests psutil
+pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
+
+python benchmarks/run_benchmark.py --quick
+python benchmarks/run_benchmark.py
+python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
+python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
+python benchmarks/run_benchmark.py --skip-train --sampling
+
+# Optional: run pip install . in the 0.6.3 checkout first.
+python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
+```
+
+<details>
+<summary>Script options and baseline settings</summary>
+
+**Standard script options**
+
+- Splits and size: `--train-mb` and `--eval-mb` set training and held-out MB per domain (32 and 8 by default). `--vocab-size` defaults to 50000. `--quick` uses 8 MB for training and 2 MB for evaluation per domain, a 16k vocabulary and `--min-count 4`.
+- Parallelism and libraries: `--threads` defaults to `min(32, CPU cores)` and also sets the HF Rayon thread count. `--libs` selects a subset of libraries. The script reports and skips missing dependencies and failed training runs.
+- Earlier releases: `--legacy-repo` points to an older checkout (`0.6.3` in the example). When both engines are available, the script compares token IDs on the first 200 documents per domain (600 in total) using the same legacy vocabulary.
+- Storage and reuse: `--data-dir` and `--out-dir` default to `benchmarks/data` and `benchmarks/results`, both listed in `.gitignore`. Use `--data-dir docs/data --out-dir docs/results` for the earlier directory layout. `--skip-train` evaluates existing models only.
+
+**BytePiece** uses `max_piece_length=36, ensure_unicode=True, isolate_digits=0`. The higher-order runs in §2.1 set `order='inf'`; §2.2 uses the default `order=1`. See §6 for the earlier BNLM settings.
+
+**SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False`, `train_extremely_large_corpus=True` and `max_sentence_length=1 << 20`. By default, the script compares two sets of splitting rules:
+
+- Default: `sp_unigram_default`, `sp_bpe_default`, `sp_bpe_raw_default`.
+- Tuned for compression: `sp_unigram`, `sp_bpe`, `sp_bpe_raw`. These set `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True` (ablations in §3.2).
+
+In both groups, only Raw disables whitespace splitting (`split_by_whitespace=False`). Disabling it for SP Unigram triggered an `isfinite` error in these experiments.
+
+In runs of 900 MB or more, very long unbroken strings in whole documents could also cause the EM forward pass to underflow in probability space. On a `RuntimeError`, the script restarts the timer and retries with streamed chunks of at most 32 lines and 2,048 bytes, splitting at UTF-8 character boundaries and preserving internal newlines.
+
+**Hugging Face (HF) `tokenizers 0.23.3`** uses `NFC` and `ByteLevel(add_prefix_space=False, use_regex=True)` with all 256 bytes in the alphabet. On long paragraphs without pre-tokenization, Unigram EM in probability space raised `likelihood is NAN`. Both BPE and Unigram therefore use the GPT-2 regex for pre-tokenization. BPE defaults to `min_frequency=16` here; Unigram uses `unk_token='<pad>'`.
+
+**tiktoken `o200k_base`** uses the official pretrained vocabulary as an inference baseline with `encode_ordinary`.
+
+</details>
+
+</details>
+
+<details>
+<summary>§7 · Future work</summary>
+
 ## 7. Future work
 
 - **Memory budgets for large corpora.** On corpora of tens of gigabytes or more, compare disk-backed bucketing with approximate frequent-piece selection. Measure peak memory, additional I/O, training time and held-out BPB.
 - **Incremental training and domain adaptation.** Compare extending an existing vocabulary with domain-specific pieces against training from scratch. Track B/Tok and BPB in both domains, along with retention of existing piece IDs.
+
+</details>
 
 For released changes, see the [changelog](CHANGELOG_en.md).

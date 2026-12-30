@@ -97,10 +97,10 @@ For each vocabulary we re-encoded the training corpus and the same 24 MB held-ou
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Unigram | 63,999 | 32.11 | 1.83 | 5.1724 | 1.571255 | 1.253233 |
 | 0.1.3 Base | 29,188 | 119.62 | 9.27 | 3.1775 | 1.473590 | 1.169013 |
-| 0.2.0 Base | 15,834 | 141.99 | 8.32 | 2.5943 | **1.467774** | 1.170010 |
-| 0.2.0 + Cache | 30,204 | 144.30 | 7.29 | 3.1407 | 1.474282 | **1.166264** |
+| 0.2.0 Base | 15,835 | 152.76 | 8.32 | 2.5944 | **1.467771** | 1.170006 |
+| 0.2.0 + Cache | 30,204 | 165.42 | 7.29 | 3.1407 | 1.474282 | **1.166264** |
 
-Higher B/Tok means shorter sequences; lower BPB means lower prediction cost. Compared with 0.2.0 base pruning, cached pruning produced **17.40% fewer held-out tokens** and reduced cached BPB from 1.170010 to 1.166264. For base BPB, `cache=False` gave the lowest score in this comparison.
+Higher B/Tok means shorter sequences; lower BPB means lower prediction cost. Compared with 0.2.0 base pruning, cached pruning produced **17.39% fewer held-out tokens** and reduced cached BPB from 1.170006 to 1.166264. For base BPB, `cache=False` gave the lowest score in this comparison.
 
 ![Bits saved per 1,000 bytes relative to pruning with the earlier base at three training sizes](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pruning_comparison.svg)
 

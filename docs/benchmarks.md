@@ -2,17 +2,11 @@
 
 # 性能基准
 
-**要缩短序列，还是降低预测代价？** 在 96、300、900 MB 三组混合语料上，把词表上限设为 64,000，BytePiece 1.0.2 的一阶剪枝都产生了最短的留出集序列。用 any-gram 0.2.0 做无穷阶评测时，三组的结果也一致：基座评测下，基座剪枝的每字节比特数（BPB）最低；启用文档前缀缓存后，缓存剪枝的 BPB 最低。
+**相同的文本，切得更短，是否也更容易预测？** 在 900 MB 训练、900 MB 测试的混合语料上，BytePiece 1.0.2 的一阶剪枝得到最短的序列。用 any-gram 0.2.0 评测，两列六阶 BPB 都以 `6 + Cache` 最低。无穷阶预测时，关闭缓存以 `∞` 最优，开启缓存以 `∞ + Cache` 最优。
 
-[复现](#1-评测与复现) · [剪枝](#21-高阶语言模型剪枝) · [训练](#22-训练时间内存与压缩率) · [吞吐](#24-分词与解码吞吐) · [口径](#3-词表规模与评测口径) · [预训练词表](#4-预训练词表) · [归因](#5-性能归因) · [历史](#6-历史数据) · [展望](#7-后续方向)
+[跨库横评：900 + 900 MB](#21-高阶语言模型剪枝) · [训练规模与开销](#22-训练时间内存与压缩率) · [复现](#13-复现命令与基线配置) · [逐域 CSV](assets/tokenizer_900m.csv) · [历史数据](#历史数据与补充实验)
 
 ## 1. 评测与复现
-
-**实验导读**
-
-- **选择剪枝方式**：看 [§2.1](#21-高阶语言模型剪枝)。BytePiece 1.0.2 与 1.0.1 在相同语料上训练，每份词表都交给同一组语言模型评分。
-- **估算默认训练开销**：看 [§2.2](#22-训练时间内存与压缩率) 首表。BytePiece 1.0.2 使用一阶剪枝、50k 词表上限和 32 个线程。
-- **比较分词库**：§2.1 末尾折叠区、§2.2 其余图表和 §2.3～2.4 是以 BytePiece 1.0.0 为主的历史实验。§3 展开计分细节，§4 单列预训练词表，§5～6 给出性能诊断和版本对照。
 
 ### 1.1 指标与比较方法
 
@@ -22,43 +16,26 @@
 - **BPB ↓**：$`H/L=(H/N)/(L/N)`$，即每个 token 的平均比特数除以 B/Tok。序列变短时，若每个 token 更难预测，BPB 仍可能上升。表中 Bit/B 也是这个单位。BPB 衡量指定统计模型的预测代价，下游神经模型的效果需要另行评测。
 - **MB/s ↑**：每秒处理的原文百万字节数。常规编码测试预热一次，取随后三轮的最高吞吐。
 
-**谁给 token 赋概率？**
+**读表方法。** 行决定如何切分，列决定如何预测。比较分词器，沿同一列读；比较上下文或缓存的作用，沿同一行读。用每份词表重新编码训练集和测试集，只用训练序列拟合一次 [any-gram](https://github.com/bojone/any-gram)，再用同一模型查询六种配置。
 
-- §2.1 的 BPB-n 来自另行拟合的 [any-gram](https://github.com/bojone/any-gram)，$`n`$ 是评测阶数。
-- §2.2 的词片 BPB（历史表记为 BPB-1）来自分词器的一阶词片分数或训练词频。
-
-即使都标为 BPB-1，也要先核对概率来源、留出集和词表设置。
-
-<details>
-<summary>计分、计时与内存</summary>
-
-- **any-gram**：基座在一阶使用全局词频，六阶最多看前 5 个 token，无穷阶使用全部有效匹配后缀。文档前缀缓存另用当前篇已读前缀的统计，先预测、后更新，换篇清空。
-- **词片分数**：若序列中的每个词片都有一阶概率，$`H=-\sum_{i=1}^{N}\log_2 p(w_i)`$。Unigram 排除哨兵分数，再从普通词片的对数分数中减去 $`\ln Z`$。BPE 在训练计时结束后重新编码训练集，用相对频次估计概率。
-- **特殊情况**：未覆盖字符与零频次词片按 §3.2 计费。预训练的 `o200k_base` 参与 B/Tok 比较，常规脚本不为它拟合词片概率。
-- **吞吐接口**：`1T` 逐篇单线程编码；`Batch` 以 32 路并发返回 `list[list[int]]`；`Flat` 是 BytePiece 的 32 线程 `encode_batch_flat`，以零拷贝 NumPy 数组返回连续 ID 和偏移量。
-- **训练资源**：每项训练使用独立进程。§2.1 主实验计 `train()` 墙钟时间和进程峰值驻留内存（RSS）；§2.2 还计入保存时间。安装 `psutil` 后，常规脚本另以 10 ms 间隔采样进程树的 RSS 之和。
-- **单位与波动**：语料大小按十进制 MB（$`10^6`$ 字节）计。常规脚本按 $`2^{20}`$ 字节换算 RSS，历史表和图沿用原标记 MB。共享主机的负载会影响计时；高阶评分的浮点归约顺序可能改变接近并列的候选次序。复测时记录线程数与词表文件。
-
-</details>
-
-<details>
-<summary>硬件与软件版本</summary>
-
-- Intel Xeon Platinum 8575C（192 vCPU，实测全核锁定 3.2 GHz，无单核睿频），Python 3.12。
-- BytePiece 1.0.2 搭配 any-gram 0.2.0；1.0.1 及 §2.1 历史实验的 1.0.0 搭配 any-gram 0.1.3。
-- `sentencepiece 0.2.3`（C++）、`tokenizers 0.23.3` 和 `tiktoken 0.14.0`（Rust）。§6.4 对照的早期版本依次为 `0.1.99`、`0.21.1`、`0.9.0`。
-- `mistral-common 1.13.1`（`tekken v11`，Rust），Qwen3 / Qwen2.5 公开词表。`PreTrainedTokenizerFast` 适配层已验证兼容 `transformers 5.24.1`。
-
-</details>
+- **Base**：一阶用全局词频，六阶最多看前 5 个 token，无穷阶使用全部有效匹配后缀。相同阶数对应相同的 token 上限，覆盖的原文字节数随分词器而变。
+- **Cache**：在同一基座上启用文档前缀缓存。一阶也可利用篇内词频。缓存先预测、后更新，每篇从空缓存开始。
+- **BPB-1、BPB-6、BPB-∞**：分别用 `order=1`、`order=6`、`order='inf'` 查询，`loo=-1`。只计原文 token，不额外预测篇末符号。§2.2 的默认训练表另列分词器自身的**词片 BPB**。
 
 ### 1.2 语料与切片
 
-公开混合基准使用中文维基、英文维基和 GitHub Python 代码。默认每域先取 8 MB 作留出集，再取 32 MB 作训练集，合计约 24 MB 和 96 MB。按完整文档切片，最后一篇可略超预算。
+中文维基、英文维基和 Python 代码各占约三分之一。沿每域的数据流先预留 8 MB，再取 300 MB 训练，接着取约 300 MB 测试。按原始 UTF-8 字节预算取整篇文档，分词前统一做 NFC 规范化。主表按规范化后的字节数计分。
 
-§2.1 主实验还会对留出集去重；§2.2 使用原切片。30 GB 悟道仅用于中文规模验证。
+| 划分 | 文档数 | 字节数 | 用途 |
+| :--- | ---: | ---: | :--- |
+| 训练集 | 439,889 | 900,019,621 | 学习词表、拟合语言模型 |
+| 测试集 | 338,385 | 900,037,370 | §2.1 同语料横评 |
+| 预留集（去重后） | 11,496 | 24,013,238 | §2.2 固定留出集比较训练规模 |
+
+训练集保留重复项。测试集按整篇排重，规范化后与训练集、预留集及 [any-gram 初值学习任务](https://github.com/bojone/any-gram/blob/main/docs/distinction.md#4-同语料实测)的整篇交集均为零。两份测试切片来自语料流的不同位置。比较方法时，使用同一张表中的结果。
 
 <details>
-<summary>公开数据集、许可与切片明细</summary>
+<summary>数据源、许可与切片顺序</summary>
 
 三个数据源均可免登录下载。脚本按各域的分片顺序读取，以原文 UTF-8 字节数划分互不重叠的区段。训练集按 1:1:1 的字节预算混合，以种子 `42` 打乱文档顺序。
 
@@ -68,60 +45,332 @@
 | 英文 | `wikimedia/wikipedia` (`20231101.en/train-00028-of-00041.parquet`) | CC BY-SA 3.0 / GFDL | 316.1 MB | 13,276 篇 / 32.15 MB | 3,685 篇 / 8.00 MB |
 | 代码 | `codeparrot/codeparrot-clean` (`file-000000000001.json.gz`，剔除自动生成文件，仅保留宽松许可) | MIT / Apache-2.0 / BSD / ISC / MPL-2.0 | 594.3 MB | 3,035 个文件 / 32.00 MB | 853 个文件 / 8.00 MB |
 
-长文吞吐另取中文留出集前 500 篇，每 50 篇用换行符连接，得到 10 条长文档（平均约 51.5 KB）。
+900 MB 测试集另续读英文 `20231101.en/train-00027-of-00041.parquet` 和代码 `file-000000000002.json.gz`。剔除本域预留或训练中已出现的文档，以及测试集内重复项，直至每域至少 300 MB。
 
 </details>
 
 ### 1.3 复现命令与基线配置
 
-在仓库根目录执行。`--quick` 用于检查环境；其余训练命令按 §1.2 生成切片并运行常规横评。§2.1 的高阶实验复用这些切片，另有训练与评分命令。下列安装命令指定最低版本，复现实测时按 §1.1 固定版本。
+主实验使用 Python 3.12.2、NumPy 2.5.5、BytePiece 1.0.2 和 any-gram 0.2.0。训练与评测各用 16 个工作线程。
 
-各条命令可单独选用。不同规模应指定不同的 `--out-dir`，以免同名模型相互覆盖。`--skip-train --sampling` 复用所选目录里的模型，需配套使用原来的切片参数。国内可设置 `HF_ENDPOINT=https://hf-mirror.com`；如使用 `numpy < 2.0`，请先运行 `pip install "pyarrow<18"`。
-
-```bash
-pip install . pyarrow huggingface_hub requests psutil
-pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
-
-python benchmarks/run_benchmark.py --quick
-python benchmarks/run_benchmark.py
-python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
-python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
-python benchmarks/run_benchmark.py --skip-train --sampling
-
-# 可选：先在 0.6.3 源码目录中执行 pip install .
-python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
-```
+**从 any-gram 0.1.3 升级。** BytePiece 1.0.2 的高阶剪枝默认启用文档前缀缓存。设 `cache=False` 可改用 0.2.0 基座。复现旧版实验时，配套使用 `bytepiece==1.0.1` 和 `any-gram==0.1.3`。一阶剪枝使用内置评分器。
 
 <details>
-<summary>脚本参数与基线设置</summary>
+<summary>1 · 生成 900 MB 训练集和 900 MB 测试集</summary>
 
-**常规脚本的参数**
+在 BytePiece 1.0.2 仓库根目录运行。第一条训练命令生成 `benchmarks/data/t300_e8`，其中 `train_mix.jsonl` 供所有分词器使用。脚本默认评测预留集。接着运行 Python 片段，从相同数据流生成独立的 `benchmarks/data/eval900`。
 
-- 切片与规模：`--train-mb`、`--eval-mb` 分别指定每域训练与留出的 MB 数（默认 32 和 8）。`--vocab-size` 默认 50000。`--quick` 改用每域 8 MB 训练、2 MB 留出、16k 词表，`--min-count` 设为 4。
-- 并行与库：`--threads` 默认 `min(32, CPU 核数)`，也用于设置 HF 的 Rayon 线程数。`--libs` 选择要测的库；脚本会报告并跳过缺少依赖或训练失败的项。
-- 旧版对照：`--legacy-repo` 指向旧版源码（示例为 `0.6.3`）；同时加载两个引擎时，用同一份旧词表逐 token 核对每域前 200 篇，共 600 篇。
-- 存储与复用：`--data-dir` 和 `--out-dir` 默认为 `benchmarks/data` 和 `benchmarks/results`，均已列入 `.gitignore`。复用早期目录可用 `--data-dir docs/data --out-dir docs/results`。`--skip-train` 跳过训练，仅评测已有模型。
+```bash
+pip install -e ".[high-order]" any-gram==0.2.0 pyarrow huggingface_hub requests psutil
+pip install sentencepiece==0.2.3 tokenizers==0.23.3 tiktoken==0.14.0
+python benchmarks/run_benchmark.py --train-mb 300 --eval-mb 8 --threads 16 \
+    --vocab-size 64000 --libs bytepiece --out-dir benchmarks/results/900m-64k
+```
 
-**BytePiece** 使用 `max_piece_length=36, ensure_unicode=True, isolate_digits=0`。§2.1 的高阶对照指定 `order='inf'`，§2.2 使用默认 `order=1`。早期 BNLM 的参数见 §6。
+```python
+from pathlib import Path
+from hashlib import sha256
+import sys
+
+sys.path.insert(0, 'benchmarks')
+from run_benchmark import SOURCES, iter_source, take_bytes, write_jsonl
+
+data = Path('benchmarks/data')
+large = data / 'eval900'
+large.mkdir(exist_ok=True)
+for domain, extra in [('zh', []), ('en', ['20231101.en/train-00027-of-00041.parquet']),
+                      ('code', ['file-000000000002.json.gz'])]:
+    files = SOURCES[domain][1]
+    files.extend(f for f in extra if f not in files)
+    stream = iter_source(domain, data)
+    seen = set()
+    for budget in (8_000_000, 300_000_000):
+        docs, _ = take_bytes(stream, budget)
+        seen.update(sha256(s.encode()).digest() for s in docs)
+    selected, total = [], 0
+    for text in stream:
+        raw = text.encode()
+        key = sha256(raw).digest()
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(text)
+        total += len(raw)
+        if total >= 300_000_000:
+            break
+    assert total >= 300_000_000
+    write_jsonl(large / f'eval_{domain}.jsonl', selected)
+```
+
+</details>
+
+<details>
+<summary>2 · 训练词表与切分设置</summary>
+
+**BytePiece。** 下面的五份词表均使用默认的 `max_piece_length=36, ensure_unicode=True, isolate_digits=0`。文件名后缀 `c` 表示剪枝时启用缓存。复现只设压缩率下限的两组时，保留 `order='inf'` 的两种配置，将 `max_vocab_size=64000` 换成 `min_compression=4.0`。
+
+```python
+from pathlib import Path
+import sys
+sys.path.insert(0, 'benchmarks')
+from run_benchmark import JsonlCorpus
+from bytepiece import Trainer
+
+corpus = JsonlCorpus(Path('benchmarks/data/t300_e8/train_mix.jsonl'))
+for name, order, cache in [('bp1', 1, False),
+                           ('bp6', 6, False), ('bp6c', 6, True),
+                           ('bpinf', 'inf', False), ('bpinfc', 'inf', True)]:
+    trainer = Trainer(max_vocab_size=64000, order=order, cache=cache)
+    trainer.train(corpus, workers=16, verbose=False).save(name + '.bpk')
+```
+
+**第三方库。** 训练选项见 [`train_worker`](../benchmarks/run_benchmark.py)。SP 和 HF 都以 64,000 项为目标。
 
 **SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`train_extremely_large_corpus=True`、`max_sentence_length=1 << 20`。脚本默认比较两套切分设置：
 
 - 默认：`sp_unigram_default`、`sp_bpe_default`、`sp_bpe_raw_default`。
 - 压缩调优：`sp_unigram`、`sp_bpe`、`sp_bpe_raw`。设置 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`（消融见 §3.2）。
 
-两套设置中，只有 Raw 关闭空白切分（`split_by_whitespace=False`）。对 SP Unigram 关闭空白切分时曾出现 `isfinite` 错误。
+两套设置中，只有 Raw 关闭空白切分（`split_by_whitespace=False`）。
 
-在 900 MB 及以上的实验中，整篇输入中的超长无空格串也可能导致线性概率域的 EM 前向计算下溢。脚本遇到 `RuntimeError` 时重置计时器，用流式分块重试；每块至多 32 行、2,048 字节，在 UTF-8 字符边界切开并保留块内换行。
+本次横评中，SP BPE 用整篇，SP Unigram 为避免长串上 EM 的数值下溢，从每篇开头起按 UTF-8 字符边界切成至多 2,048 字节的连续块，保留换行，不跨篇拼接。只在学习 SP Unigram 词表时分块。常规脚本的异常重试另有 32 行限制。
 
-**Hugging Face（HF）`tokenizers 0.23.3`** 使用 `NFC` 和 `ByteLevel(add_prefix_space=False, use_regex=True)`，包含全部 256 个字节。未预切分的长段落曾使 Unigram 的线性概率域 EM 报 `likelihood is NAN`。因此 BPE 和 Unigram 均使用 GPT-2 正则预切分。BPE 的 `min_frequency` 默认取 16，Unigram 设 `unk_token='<pad>'`。
+**Hugging Face（HF）`tokenizers 0.23.3`** 使用 `NFC` 和 `ByteLevel(add_prefix_space=False, use_regex=True)`，包含全部 256 个字节。BPE 和 Unigram 均使用 GPT-2 正则预切分。BPE 设 `min_frequency=16`，Unigram 设 `unk_token='<pad>'`。
 
-**tiktoken `o200k_base`** 使用官方预训练词表，以 `encode_ordinary` 作为推理基线。
+HF 预留 `<pad>`、`<bos>`、`<eos>`，编码时不自动添加特殊符号；原文中的字面串保留并计分。HF 的并列项顺序及并行归约可能使重训词表有细微差异。
+
+**tiktoken 0.14.0** 使用预训练词表 `o200k_base`，调用 `encode_ordinary` 编码。
+
+</details>
+
+<details>
+<summary>3 · 统一评分与逐列复算</summary>
+
+**评测 BytePiece。** 下例使用 900 MB 测试集。复现 §2.2 时，将 `--eval-dir` 改为 `benchmarks/data/t300_e8`，`--orders` 改为 `1,3,6,inf`。96 MB 和 300 MB 两档分别用 `t32_e8` 和 `t100_e8` 训练词表和拟合语言模型，只评测 `bp1`、`bpinf`、`bpinfc`。
+
+```bash
+for name in bp1 bp6 bp6c bpinf bpinfc; do
+    python benchmarks/eval_high_order.py --model "$name.bpk" \
+        --train benchmarks/data/t300_e8/train_mix.jsonl \
+        --eval-dir benchmarks/data/eval900 --orders 1,6,inf --dedup-eval --threads 16 \
+        --output "$name.json"
+done
+```
+
+**统一评测器。** 对每个分词器，用确定性编码分别处理完整文档，逐篇核对解码结果与 NFC 文本。SP 将 `▁` 用作空格标记；测试集中 3 篇代码各含 1 个字面 `▁`，分段编码其两侧，并为该字符写入 3 个回退字节 ID（`E2 96 81`），保留原文和篇界。
+
+将每批 ID 打包为连续 `uint32` 数组 `(flat, lengths)`。用 `AnyGram(n_threads=16).fit(train, vocab_size=V)` 拟合，`V` 为实际词表大小。分别对各域调用 `lm.bits(test, order=[1, 6, 'inf'], cache=flag, loo=-1)`，其中 `flag` 取 `False` 和 `True`。下面用 [CSV](assets/tokenizer_900m.csv) 中的分域总比特数复算各列。
+
+```python
+import csv
+from math import isclose
+from pathlib import Path
+
+with Path('docs/assets/tokenizer_900m.csv').open(encoding='utf-8') as f:
+    rows = list(csv.DictReader(f))
+for mix in (r for r in rows if r['domain'] == 'mix'):
+    name = mix['tokenizer']
+    parts = [r for r in rows if r['tokenizer'] == name and r['domain'] != 'mix']
+    size = sum(int(r['eval_bytes']) for r in parts)
+    count = sum(int(r['eval_tokens']) for r in parts)
+    assert size == 900_037_370 and count == int(mix['eval_tokens'])
+    scores = []
+    for mode in ('base', 'cache'):
+        for order in ('1', '6', 'inf'):
+            bits = sum(float(r[f'{mode}_bits_{order}']) for r in parts)
+            assert isclose(bits / size, float(mix[f'{mode}_bpb_{order}']), rel_tol=1e-12)
+            scores.append(f'{bits / size:.6f}')
+    print(name, f'{size / count:.4f}', *scores)
+```
+
+`model_sha256` 标识本次使用的词表文件；预训练参照按库版本与编码名标识。文本摘要按文档顺序依次写入 8 字节小端无符号字节数和 NFC UTF-8 内容，计算 SHA-256。测试集摘要按域列出。
 
 </details>
 
 ## 2. 训练与分词实测
 
 ### 2.1 高阶语言模型剪枝
+
+#### 同语料横评：900 MB 训练，900 MB 测试
+
+比较 **13 份同语料训练的词表**。BytePiece 的词表上限、SentencePiece（SP）和 Hugging Face（HF）的目标词表大小均为 64,000。表中列出实际大小。SP 的 Raw 表示关闭空白切分，调优版采用 §1.3 的五项压缩设置。
+
+**行看剪枝，列看评测。** BytePiece 先按一阶收益扩充词表，再用一阶（`1`）、六阶（`6`）或无穷阶（`∞`）模型剪枝。行名中的 `+ Cache` 表示剪枝时启用缓存。例如，`6 + Cache` 行与 `Base ∞` 列的交点，表示用无穷阶基座评测六阶缓存剪枝的词表。粗体标出最高 B/Tok 和各列最低 BPB。下文差值均按舍入前的数值计算。
+
+| 分词器 · 剪枝 | 词表 | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 63,999 | **4.9849** | **2.734582** | 1.712635 | 1.704286 | **2.256868** | 1.344051 | 1.331083 |
+| BytePiece · 6 | 25,429 | 3.2568 | 3.290226 | 1.638958 | 1.607702 | 2.715918 | 1.287248 | 1.253873 |
+| BytePiece · 6 + Cache | 39,470 | 3.6262 | 3.070843 | **1.638502** | 1.613386 | 2.520299 | **1.278775** | 1.250708 |
+| BytePiece · ∞ | 15,835 | 2.5886 | 3.673636 | 1.667660 | **1.596769** | 3.075900 | 1.311852 | 1.249228 |
+| BytePiece · ∞ + Cache | 30,204 | 3.1481 | 3.269227 | 1.649887 | 1.603518 | 2.706362 | 1.289192 | **1.244630** |
+| SP Unigram | 64,000 | 3.2920 | 3.117194 | 1.710283 | 1.647877 | 2.557915 | 1.348268 | 1.285935 |
+| SP Unigram · 调优 | 64,000 | 4.5185 | 2.888098 | 1.693412 | 1.679119 | 2.379814 | 1.329721 | 1.311074 |
+| SP BPE | 64,000 | 3.4189 | 3.202452 | 1.712416 | 1.653357 | 2.616329 | 1.353819 | 1.294358 |
+| SP BPE · 调优 | 64,000 | 4.5407 | 2.979175 | 1.701316 | 1.687621 | 2.468662 | 1.345156 | 1.327116 |
+| SP BPE Raw | 64,000 | 4.1841 | 3.071585 | 1.701854 | 1.679308 | 2.537632 | 1.344082 | 1.318242 |
+| SP BPE Raw · 调优 | 64,000 | 4.9673 | 2.871211 | 1.725991 | 1.717869 | 2.391243 | 1.366387 | 1.354337 |
+| HF BPE | 64,000 | 3.9387 | 3.074500 | 1.673108 | 1.646562 | 2.529344 | 1.309477 | 1.280712 |
+| HF Unigram | 64,000 | 3.0841 | 3.380857 | 1.696035 | 1.639310 | 2.841007 | 1.331382 | 1.278979 |
+
+**六阶预测。** 把剪枝配置从 `6` 换成 `6 + Cache`，词表从 25,429 项变为 39,470 项，测试 token 数下降 10.19%。Base 6 下降 0.000456，Cache 6 下降 0.008474。
+
+**把剪枝阶数从无穷阶改为六阶。**
+
+- 剪枝和评测都关闭缓存：Base 6 下降 0.028702，Base ∞ 上升 0.010933。
+- 剪枝和评测都开启缓存：Cache 6 下降 0.010418，Cache ∞ 上升 0.006078。
+
+**无穷阶剪枝与无穷阶预测。** 相对基座剪枝，缓存剪枝使测试 token 数减少 17.77%，基座 BPB 上升 0.006750，缓存 BPB 下降 0.004599。在同语料训练的第三方分词器中，HF Unigram 的两列 BPB-∞ 最低。以它为参照，BytePiece 基座剪枝在 Base ∞ 上低 2.60%，缓存剪枝在 Cache ∞ 上低 2.69%。
+
+**分域比较。** 六阶评测的两列中，中文均以 `∞ + Cache` 最优，英文和代码均以 `6 + Cache` 最优。代码的 Cache ∞ 则以 `∞` 最低（0.675069）。[逐域 CSV](assets/tokenizer_900m.csv) 给出三个阶数的 BPB 和总比特数。
+
+<details>
+<summary>分域 BPB-6：中文、英文与代码</summary>
+
+| 分词器 · 剪枝 | Base · 中文 | Base · 英文 | Base · 代码 | Cache · 中文 | Cache · 英文 | Cache · 代码 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 2.106394 | 1.722845 | 1.308705 | 1.743845 | 1.503881 | 0.784482 |
+| BytePiece · 6 | 2.022769 | 1.622992 | 1.271150 | 1.689851 | 1.402495 | 0.769451 |
+| BytePiece · 6 + Cache | 2.023429 | **1.622070** | **1.270045** | 1.680044 | **1.397955** | **0.758377** |
+| BytePiece · ∞ | 2.020753 | 1.637580 | 1.344678 | 1.700215 | 1.412874 | 0.822516 |
+| BytePiece · ∞ + Cache | **2.016880** | 1.627867 | 1.304950 | **1.679516** | 1.399303 | 0.788808 |
+| SP Unigram | 2.070071 | 1.648353 | 1.412454 | 1.721887 | 1.420690 | 0.902272 |
+| SP Unigram · 调优 | 2.100751 | 1.678385 | 1.301139 | 1.749821 | 1.454820 | 0.784575 |
+| SP BPE | 2.079586 | 1.649048 | 1.408645 | 1.734017 | 1.424792 | 0.902695 |
+| SP BPE · 调优 | 2.105809 | 1.691294 | 1.306885 | 1.763566 | 1.473155 | 0.798800 |
+| SP BPE Raw | 2.089657 | 1.690344 | 1.325599 | 1.736109 | 1.474671 | 0.821518 |
+| SP BPE Raw · 调优 | 2.115917 | 1.739677 | 1.322419 | 1.767200 | 1.525065 | 0.806954 |
+| HF BPE | 2.074513 | 1.644639 | 1.300208 | 1.727725 | 1.417028 | 0.783731 |
+| HF Unigram | 2.061982 | 1.660626 | 1.365531 | 1.722083 | 1.437978 | 0.834133 |
+
+</details>
+
+<details>
+<summary>分域 BPB-∞：中文、英文与代码</summary>
+
+| 分词器 · 剪枝 | Base · 中文 | Base · 英文 | Base · 代码 | Cache · 中文 | Cache · 英文 | Cache · 代码 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · 1 | 2.105568 | 1.722236 | 1.285095 | 1.742630 | 1.503091 | 0.747587 |
+| BytePiece · 6 | 2.016489 | 1.611467 | 1.195191 | 1.683791 | 1.392044 | 0.685841 |
+| BytePiece · 6 + Cache | 2.019644 | 1.614626 | 1.205928 | 1.676576 | 1.391036 | 0.684567 |
+| BytePiece · ∞ | **2.007344** | **1.602661** | **1.180343** | 1.688604 | 1.384070 | **0.675069** |
+| BytePiece · ∞ + Cache | 2.011459 | 1.609570 | 1.189568 | **1.674594** | **1.383918** | 0.675434 |
+| SP Unigram | 2.068192 | 1.644607 | 1.230874 | 1.719669 | 1.417068 | 0.721125 |
+| SP Unigram · 调优 | 2.099887 | 1.676898 | 1.260614 | 1.748567 | 1.453119 | 0.731593 |
+| SP BPE | 2.078073 | 1.646177 | 1.235862 | 1.732088 | 1.421951 | 0.729091 |
+| SP BPE · 调优 | 2.104755 | 1.689933 | 1.268216 | 1.762210 | 1.471602 | 0.747593 |
+| SP BPE Raw | 2.088473 | 1.688715 | 1.260779 | 1.734148 | 1.472906 | 0.747727 |
+| SP BPE Raw · 调优 | 2.115144 | 1.739172 | 1.299334 | 1.766139 | 1.524407 | 0.772523 |
+| HF BPE | 2.072571 | 1.641169 | 1.225988 | 1.725398 | 1.413609 | 0.703187 |
+| HF Unigram | 2.059996 | 1.643027 | 1.214950 | 1.718669 | 1.422351 | 0.695974 |
+
+</details>
+
+<details>
+<summary>预训练参照：tiktoken 0.14.0</summary>
+
+`o200k_base` 使用已有词表，按 `encode_ordinary` 编码。仅 any-gram 用本次 900 MB 训练集拟合，测试集和计分方式与主表相同。
+
+| 分词器 · 剪枝 | 词表 | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tiktoken · `o200k_base` | 200,019 | 3.7728 | 3.265377 | 1.675958 | 1.652625 | 2.669226 | 1.313852 | 1.287597 |
+
+</details>
+
+#### 仅指定训练压缩率
+
+在同一组 900 + 900 MB 语料上，改用 `Trainer(min_compression=4.0, order='inf', cache=...)`，由训练过程决定词表大小。`C` 表示训练集 B/Tok 的下限。下表单列这一约束下的结果。
+
+| 分词器 · 剪枝 | 词表 | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BytePiece · ∞, C = 4 | 34,244 | 3.8657 | 3.019175 | 1.641956 | 1.620473 | 2.476232 | 1.287017 | 1.261579 |
+| BytePiece · ∞ + Cache, C = 4 | 36,827 | 3.8790 | 3.003395 | 1.645714 | 1.624331 | 2.467794 | 1.284250 | 1.258903 |
+
+基座和缓存剪枝的训练集 B/Tok 分别为 4.0456 和 4.0484，均达到下限。新文本上的词片频率可以变化，所以测试集 B/Tok 可低于 4。与主表的 `∞ + Cache` 相比，缓存剪枝改用压缩率约束后，测试 token 数再减少 18.84%，Cache 6 降低 0.004942，Cache ∞ 却升高 0.014274。
+
+<details>
+<summary>只设压缩率下限时的停止条件</summary>
+
+**Grow 何时停止？** 仅指定压缩率时，首次达到目标后，Grow 监测对应版本的无穷阶基座留一代价，即使 Prune 启用了缓存也一样。若代价首次回升时该轮起始词表大小为 $`M`$，则导出门槛为 $`\min(\lceil 2.25 M\rceil,2^{20}-1)`$。按满额增长约需两轮；候选少时可能需要更多轮，也可能因候选耗尽提前结束。
+
+</details>
+
+### 2.2 训练时间、内存与压缩率
+
+#### 固定 24 MB 留出集，改变训练规模
+
+三档训练共用同一批留出文档，词表上限均为 64,000。表中两列 BPB 都按无穷阶评测。900 MB 的五份词表与 §2.1 对应文件的 SHA-256 相同。换用这批留出文档后，`∞ + Cache` 的 Cache ∞ 从 1.244630 变为 1.166264。
+
+**语料。** 每域分别取 32、100、300 MB 的完整文档。NFC 规范化后，三组训练集分别含 47,918、172,439、439,889 篇，共 96,151,981、300,005,400、900,019,621 字节。保留训练集内的重复文档。
+
+三组共用一份留出集。按规范化后的整篇文本核对，留出集与各训练集均无重合。去掉 3 篇重复的英文文档后，留出集有 11,496 篇、24,013,238 字节。
+
+每次训练在 Intel Xeon Platinum 8575C 上使用 16 个工作线程。900 MB 的四组高阶剪枝分两路并行，每路绑定不同的物理核。计时包括读取 JSONL、规范化、Grow 和 Prune。峰值为 `train()` 返回时的进程最大 RSS。首次编译、保存和评测另计。每档中，各列最低的 BPB 加粗。
+
+| 训练集 | 剪枝 | 实际词表 | 耗时 (s) | 峰值 (GiB) | 留出 B/Tok | Base ∞ | Cache ∞ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 MB | 1 | 63,999 | 4.34 | 0.53 | 5.0914 | 2.016961 | 1.518093 |
+| 96 MB | ∞ | 18,356 | 14.20 | 1.07 | 2.1694 | **1.828983** | 1.376786 |
+| 96 MB | ∞ + Cache | 26,462 | 15.84 | 1.06 | 2.7653 | 1.839128 | **1.370220** |
+| 300 MB | 1 | 64,000 | 11.34 | 0.92 | 5.1540 | 1.799595 | 1.390590 |
+| 300 MB | ∞ | 15,157 | 45.36 | 2.84 | 2.3696 | **1.653622** | 1.280166 |
+| 300 MB | ∞ + Cache | 27,173 | 49.15 | 2.57 | 2.9755 | 1.662557 | **1.274630** |
+| 900 MB | 1 | 63,999 | 32.11 | 1.83 | 5.1724 | 1.571255 | 1.253233 |
+| 900 MB | 6 | 25,429 | 171.69 | 7.71 | 3.3207 | 1.477640 | 1.175412 |
+| 900 MB | 6 + Cache | 39,470 | 205.86 | 6.99 | 3.6731 | 1.484036 | 1.172042 |
+| 900 MB | ∞ | 15,835 | 152.76 | 8.32 | 2.5944 | **1.467771** | 1.170006 |
+| 900 MB | ∞ + Cache | 30,204 | 165.42 | 7.29 | 3.1407 | 1.474282 | **1.166264** |
+
+在 900 MB 训练集上，`∞` 的 Base ∞ 最低，`∞ + Cache` 的 Cache ∞ 最低。只比较两份六阶剪枝词表，启用剪枝缓存后，Cache ∞ 下降 0.003370。[逐词表 CSV](assets/pruning_comparison.csv) 列出各阶 BPB、分域结果、耗时和词表摘要。
+
+<details>
+<summary>900 MB：两轮拆分评分和压缩率约束</summary>
+
+四组高阶剪枝在第一轮都评估了 96,890 条拆分规则。第二轮按首轮保留的词表重新分词，候选数随之变化。下表只计 `ag_score_delete_words_ex` 的耗时；拟合、重新分词和选择词片计入上表的训练总耗时。
+
+| 剪枝 | 第一轮候选 | 第一轮 (s) | 第二轮候选 | 第二轮 (s) |
+| :--- | ---: | ---: | ---: | ---: |
+| 6 | 96,890 | 30.41 | 30,940 | 80.60 |
+| 6 + Cache | 96,890 | 48.07 | 45,563 | 98.94 |
+| ∞ | 96,890 | 24.52 | 26,008 | 64.53 |
+| ∞ + Cache | 96,890 | 35.91 | 39,848 | 68.22 |
+
+**无穷阶剪枝：切换缓存的得失。** 按 96、300、900 MB 的顺序，以 0.2.0 基座剪枝为参照，缓存剪枝保留了更多词片，留出集 token 数分别减少 **21.55%、20.36%、17.39%**。以下差值按舍入前的 BPB 计算：
+
+- 缓存评测：BPB 分别降低 0.006566、0.005537、0.003742。
+- 基座评测：BPB 分别升高 0.010145、0.008935、0.006511。
+
+在 900 MB 这一档单看代码，`∞` 的 Cache ∞ 最低（0.674849）。
+
+仅指定 `min_compression=4.0` 的两组均在第一轮评估 64,310 条规则。训练成本和在 24 MB 留出集上的结果如下。
+
+| 剪枝 | 实际词表 | 耗时 (s) | 训练 B/Tok | 留出 B/Tok | Base ∞ | Cache ∞ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ∞ | 34,244 | 134.50 | 4.0456 | 3.9706 | 1.492418 | 1.185044 |
+| ∞ + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
+
+</details>
+
+#### BytePiece 1.0.2：默认一阶剪枝
+
+运行 `python benchmarks/run_benchmark.py --libs bytepiece --threads 32 --vocab-size 50000`，将 `--train-mb` 依次设为 32、100、300。计时包括训练和保存。末列为中文、英文、代码的单线程编码吞吐。
+
+**本表使用一阶词片 BPB。** 脚本在每域完整的 8 MB 留出切片上按原文 UTF-8 字节数归一化，保留重复文档，直接使用分词器的词片分数。与上表相比，评测器、去重方式、词表上限和线程数都发生了变化。
+
+| 语料 | 实际词表 | 耗时 (s) | 峰值 (MiB) | 混合 B/Tok | 词片 BPB | 编码 (MB/s) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 MB | 49,995 | 4.32 | 646.8 | 4.887 | 2.7197 | 48.1 / 23.6 / 30.2 |
+| 300 MB | 49,995 | 8.68 | 1,040.6 | 4.932 | 2.7049 | 53.1 / 24.6 / 32.7 |
+| 900 MB | 49,995 | 20.47 | 1,985.4 | 4.948 | 2.7003 | 54.9 / 25.0 / 32.9 |
+
+从 96 MB 到 900 MB，实际词表均为 49,995 项。混合 B/Tok 从 4.887 升至 4.948，词片 BPB 从 2.7197 降至 2.7003。训练及保存耗时从 4.32 增至 20.47 秒，峰值 RSS 从 646.8 增至 1,985.4 MiB。
+
+## 历史数据与补充实验
+
+每项沿用当时的分词器、评测器和切片，节号保留以便查阅旧引用。
+
+<details>
+<summary>§2.1 · BytePiece 1.0.1 → 1.0.2：剪枝与评测器的版本对照</summary>
 
 #### 词表上限 64,000
 
@@ -135,7 +384,7 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 
 三组共用一份留出集。按规范化后的整篇文本核对，留出集与各训练集均无重合。去掉 3 篇重复的英文文档后，留出集有 11,496 篇、24,013,238 字节。
 
-**训练资源。** Linux x86-64、Python 3.12.2、NumPy 2.5.5，16 个工作线程。下述 12 组固定上限实验和 3 组压缩率实验在共享主机的同一组逻辑核上依次运行。每组计时一次，包含读取 JSONL、规范化、Grow 与 Prune。首次编译、保存词表和留出集评测另计。峰值为 `train()` 返回时记录的进程最大 RSS（GiB）。
+**训练资源。** Linux x86-64、Python 3.12.2、NumPy 2.5.5，16 个工作线程。本节比较 12 组固定上限实验和 3 组压缩率实验，另两组六阶剪枝见正文 §2.2。每组计时一次，包含读取 JSONL、规范化、Grow 与 Prune。首次编译、保存词表和留出集评测另计。峰值为 `train()` 返回时记录的进程最大 RSS（GiB）。
 
 **交叉评测。** 每个分词器重新编码训练集和留出集。两版 any-gram 按实际词表大小拟合训练序列，再用全部训练统计（`loo=-1`）预测留出集。末三列是混合 BPB-∞，依次为 0.1.3 基座、0.2.0 基座、0.2.0 启用文档前缀缓存。每个规模、每个评测列的最低值加粗。
 
@@ -154,21 +403,21 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 | 300 MB | 0.2.0 + 缓存 | 27,173 | 49.15 | 2.57 | 2.9755 | 1.667470 | 1.662557 | **1.274630** |
 | 900 MB | 一阶 | 63,999 | 32.11 | 1.83 | 5.1724 | 1.574536 | 1.571255 | 1.253233 |
 | 900 MB | 0.1.3 基座 | 29,188 | 119.62 | 9.27 | 3.1775 | 1.478136 | 1.473590 | 1.169013 |
-| 900 MB | 0.2.0 基座 | 15,834 | 141.99 | 8.32 | 2.5943 | **1.473618** | **1.467774** | 1.170010 |
-| 900 MB | 0.2.0 + 缓存 | 30,204 | 144.30 | 7.29 | 3.1407 | 1.478854 | 1.474282 | **1.166264** |
+| 900 MB | 0.2.0 基座 | 15,835 | 152.76 | 8.32 | 2.5944 | **1.473614** | **1.467771** | 1.170006 |
+| 900 MB | 0.2.0 + 缓存 | 30,204 | 165.42 | 7.29 | 3.1407 | 1.478854 | 1.474282 | **1.166264** |
 
 ![相对 0.1.3 基座剪枝，每千字节节省的比特数；左为基座评测，右为缓存评测](assets/pruning_comparison.svg)
 
-**图的零点。** 在同一评测列中，用 0.1.3 基座剪枝的 BPB 减去待比较词表的 BPB，再乘以 1,000。正值表示每千字节节省的比特数。例如 900 MB 右图，三种高阶剪枝依表中顺序得到 1.169013、1.170010、1.166264 BPB，对应 0、−1.00、+2.75 比特/千字节。
+**图的零点。** 在同一评测列中，用 0.1.3 基座剪枝的 BPB 减去待比较词表的 BPB，再乘以 1,000。正值表示每千字节节省的比特数。例如 900 MB 右图，三种高阶剪枝依表中顺序得到 1.169013、1.170006、1.166264 BPB，对应 0、−0.99、+2.75 比特/千字节。
 
-**切换剪枝缓存的得失。** 按 96、300、900 MB 的顺序，以 0.2.0 基座剪枝为参照，缓存剪枝保留了更多词片，留出集 token 数分别减少 **21.55%、20.36%、17.40%**。以下差值按舍入前的 BPB 计算：
+**切换剪枝缓存的得失。** 按 96、300、900 MB 的顺序，以 0.2.0 基座剪枝为参照，缓存剪枝保留了更多词片，留出集 token 数分别减少 **21.55%、20.36%、17.39%**。以下差值按舍入前的 BPB 计算：
 
-- 缓存评测：BPB 分别降低 0.006566、0.005537、0.003746。
-- 基座评测：BPB 分别升高 0.010145、0.008935、0.006509。
+- 缓存评测：BPB 分别降低 0.006566、0.005537、0.003742。
+- 基座评测：BPB 分别升高 0.010145、0.008935、0.006511。
 
-900 MB 下，基座剪枝和缓存剪枝分别耗时 141.99 和 144.30 秒，峰值为 8.32 和 7.29 GiB。
+900 MB 下，基座剪枝和缓存剪枝分别耗时 152.76 和 165.42 秒，峰值为 8.32 和 7.29 GiB。
 
-**分域结果。** 900 MB 的混合缓存 BPB 以缓存剪枝最低；单看代码，0.2.0 基座剪枝为 0.674859，略低于缓存剪枝的 0.674874。逐域数值见下方 CSV。
+**分域结果。** 900 MB 的混合缓存 BPB 以缓存剪枝最低；单看代码，0.2.0 基座剪枝为 0.674849，略低于缓存剪枝的 0.674874。逐域数值见下方 CSV。
 
 **同一语料，不同分词器。** [any-gram 基准 §3](https://github.com/bojone/any-gram/blob/main/docs/benchmarks.md#3-留出集打分) 固定一份由 BytePiece 1.0.1 训练的 29,814 项词表，比较语言模型的训练规模。
 
@@ -179,8 +428,8 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 | 剪枝 | 第一轮候选 | 第一轮 (s) | 第二轮候选 | 第二轮 (s) |
 | :--- | ---: | ---: | ---: | ---: |
 | 0.1.3 基座 | 96,890 | 22.35 | 39,316 | 44.33 |
-| 0.2.0 基座 | 96,890 | 24.64 | 26,008 | 56.24 |
-| 0.2.0 + 缓存 | 96,890 | 30.38 | 39,848 | 59.85 |
+| 0.2.0 基座 | 96,890 | 24.52 | 26,008 | 64.53 |
+| 0.2.0 + 缓存 | 96,890 | 35.91 | 39,848 | 68.22 |
 
 #### 仅指定训练压缩率
 
@@ -196,39 +445,11 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 
 用导出的词表重新编码训练集，三组都达到 4.0 B/Tok。默认缓存剪枝得到 36,827 项，训练集为 4.0484 B/Tok，留出集为 3.9568 B/Tok。后者低于 4.0，因为下限只约束训练集，词片在新文档中的使用频率会变。
 
-<details>
-<summary>复现步骤与逐项数据</summary>
-
-在仓库根目录运行 `pip install -e ".[high-order]"`，复算本表时固定 `any-gram==0.2.0`。按 [§1.2](#12-语料与切片) 划分语料，用 §1.3 的常规脚本生成切片。
-
-以下示例在 900 MB 上训练并评测两份 BytePiece 1.0.2 高阶词表。另两档将两段代码中的 `t300_e8` 换为 `t32_e8` 或 `t100_e8`。仅约束压缩率时，将 `max_vocab_size=64000` 换为 `min_compression=4.0`。
-
-```python
-from pathlib import Path
-from benchmarks.run_benchmark import JsonlCorpus
-from bytepiece import Trainer
-
-corpus = JsonlCorpus(Path('benchmarks/data/t300_e8/train_mix.jsonl'))
-for name, opts in [('base', {'cache': False}), ('cache', {})]:
-    tok = Trainer(max_vocab_size=64000, order='inf', **opts).train(
-        corpus, workers=16, verbose=False)
-    tok.save(name + '.bpk')
-```
-
-```bash
-for mode in base cache; do
-    python benchmarks/eval_high_order.py --model "$mode.bpk" \
-        --train benchmarks/data/t300_e8/train_mix.jsonl \
-        --eval-dir benchmarks/data/t300_e8 --dedup-eval --threads 16 \
-        --output "$mode.json"
-done
-```
-
 - **一阶对照**：使用 `Trainer(max_vocab_size=64000)`。
 - **旧版剪枝**：在独立环境安装 `bytepiece==1.0.1` 和 `any-gram==0.1.3`，用 `Trainer(max_vocab_size=64000, order='inf')` 训练。所有 `.bpk` 均可在上面的 0.2.0 环境中评测。输出 JSON 中，`bpb` 与 `bpb_cache` 的 `inf` 项分别对应末两列。
 - **旧版评分**：在 0.1.3 环境中对每份词表用 `AnyGram(order='inf').fit(train, vocab_size=tok.vocab_size, compact=False)` 拟合训练序列。对各域去重后的留出序列调用 `score(docs, order='inf', loo=-1)`，累加返回值的第一项（比特数），再除以留出集总字节数。
 
-[逐词表 CSV](assets/pruning_comparison.csv) 收录 15 次训练的配置、耗时、峰值、候选数、`.bpk` 的 SHA-256、训练与留出 token 数、三个评测器在 1、3、6、∞ 阶的 BPB，以及各域的无穷阶 BPB。
+[逐词表 CSV](assets/pruning_comparison.csv) 收录 17 次训练的配置、耗时、峰值、候选数、`.bpk` 的 SHA-256、训练与留出 token 数、三个评测器在 1、3、6、∞ 阶的 BPB，以及各域的无穷阶 BPB。
 
 - `prune_cache` 是训练选项；`ag013`、`ag020`、`ag020_cache` 是评测列前缀。
 - `round1_delta_s` 和 `round2_delta_s` 记录两轮拆分评分耗时。一阶剪枝不调用这两个高阶评分接口，字段留空。
@@ -237,7 +458,7 @@ done
 </details>
 
 <details>
-<summary>历史对照：BytePiece 1.0.0 的阶数、跨库与压缩率实验</summary>
+<summary>§2.1 · BytePiece 1.0.0 的阶数、跨库与压缩率实验</summary>
 
 **历史评测口径。** 下列实验使用 BytePiece 1.0.0 与 any-gram 0.1.3，每次训练使用独立子进程。300 MB 和 900 MB 两组均在 **900 MB 留出集**（每域 300 MB）上评分，10 GB 组使用 24 MB 留出集。列头 `order` 指剪枝阶数，行名 BPB-n 指 any-gram 的评测阶数。`32T` 和 `64T` 分别表示 32 和 64 个线程。
 
@@ -414,21 +635,8 @@ SP Unigram 调优后，BPB-1 从 3.1172 降至 2.8900，BPB-∞ 却从 1.6522 �
 
 </details>
 
-### 2.2 训练时间、内存与压缩率
-
-#### BytePiece 1.0.2：默认一阶剪枝
-
-运行 `python benchmarks/run_benchmark.py --libs bytepiece --threads 32 --vocab-size 50000`，将 `--train-mb` 依次设为 32、100、300。计时包括训练和保存。末列为中文、英文、代码的单线程编码吞吐。
-
-**本表使用一阶词片 BPB。** 脚本在每域完整的 8 MB 留出切片上按原文 UTF-8 字节数归一化，保留重复文档，直接使用分词器的词片分数。§2.1 则在 NFC 规范化、去重后的留出集上用另行拟合的 any-gram 评分。两表还使用不同的词表上限和线程数。
-
-| 语料 | 实际词表 | 耗时 (s) | 峰值 (MiB) | 混合 B/Tok | 词片 BPB | 编码 (MB/s) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 96 MB | 49,995 | 4.32 | 646.8 | 4.887 | 2.7197 | 48.1 / 23.6 / 30.2 |
-| 300 MB | 49,995 | 8.68 | 1,040.6 | 4.932 | 2.7049 | 53.1 / 24.6 / 32.7 |
-| 900 MB | 49,995 | 20.47 | 1,985.4 | 4.948 | 2.7003 | 54.9 / 25.0 / 32.9 |
-
-从 96 MB 到 900 MB，实际词表均为 49,995 项。混合 B/Tok 从 4.887 升至 4.948，词片 BPB 从 2.7197 降至 2.7003。训练及保存耗时从 4.32 增至 20.47 秒，峰值 RSS 从 646.8 增至 1,985.4 MiB。
+<details>
+<summary>§2.2 · 训练时间、内存与压缩率（1.0.0）</summary>
 
 #### 历史横评：BytePiece 1.0.0 与其他分词库
 
@@ -511,6 +719,11 @@ BytePiece 在多轮扫描中批量添加词片，省去逐次合并时对全语�
 
 </details>
 
+</details>
+
+<details>
+<summary>§2.3 · 单领域语料：压缩率与词片 BPB</summary>
+
 ### 2.3 单领域语料：压缩率与词片 BPB
 
 **历史横评，32 MB 训练、4 MB 留出。** 六个公开数据集各自训练，词表目标为 50k，使用 32 线程。每格依次为 B/Tok 和一阶词片 BPB；末列括号内为训练耗时。BytePiece 1.0.0 使用 `order=1`，SP 启用 §3.2 的压缩调优参数及后缀空格。
@@ -536,9 +749,14 @@ BytePiece 1.0.0 在中文、英文、竞赛代码、日文和俄文上的 BPB �
 
 与同规模 BytePiece 0.9.3 的 `bi-am` 相比，五域 B/Tok 提高 2.7%～11.8%。按 §6.3 的单域结果，中文、日文、俄文和数学的 BPB 较低，英文稍高（2.2320 对 2.2283）。这里的数学对照是 0.9.3（2.6448）；表中的 SP 数值来自不同大小的训练集和留出集。
 
+</details>
+
+<details>
+<summary>§2.4 · 分词与解码吞吐</summary>
+
 ### 2.4 分词与解码吞吐
 
-**历史横评。** 确定性与随机分词的主表使用 BytePiece 1.0.0 和同期第三方库。除预训练的 `tiktoken` 外，主表使用 96 MB、50k 模型。吞吐单位为 MB/s，斜线分隔的三项依次为中文、英文、代码。BytePiece 1.0.2 的单线程结果见 [§2.2](#22-训练时间内存与压缩率) 首表。
+**历史横评。** 确定性与随机分词的主表使用 BytePiece 1.0.0 和同期第三方库。除预训练的 `tiktoken` 外，主表使用 96 MB、50k 模型。吞吐单位为 MB/s，斜线分隔的三项依次为中文、英文、代码。BytePiece 1.0.2 的单线程结果见 [§2.2](#22-训练时间内存与压缩率) 的默认训练表。
 
 #### 确定性分词：单线程与批量编码
 
@@ -614,6 +832,11 @@ $$
 $$
 
 代入 $`K=251`$、$`N=10^5`$，得到的渐近期望约为 0.00125 nat。单次观测可以低于这个值；稀有路径的期望计数很小时，近似精度也会下降。
+
+</details>
+
+<details>
+<summary>§3 · 词表规模与评测口径</summary>
 
 ## 3. 词表规模与评测口径
 
@@ -704,6 +927,11 @@ SP 默认设置为 `split_by_unicode_script=True`、`split_by_number=True`、`al
 
 **BPE 零频次词片。** 后续合并可能使某个词片在最终训练序列中一次也不出现。实测词表中这类零频次项占 0.39%～2.05%，在留出集上约命中 1,300～2,200 次。脚本将其对数分数设为 `min_logprob - 10`，其中 `min_logprob` 为训练集上正频次项的最低对数概率。由此得到的 BPB 包含约定的回退代价。
 
+</details>
+
+<details>
+<summary>§4 · 预训练词表</summary>
+
 ## 4. 预训练词表
 
 以下公开词表共用 §1.2 的三域留出集。`1T` 和 `32T` 两列均为编码吞吐（MB/s），其余性能列为 B/Tok。星号标出用中文悟道语料训练的 `zh.id.eu` 系列；训练配比与分词约束见[模型目录](../models/README.md)。不同系列的训练语料、实际词表大小和推理实现均有差异。
@@ -725,11 +953,16 @@ SP 默认设置为 `split_by_unicode_script=True`、`split_by_number=True`、`al
 - **训练域。** §2.2 同源训练的 BytePiece 1.0.0 在 900 MB、100k 下为 5.561 混合 B/Tok，10 GB、200k 下为 6.189。较小的同源词表也可能产生更短的序列。这些对照同时改变了训练数据、词表预算和模型配置，无法分别量化各项贡献。
 - **版本。** Mistral Small 3.2 的 `tekken v11` 与 Nemo `v3` 核心 BPE 词表大小均为 131,072。Qwen3 与 Qwen2.5 的 `vocab.json` 哈希相同。`o200k_harmony` 相比 `o200k_base` 增加了对话控制符，表中的 B/Tok 相同。
 
+</details>
+
+<details>
+<summary>§5 · 性能归因</summary>
+
 ## 5. 性能归因
 
 ### 5.1 字节前缀与文档长度怎样影响吞吐？
 
-下表在同一个 BytePiece 0.8.x、50k 模型上插桩，记录每字节的前缀树（Trie）探测次数和动态规划（DP）更新次数。它提供解释跨域差异的线索。比较具体版本的吞吐时，1.0.2 见 §2.2 首表，1.0.0 见 §2.4。
+下表在同一个 BytePiece 0.8.x、50k 模型上插桩，记录每字节的前缀树（Trie）探测次数和动态规划（DP）更新次数。它提供解释跨域差异的线索。比较具体版本的吞吐时，1.0.2 见 §2.2 的默认训练表，1.0.0 见 §2.4。
 
 | 评测集（同一开源 50k 模型） | 平均文档长度 | 每字节 Trie 步数 `steps/B` | 每字节 DP 更新 `upd/B` | 单线程吞吐 |
 | :--- | ---: | ---: | ---: | ---: |
@@ -750,6 +983,11 @@ SP 默认设置为 `split_by_unicode_script=True`、`split_by_number=True`、`al
 - **跨行词片。** BytePiece 默认允许 `:\n    `、`\n    return ` 这样的结构合成一个词片。要单独考察 SP 切分参数的影响，见 §3.2。
 
 §2.2 中，BytePiece 1.0.0 在 300 MB 和 900 MB 上的代码 B/Tok 为 5.384 和 6.066，调优版 SP BPE Raw 为 5.347 和 6.059；96 MB 下则是后者略高（5.280 对 5.265）。BytePiece 在 96 MB 和 900 MB 上的代码词片 BPB 分别为 2.4623 和 2.2861。
+
+</details>
+
+<details>
+<summary>§6 · 历史数据</summary>
 
 ## 6. 历史数据
 
@@ -986,9 +1224,90 @@ SP 默认设置为 `split_by_unicode_script=True`、`split_by_number=True`、`al
 
 </details>
 
+</details>
+
+<details>
+<summary>附录 · 常规脚本、环境和早期版本的复现命令</summary>
+
+<details>
+<summary>计分、计时与内存</summary>
+
+- **any-gram**：基座在一阶使用全局词频，六阶最多看前 5 个 token，无穷阶使用全部有效匹配后缀。文档前缀缓存另用当前篇已读前缀的统计，先预测、后更新，换篇清空。
+- **词片分数**：若序列中的每个词片都有一阶概率，$`H=-\sum_{i=1}^{N}\log_2 p(w_i)`$。Unigram 排除哨兵分数，再从普通词片的对数分数中减去 $`\ln Z`$。BPE 在训练计时结束后重新编码训练集，用相对频次估计概率。
+- **特殊情况**：未覆盖字符与零频次词片按 §3.2 计费。预训练的 `o200k_base` 参与 B/Tok 比较，常规脚本不为它拟合词片概率。
+- **吞吐接口**：`1T` 逐篇单线程编码；`Batch` 以 32 路并发返回 `list[list[int]]`；`Flat` 是 BytePiece 的 32 线程 `encode_batch_flat`，以零拷贝 NumPy 数组返回连续 ID 和偏移量。
+- **训练资源**：每项训练使用独立进程。§2.1 主实验计 `train()` 墙钟时间和进程峰值驻留内存（RSS）；§2.2 还计入保存时间。安装 `psutil` 后，常规脚本另以 10 ms 间隔采样进程树的 RSS 之和。
+- **单位与波动**：语料大小按十进制 MB（$`10^6`$ 字节）计。常规脚本按 $`2^{20}`$ 字节换算 RSS，历史表和图沿用原标记 MB。共享主机的负载会影响计时；高阶评分的浮点归约顺序可能改变接近并列的候选次序。复测时记录线程数与词表文件。
+
+</details>
+
+<details>
+<summary>硬件与软件版本</summary>
+
+- Intel Xeon Platinum 8575C（192 vCPU，实测全核锁定 3.2 GHz，无单核睿频），Python 3.12。
+- BytePiece 1.0.2 搭配 any-gram 0.2.0；1.0.1 及 §2.1 历史实验的 1.0.0 搭配 any-gram 0.1.3。
+- `sentencepiece 0.2.3`（C++）、`tokenizers 0.23.3` 和 `tiktoken 0.14.0`（Rust）。§6.4 对照的早期版本依次为 `0.1.99`、`0.21.1`、`0.9.0`。
+- `mistral-common 1.13.1`（`tekken v11`，Rust），Qwen3 / Qwen2.5 公开词表。`PreTrainedTokenizerFast` 适配层已验证兼容 `transformers 5.24.1`。
+
+</details>
+
+长文吞吐另取中文留出集前 500 篇，每 50 篇用换行符连接，得到 10 条长文档（平均约 51.5 KB）。
+
+在仓库根目录执行。`--quick` 用于检查环境；其余训练命令按 §1.2 生成切片并运行常规横评。§2.1 的高阶实验复用这些切片，另有训练与评分命令。下列安装命令指定最低版本，复现实测时按 §1.1 固定版本。
+
+各条命令可单独选用。不同规模应指定不同的 `--out-dir`，以免同名模型相互覆盖。`--skip-train --sampling` 复用所选目录里的模型，需配套使用原来的切片参数。国内可设置 `HF_ENDPOINT=https://hf-mirror.com`；如使用 `numpy < 2.0`，请先运行 `pip install "pyarrow<18"`。
+
+```bash
+pip install . pyarrow huggingface_hub requests psutil
+pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
+
+python benchmarks/run_benchmark.py --quick
+python benchmarks/run_benchmark.py
+python benchmarks/run_benchmark.py --train-mb 100 --vocab-size 50000
+python benchmarks/run_benchmark.py --train-mb 300 --vocab-size 100000
+python benchmarks/run_benchmark.py --skip-train --sampling
+
+# 可选：先在 0.6.3 源码目录中执行 pip install .
+python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs bytepiece
+```
+
+<details>
+<summary>脚本参数与基线设置</summary>
+
+**常规脚本的参数**
+
+- 切片与规模：`--train-mb`、`--eval-mb` 分别指定每域训练与留出的 MB 数（默认 32 和 8）。`--vocab-size` 默认 50000。`--quick` 改用每域 8 MB 训练、2 MB 留出、16k 词表，`--min-count` 设为 4。
+- 并行与库：`--threads` 默认 `min(32, CPU 核数)`，也用于设置 HF 的 Rayon 线程数。`--libs` 选择要测的库；脚本会报告并跳过缺少依赖或训练失败的项。
+- 旧版对照：`--legacy-repo` 指向旧版源码（示例为 `0.6.3`）；同时加载两个引擎时，用同一份旧词表逐 token 核对每域前 200 篇，共 600 篇。
+- 存储与复用：`--data-dir` 和 `--out-dir` 默认为 `benchmarks/data` 和 `benchmarks/results`，均已列入 `.gitignore`。复用早期目录可用 `--data-dir docs/data --out-dir docs/results`。`--skip-train` 跳过训练，仅评测已有模型。
+
+**BytePiece** 使用 `max_piece_length=36, ensure_unicode=True, isolate_digits=0`。§2.1 的高阶对照指定 `order='inf'`，§2.2 使用默认 `order=1`。早期 BNLM 的参数见 §6。
+
+**SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`train_extremely_large_corpus=True`、`max_sentence_length=1 << 20`。脚本默认比较两套切分设置：
+
+- 默认：`sp_unigram_default`、`sp_bpe_default`、`sp_bpe_raw_default`。
+- 压缩调优：`sp_unigram`、`sp_bpe`、`sp_bpe_raw`。设置 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`（消融见 §3.2）。
+
+两套设置中，只有 Raw 关闭空白切分（`split_by_whitespace=False`）。对 SP Unigram 关闭空白切分时曾出现 `isfinite` 错误。
+
+在 900 MB 及以上的实验中，整篇输入中的超长无空格串也可能导致线性概率域的 EM 前向计算下溢。脚本遇到 `RuntimeError` 时重置计时器，用流式分块重试；每块至多 32 行、2,048 字节，在 UTF-8 字符边界切开并保留块内换行。
+
+**Hugging Face（HF）`tokenizers 0.23.3`** 使用 `NFC` 和 `ByteLevel(add_prefix_space=False, use_regex=True)`，包含全部 256 个字节。未预切分的长段落曾使 Unigram 的线性概率域 EM 报 `likelihood is NAN`。因此 BPE 和 Unigram 均使用 GPT-2 正则预切分。BPE 的 `min_frequency` 默认取 16，Unigram 设 `unk_token='<pad>'`。
+
+**tiktoken `o200k_base`** 使用官方预训练词表，以 `encode_ordinary` 作为推理基线。
+
+</details>
+
+</details>
+
+<details>
+<summary>§7 · 后续方向</summary>
+
 ## 7. 后续方向
 
 - **大规模训练的内存预算。** 对数十 GB 及以上的语料，可比较分桶落盘和近似高频筛选，分别测量峰值内存、额外读写、训练耗时与留出集 BPB。
 - **增量训练与领域适配。** 在已有词表上增加目标领域词片，与从头训练对照，同时检查新旧领域的 B/Tok、BPB 和原有词片 ID 的保留情况。
+
+</details>
 
 已发布版本的变更见[更新日志](CHANGELOG.md)。

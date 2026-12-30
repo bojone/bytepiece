@@ -40,8 +40,8 @@
   <rect x="201.0" y="204" width="43.9" height="16" rx="2" class="cache"/>
   <text x="250.9" y="217" class="cache" text-anchor="start">+2.19</text>
   <text x="22.0" y="273" class="sub" text-anchor="start">900 MB</text>
-  <rect x="201.0" y="247" width="116.3" height="16" rx="2" class="base"/>
-  <text x="323.3" y="260" class="base" text-anchor="start">+5.82</text>
+  <rect x="201.0" y="247" width="116.4" height="16" rx="2" class="base"/>
+  <text x="323.4" y="260" class="base" text-anchor="start">+5.82</text>
   <rect x="187.2" y="273" width="13.8" height="16" rx="2" class="cache"/>
   <text x="181.2" y="286" class="cache" text-anchor="end">-0.69</text>
   <text x="680.0" y="85" class="sub" text-anchor="middle">Evaluated with Base + Cache</text>
@@ -64,7 +64,7 @@
   <rect x="595.0" y="204" width="159.3" height="16" rx="2" class="cache"/>
   <text x="760.3" y="217" class="cache" text-anchor="start">+7.97</text>
   <rect x="575.1" y="247" width="19.9" height="16" rx="2" class="base"/>
-  <text x="569.1" y="260" class="base" text-anchor="end">-1.00</text>
+  <text x="569.1" y="260" class="base" text-anchor="end">-0.99</text>
   <rect x="595.0" y="273" width="55.0" height="16" rx="2" class="cache"/>
   <text x="656.0" y="286" class="cache" text-anchor="start">+2.75</text>
 </svg>
