@@ -19,7 +19,7 @@ The main benchmarks use Chinese Wikipedia, English Wikipedia, and GitHub Python 
 
 - **Hardware & runtime**: Intel Xeon Platinum 8575C (192 vCPUs, all cores locked at 3.2 GHz, no single-core turbo), Python 3.12.
 - **Versions tested**:
-  - **BytePiece 1.0.2** with any-gram 0.2.0, compared with BytePiece 1.0.1 and any-gram 0.1.3. Section 2.1 also records the 1.0.0 results separately. Sections 2.2–2.4 report the earlier 1.0.0 multi-library benchmark.
+  - **BytePiece 1.0.2** with any-gram 0.2.0, compared with BytePiece 1.0.1 and any-gram 0.1.3. Section 2.2 opens with the 1.0.2 unigram benchmark. The collapsible section in 2.1 and the cross-library comparisons in Sections 2.2–2.4 retain the historical 1.0.0 measurements.
   - `sentencepiece 0.2.3` (C++; legacy `0.1.99` comparison in Section 6.4);
   - `tokenizers 0.23.3` (Rust; `0.21.1` reference in Section 6.4), `tiktoken 0.14.0` (Rust; `0.9.0` reference in Section 6.4);
   - `mistral-common 1.13.1` (`tekken v11`, Rust), public Qwen3 / Qwen2.5 vocabularies;
@@ -94,30 +94,38 @@ Each scale has four tokenizers. **Unigram** uses the BytePiece 1.0.2 default, `o
 - **0.2.0 Base**: BytePiece 1.0.2 with any-gram 0.2.0 and `cache=False`.
 - **0.2.0 + Cache**: the same versions with the default `cache=True`.
 
-Training used Linux x86-64, Python 3.12.2, NumPy 2.5.5 and 16 workers. Each time measures one run of `train()`, including JSONL input, normalization, Grow and Prune. Initial compilation, saving and evaluation ran separately. Peak memory is the maximum process RSS in GiB at the end of `train()`. Different scales ran concurrently on the shared host. Within each scale and budget, configurations ran sequentially.
+Training used Linux x86-64, Python 3.12.2, NumPy 2.5.5 and 16 workers. Each time measures one run of `train()`, including JSONL input, normalization, Grow and Prune. Initial compilation, saving and evaluation ran separately. Peak memory is the maximum process RSS in GiB at the end of `train()`. All 15 training jobs ran sequentially on the same set of logical CPUs on a shared host.
 
 **Cross-evaluation.** Each tokenizer re-encodes all training and held-out documents. Both language model versions fit the resulting training sequences with the actual vocabulary size. The final three columns report mixed held-out BPB at unbounded order (`loo=-1`) with the 0.1.3 base, 0.2.0 base and cached 0.2.0 evaluators. Compare pruning methods within a column. Bold marks the minimum in each scoring column at each scale.
 
 | Train | Pruning | Vocab | Time (s) | Peak (GiB) | Held-out B/Tok | 0.1.3 | 0.2.0 | 0.2.0 + Cache |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 96 MB | Unigram | 63,999 | 4.09 | 0.53 | 5.0914 | 2.017570 | 2.016961 | 1.518093 |
-| 96 MB | 0.1.3 Base | 29,649 | 10.59 | 1.29 | 2.7819 | 1.844193 | 1.840367 | 1.377073 |
-| 96 MB | 0.2.0 Base | 18,352 | 14.67 | 1.14 | 2.1689 | **1.835120** | **1.829003** | 1.376802 |
-| 96 MB | 0.2.0 + Cache | 26,569 | 17.58 | 1.11 | 2.7963 | 1.843840 | 1.839970 | **1.371438** |
-| 300 MB | Unigram | 64,000 | 10.90 | 0.91 | 5.1540 | 1.801417 | 1.799595 | 1.390590 |
-| 300 MB | 0.1.3 Base | 27,618 | 33.00 | 3.28 | 3.0061 | 1.669548 | 1.664751 | 1.282596 |
-| 300 MB | 0.2.0 Base | 15,156 | 46.65 | 3.16 | 2.3699 | **1.660829** | **1.653659** | 1.280198 |
-| 300 MB | 0.2.0 + Cache | 27,290 | 54.36 | 2.69 | 2.9849 | 1.667621 | 1.662703 | **1.274650** |
-| 900 MB | Unigram | 63,999 | 31.25 | 1.84 | 5.1724 | 1.574536 | 1.571255 | 1.253233 |
-| 900 MB | 0.1.3 Base | 29,188 | 108.88 | 9.28 | 3.1775 | 1.478136 | 1.473590 | 1.169013 |
-| 900 MB | 0.2.0 Base | 15,833 | 154.94 | 9.25 | 2.5752 | **1.473575** | **1.467741** | 1.169774 |
-| 900 MB | 0.2.0 + Cache | 30,349 | 181.67 | 7.76 | 3.1002 | 1.479331 | 1.474727 | **1.167396** |
+| 96 MB | Unigram | 63,999 | 4.34 | 0.53 | 5.0914 | 2.017570 | 2.016961 | 1.518093 |
+| 96 MB | 0.1.3 Base | 29,649 | 11.70 | 1.27 | 2.7819 | 1.844193 | 1.840367 | 1.377073 |
+| 96 MB | 0.2.0 Base | 18,356 | 14.20 | 1.07 | 2.1694 | **1.835111** | **1.828983** | 1.376786 |
+| 96 MB | 0.2.0 + Cache | 26,462 | 15.84 | 1.06 | 2.7653 | 1.842999 | 1.839128 | **1.370220** |
+| 300 MB | Unigram | 64,000 | 11.34 | 0.92 | 5.1540 | 1.801417 | 1.799595 | 1.390590 |
+| 300 MB | 0.1.3 Base | 27,618 | 36.59 | 3.28 | 3.0061 | 1.669548 | 1.664751 | 1.282596 |
+| 300 MB | 0.2.0 Base | 15,157 | 45.36 | 2.84 | 2.3696 | **1.660793** | **1.653622** | 1.280166 |
+| 300 MB | 0.2.0 + Cache | 27,173 | 49.15 | 2.57 | 2.9755 | 1.667470 | 1.662557 | **1.274630** |
+| 900 MB | Unigram | 63,999 | 32.11 | 1.83 | 5.1724 | 1.574536 | 1.571255 | 1.253233 |
+| 900 MB | 0.1.3 Base | 29,188 | 119.62 | 9.27 | 3.1775 | 1.478136 | 1.473590 | 1.169013 |
+| 900 MB | 0.2.0 Base | 15,834 | 141.99 | 8.32 | 2.5943 | **1.473618** | **1.467774** | 1.170010 |
+| 900 MB | 0.2.0 + Cache | 30,204 | 144.30 | 7.29 | 3.1407 | 1.478854 | 1.474282 | **1.166264** |
 
 ![Bits saved per 1,000 bytes relative to 0.1.3 base pruning, evaluated without the cache on the left and with it on the right](assets/pruning_comparison.svg)
 
-Relative to 0.2.0 base pruning, cached pruning reduced the held-out token count by **22.44%, 20.60% and 16.94%** at the three scales. Cached BPB fell by 0.005364, 0.005548 and 0.002378, respectively, while base BPB rose by 0.010967, 0.009044 and 0.006986. On 900 MB, enabling the cache for pruning increased training time by 17.25% and reduced peak memory from 9.25 GiB to 7.76 GiB.
+Relative to 0.2.0 base pruning, cached pruning reduced the held-out token count by **21.55%, 20.36% and 17.40%** at the three scales. Cached BPB fell by 0.006566, 0.005537 and 0.003746, respectively, while base BPB rose by 0.010145, 0.008935 and 0.006509. On 900 MB, training took 141.99 s with base pruning and 144.30 s with cached pruning. Peak memory was 8.32 and 7.29 GiB, respectively.
 
-The chart uses the vocabulary pruned with the earlier version as its zero point. On 900 MB with the 0.2.0 cached evaluator, the earlier base, new base and cached pruning scored 1.169013, 1.169774 and 1.167396 BPB. Rankings can differ by domain: on code, the lowest cached BPB came from the new base pruning (0.674230).
+The chart uses the vocabulary pruned with the earlier version as its zero point. On 900 MB with the 0.2.0 cached evaluator, the earlier base, new base and cached pruning scored 1.169013, 1.170010 and 1.166264 BPB. Rankings can differ by domain: on code, the lowest cached BPB came from the new base pruning (0.674859).
+
+**Split scoring time on 900 MB.** With a 64,000-token cap, the three high-order runs score the same first-round candidates on the same token stream. Their pruning decisions change the second-round inputs. Times below cover only `ag_score_delete_words` (0.1.3) or `ag_score_delete_words_ex` (0.2.0). They exclude fitting, re-tokenization and vocabulary selection.
+
+| Pruning | Round 1 candidates | Round 1 (s) | Round 2 candidates | Round 2 (s) |
+| :--- | ---: | ---: | ---: | ---: |
+| 0.1.3 Base | 96,890 | 22.35 | 39,316 | 44.33 |
+| 0.2.0 Base | 96,890 | 24.64 | 26,008 | 56.24 |
+| 0.2.0 + Cache | 96,890 | 30.38 | 39,848 | 59.85 |
 
 #### Minimum training compression only
 
@@ -125,11 +133,11 @@ On 900 MB, `Trainer(min_compression=4.0, order='inf')` lets training determine t
 
 | Pruning | Vocab | Time (s) | Train B/Tok | Held-out B/Tok | 0.1.3 | 0.2.0 | 0.2.0 + Cache |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.1.3 Base | 35,467 | 140.17 | 4.0481 | 3.9654 | 1.497010 | 1.492809 | 1.185800 |
-| 0.2.0 Base | 34,266 | 151.91 | 4.0449 | 3.9711 | **1.496770** | **1.492355** | 1.184957 |
-| 0.2.0 + Cache | 36,783 | 190.51 | 4.0479 | 3.9567 | 1.498324 | 1.494303 | **1.181262** |
+| 0.1.3 Base | 35,467 | 138.21 | 4.0481 | 3.9654 | 1.497010 | 1.492809 | 1.185800 |
+| 0.2.0 Base | 34,244 | 134.50 | 4.0456 | 3.9706 | **1.496823** | **1.492418** | 1.185044 |
+| 0.2.0 + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.498279 | 1.494261 | **1.181169** |
 
-All three runs met the training compression target after re-tokenization. The default cached pruning produced 36,783 entries and 4.0479 training B/Tok versus 3.9567 held-out B/Tok. The constraint applies to training data. Held-out sequence length also depends on vocabulary coverage in new documents.
+All three runs met the training compression target after re-tokenization. The default cached pruning produced 36,827 entries and 4.0484 training B/Tok versus 3.9568 held-out B/Tok. The constraint applies to training data. Held-out sequence length also depends on vocabulary coverage in new documents.
 
 <details>
 <summary>Reproduction and per-vocabulary measurements</summary>
@@ -159,7 +167,7 @@ done
 
 For the unigram control, use `Trainer(max_vocab_size=64000)`. For the earlier baseline, install `bytepiece==1.0.1` and `any-gram==0.1.3` in a separate environment and train with `Trainer(max_vocab_size=64000, order='inf')`. Score the resulting `.bpk` files in the 0.2.0 environment above. To reproduce the earlier scoring column, use `AnyGram(order='inf').fit(train, vocab_size=tok.vocab_size, compact=False)` in the 0.1.3 environment, call `score(docs, order='inf', loo=-1)` on the deduplicated documents for each domain and divide total bits by total bytes.
 
-The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times, peak memory, candidate counts, `.bpk` SHA-256 digests, training and held-out token counts, BPB at orders 1, 3, 6 and ∞ with each evaluator, and unbounded-order BPB by domain for all 15 runs. `prune_cache` is the training option. Column prefixes `ag013`, `ag020` and `ag020_cache` identify evaluators. `eval_bytes / eval_tokens` gives held-out B/Tok.
+The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times, peak memory, candidate counts, `.bpk` SHA-256 digests, training and held-out token counts, BPB at orders 1, 3, 6 and ∞ with each evaluator, and unbounded-order BPB by domain for all 15 runs. `round1_delta_s` and `round2_delta_s` record split scoring time per round. They are empty for unigram pruning, which does not use these callbacks. `prune_cache` is the training option. Column prefixes `ag013`, `ag020` and `ag020_cache` identify evaluators. `eval_bytes / eval_tokens` gives held-out B/Tok.
 
 </details>
 
@@ -337,6 +345,16 @@ Further right means shorter sequences; lower means easier prediction. The two po
 </details>
 
 ### 2.2 Training time, memory, and compression
+
+**BytePiece 1.0.2, default unigram pruning.** Run `benchmarks/run_benchmark.py --libs bytepiece --threads 32 --vocab-size 50000` with `--train-mb` set to 32, 100 and 300. Timing includes training and saving. Evaluation uses each complete 8 MB held-out slice, including duplicate documents. BPB uses the tokenizer's own piece scores. The last column reports single-thread encoding throughput for Chinese, English and code, in that order.
+
+| Training set | Vocab | Time (s) | Peak (MiB) | Mixed B/Tok | Piece BPB | Encoding (MB/s) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 MB | 49,995 | 4.32 | 646.8 | 4.887 | 2.7197 | 48.1 / 23.6 / 30.2 |
+| 300 MB | 49,995 | 8.68 | 1,040.6 | 4.932 | 2.7049 | 53.1 / 24.6 / 32.7 |
+| 900 MB | 49,995 | 20.47 | 1,985.4 | 4.948 | 2.7003 | 54.9 / 25.0 / 32.9 |
+
+**Historical comparisons.** The following charts and tables and Sections 2.3 and 2.4 cover BytePiece 1.0.0 and the libraries evaluated alongside it.
 
 ![BytePiece 1.0.0 Training Efficiency and Encoding Throughput](assets/performance_overview.svg)
 

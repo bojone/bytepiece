@@ -30,20 +30,20 @@
   <text x="441.0" y="319" class="note" text-anchor="middle">12</text>
   <path d="M441 98V300" stroke="#d7e4e5" stroke-width="1"/>
   <text x="22.0" y="135" class="sub" text-anchor="start">96 MB</text>
-  <rect x="201.0" y="109" width="227.3" height="16" rx="2" class="base"/>
-  <text x="434.3" y="122" class="base" text-anchor="start">+11.36</text>
-  <rect x="201.0" y="135" width="7.9" height="16" rx="2" class="cache"/>
-  <text x="214.9" y="148" class="cache" text-anchor="start">+0.40</text>
+  <rect x="201.0" y="109" width="227.7" height="16" rx="2" class="base"/>
+  <text x="434.7" y="122" class="base" text-anchor="start">+11.38</text>
+  <rect x="201.0" y="135" width="24.8" height="16" rx="2" class="cache"/>
+  <text x="231.8" y="148" class="cache" text-anchor="start">+1.24</text>
   <text x="22.0" y="204" class="sub" text-anchor="start">300 MB</text>
-  <rect x="201.0" y="178" width="221.8" height="16" rx="2" class="base"/>
-  <text x="428.8" y="191" class="base" text-anchor="start">+11.09</text>
-  <rect x="201.0" y="204" width="41.0" height="16" rx="2" class="cache"/>
-  <text x="248.0" y="217" class="cache" text-anchor="start">+2.05</text>
+  <rect x="201.0" y="178" width="222.6" height="16" rx="2" class="base"/>
+  <text x="429.6" y="191" class="base" text-anchor="start">+11.13</text>
+  <rect x="201.0" y="204" width="43.9" height="16" rx="2" class="cache"/>
+  <text x="250.9" y="217" class="cache" text-anchor="start">+2.19</text>
   <text x="22.0" y="273" class="sub" text-anchor="start">900 MB</text>
-  <rect x="201.0" y="247" width="117.0" height="16" rx="2" class="base"/>
-  <text x="324.0" y="260" class="base" text-anchor="start">+5.85</text>
-  <rect x="178.3" y="273" width="22.7" height="16" rx="2" class="cache"/>
-  <text x="172.3" y="286" class="cache" text-anchor="end">-1.14</text>
+  <rect x="201.0" y="247" width="116.3" height="16" rx="2" class="base"/>
+  <text x="323.3" y="260" class="base" text-anchor="start">+5.82</text>
+  <rect x="187.2" y="273" width="13.8" height="16" rx="2" class="cache"/>
+  <text x="181.2" y="286" class="cache" text-anchor="end">-0.69</text>
   <text x="680.0" y="85" class="sub" text-anchor="middle">Evaluated with Base + Cache</text>
   <text x="515.0" y="319" class="note" text-anchor="middle">-4</text>
   <path d="M515 98V300" stroke="#d7e4e5" stroke-width="1"/>
@@ -55,16 +55,16 @@
   <path d="M755 98V300" stroke="#d7e4e5" stroke-width="1"/>
   <text x="835.0" y="319" class="note" text-anchor="middle">12</text>
   <path d="M835 98V300" stroke="#d7e4e5" stroke-width="1"/>
-  <rect x="595.0" y="109" width="5.4" height="16" rx="2" class="base"/>
-  <text x="606.4" y="122" class="base" text-anchor="start">+0.27</text>
-  <rect x="595.0" y="135" width="112.7" height="16" rx="2" class="cache"/>
-  <text x="713.7" y="148" class="cache" text-anchor="start">+5.63</text>
-  <rect x="595.0" y="178" width="48.0" height="16" rx="2" class="base"/>
-  <text x="649.0" y="191" class="base" text-anchor="start">+2.40</text>
-  <rect x="595.0" y="204" width="158.9" height="16" rx="2" class="cache"/>
-  <text x="759.9" y="217" class="cache" text-anchor="start">+7.95</text>
-  <rect x="579.8" y="247" width="15.2" height="16" rx="2" class="base"/>
-  <text x="573.8" y="260" class="base" text-anchor="end">-0.76</text>
-  <rect x="595.0" y="273" width="32.3" height="16" rx="2" class="cache"/>
-  <text x="633.3" y="286" class="cache" text-anchor="start">+1.62</text>
+  <rect x="595.0" y="109" width="5.7" height="16" rx="2" class="base"/>
+  <text x="606.7" y="122" class="base" text-anchor="start">+0.29</text>
+  <rect x="595.0" y="135" width="137.0" height="16" rx="2" class="cache"/>
+  <text x="738.0" y="148" class="cache" text-anchor="start">+6.85</text>
+  <rect x="595.0" y="178" width="48.6" height="16" rx="2" class="base"/>
+  <text x="649.6" y="191" class="base" text-anchor="start">+2.43</text>
+  <rect x="595.0" y="204" width="159.3" height="16" rx="2" class="cache"/>
+  <text x="760.3" y="217" class="cache" text-anchor="start">+7.97</text>
+  <rect x="575.1" y="247" width="19.9" height="16" rx="2" class="base"/>
+  <text x="569.1" y="260" class="base" text-anchor="end">-1.00</text>
+  <rect x="595.0" y="273" width="55.0" height="16" rx="2" class="cache"/>
+  <text x="656.0" y="286" class="cache" text-anchor="start">+2.75</text>
 </svg>

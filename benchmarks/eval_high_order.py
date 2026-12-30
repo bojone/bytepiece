@@ -43,7 +43,9 @@ def encode_jsonl(tok: Tokenizer,
                  threads: int,
                  batch_size: int = 20000,
                  max_docs: int = 0,
-                 seen: set | None = None):
+                 seen: set | None = None,
+                 sample: list[str] | None = None,
+                 sample_size: int = 0):
     flats, lens, buf = [], [], []
     nbytes = 0
     for text in iter_jsonl(path, max_docs=max_docs):
@@ -51,6 +53,8 @@ def encode_jsonl(tok: Tokenizer,
             if text in seen:
                 continue
             seen.add(text)
+        if sample is not None and len(sample) < sample_size:
+            sample.append(text)
         buf.append(text)
         nbytes += len(text.encode('utf-8'))
         if len(buf) >= batch_size:
@@ -67,21 +71,21 @@ def encode_jsonl(tok: Tokenizer,
     return np.concatenate(flats), np.concatenate(lens), nbytes
 
 
-def alternative_splits(tok: Tokenizer):
-    """Return single-token replacement rules, excluding each source from its own split."""
-    p2i, scores, counts = {}, {}, {}
+def alternative_splits(tok: Tokenizer, train_ids):
+    """Split observed tokens using all other ordinary pieces in the vocabulary."""
+    observed = np.zeros(tok.vocab_size, dtype=bool)
+    observed[train_ids] = True
+    p2i, scores = {}, {}
     for i in range(FIRST_PIECE_ID, tok.vocab_size):
-        if tok.is_special_token_id(i):
+        raw = tok.id_to_piece(i)
+        if not isinstance(raw, bytes) or not raw:
             continue
-        piece = tok.id_to_piece(i)
-        raw = piece.encode('utf-8') if isinstance(piece, str) else piece
         p2i[raw] = i
-        scores[i] = tok.piece_score(piece)
-        counts[i] = tok.piece_count(piece)
+        scores[i] = tok.piece_score(raw)
     splits = []
     for raw, i in p2i.items():
         n = len(raw)
-        if n <= 1 or counts[i] <= 0:
+        if n <= 1 or not observed[i]:
             continue
         dp = [-1e300] * (n + 1)
         back = [None] * (n + 1)
@@ -184,6 +188,7 @@ def main():
                                           max_docs=args.max_train_docs)
     if not len(tr_f) or not orders:
         ap.error('training data and orders must be nonempty')
+    splits = alternative_splits(tok, tr_f) if args.audit else None
     seen = set() if args.dedup_eval else None
     domains = {}
     result = {
@@ -202,8 +207,11 @@ def main():
     with AnyGram(n_threads=args.threads) as lm:
         lm.fit((tr_f, tr_l), vocab_size=tok.vocab_size)
         del tr_f, tr_l
+        stab = {}
         for path in eval_files:
-            ids, lengths, size = encode_jsonl(tok, path, args.threads, seen=seen)
+            sample = []
+            ids, lengths, size = encode_jsonl(tok, path, args.threads, seen=seen,
+                                              sample=sample, sample_size=args.stability_docs)
             if not size:
                 continue
             row = {'bytes': size, 'tokens': len(ids), 'btok': size / len(ids)}
@@ -212,6 +220,9 @@ def main():
                 row[key] = per_byte(bits, size)
                 total += bits
             domains[path.stem] = row
+            texts = [t for t in sample if len(t) > 50]
+            if texts:
+                stab[path.stem] = round(boundary_f1(tok, texts, args.stability_alpha, repeats=3), 4)
         if not domains:
             ap.error('evaluation data must be nonempty')
         size = sum(row['bytes'] for row in domains.values())
@@ -219,17 +230,11 @@ def main():
         result.update(bytes=size, tokens=count, btok=size / count)
         for key, total in totals.items():
             result[key] = per_byte(total, size)
-        if args.audit:
-            splits = alternative_splits(tok)
+        if splits is not None:
             result['fixed_point_audit'] = audit_splits(lm, splits, False)
             result['fixed_point_audit_cache'] = audit_splits(lm, splits, True)
 
     if args.stability_docs > 0:
-        stab = {}
-        for p in eval_files:
-            texts = [t for t in iter_jsonl(p, max_docs=args.stability_docs) if len(t) > 50]
-            if texts:
-                stab[p.stem] = round(boundary_f1(tok, texts, args.stability_alpha, repeats=3), 4)
         result['boundary_f1'] = stab
 
     text = json.dumps(result, indent=2, ensure_ascii=False)

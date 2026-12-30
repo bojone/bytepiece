@@ -93,7 +93,7 @@ The script builds the C++ extension with `-fsanitize=address,undefined` in a tem
 ## 4. Benchmarks & External Large-File Workspace
 
 - [`run_benchmark.py`](../benchmarks/run_benchmark.py) compares training and tokenization on public corpora. See [Benchmarks](../docs/benchmarks_en.md) for reproduction commands.
-- [`eval_high_order.py`](../benchmarks/eval_high_order.py) fits `any-gram>=0.2.0` once per tokenizer and reports held-out BPB for the base (`bpb`) and cached (`bpb_cache`) models. `--audit` estimates split deltas in both modes with `delta_bits()`. `--dedup-eval` deduplicates evaluation documents by NFC text. Prepare disjoint training and evaluation sets in advance.
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) fits `any-gram>=0.2.0` once per tokenizer and reports held-out BPB for the base (`bpb`) and cached (`bpb_cache`) models. `--audit` selects ordinary multi-byte tokens observed in this training stream, finds their best splits using the remaining ordinary pieces and estimates deltas in both modes with `delta_bits()`. The audit skips added tokens and empty ID slots and supports score-only vocabularies. `--dedup-eval` deduplicates NFC text across files for both held-out BPB and boundary F1. `--stability-docs N` computes F1 on documents longer than 50 characters among the first N documents per domain. Prepare disjoint training and evaluation sets in advance.
 
 ```bash
 python benchmarks/eval_high_order.py --model model.bpk \

@@ -93,7 +93,7 @@ bash tests/sanitizers/run_sanitizers.sh
 ## 4. 性能基准与外部大文件工作区
 
 - [`run_benchmark.py`](../benchmarks/run_benchmark.py) 比较公开语料上的训练与分词性能，复现命令见[性能基准](../docs/benchmarks.md)。
-- [`eval_high_order.py`](../benchmarks/eval_high_order.py) 对一份词表拟合一次 `any-gram>=0.2.0`，同时报告基座（`bpb`）和开启缓存（`bpb_cache`）的留出 BPB。`--audit` 用 `delta_bits()` 分别估计两种模式的拆分增量。`--dedup-eval` 按 NFC 文本对评测文档去重，训练集和留出集须事先分开。
+- [`eval_high_order.py`](../benchmarks/eval_high_order.py) 对一份词表拟合一次 `any-gram>=0.2.0`，同时报告基座（`bpb`）和开启缓存（`bpb_cache`）的留出 BPB。`--audit` 对本次训练词流中实际出现的多字节普通词片，用词表中其余普通词片求最佳拆分，再用 `delta_bits()` 分别估计两种模式的增量。审计跳过注册符号和空 ID 槽，也支持只含分数的词表。`--dedup-eval` 先按 NFC 文本跨文件去重，再统计留出 BPB 和抽取边界 F1 样本。`--stability-docs N` 从每域前 N 篇中选取长度超过 50 个字符的文档计算 F1。训练集和留出集须事先分开。
 
 ```bash
 python benchmarks/eval_high_order.py --model model.bpk \

@@ -5,8 +5,12 @@ Grow-and-Prune, multi-tier export, and round-trip encoding with special tokens.
 """
 
 import importlib.util
+from pathlib import Path
+from runpy import run_path
 
 from bytepiece import Tokenizer, Trainer
+
+EVAL_SCRIPT = Path(__file__).resolve().parents[1] / 'benchmarks' / 'eval_high_order.py'
 
 
 def sample_corpus():
@@ -135,6 +139,37 @@ def test_first_order_constraints_and_loo():
             pass
     print(
         'PASS 2b. order=1 min_compression, dual conflict & self-consistent Phi_LOO (1T==4T, DF=1)')
+
+
+def test_audit_observed_splits():
+    from numpy import asarray, uint32
+
+    splits = run_path(str(EVAL_SCRIPT))['alternative_splits']
+    for weight in (10, 10.0):
+        pieces = {bytes([i]): 1 for i in range(256)}
+        pieces.update({b'ab': weight, b'abc': 200, b'ac': 10})
+        tok = Tokenizer(pieces)
+        tok.add_tokens('<x>')
+        tok.add_special_tokens({'<s>': tok.vocab_size + 1})
+        tok = Tokenizer.from_bytes(tok.to_bytes())
+        ids = asarray(tok.encode(b'abcabc<x><s>'), dtype=uint32)
+        assert splits(tok, ids) == [([tok.piece_to_id(b'abc')],
+                                     [tok.piece_to_id(b'ab'), tok.piece_to_id(b'c')])]
+
+
+def test_stability_sample():
+    from tempfile import TemporaryDirectory
+
+    encode = run_path(str(EVAL_SCRIPT))['encode_jsonl']
+    tok = Tokenizer()
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'eval.jsonl'
+        path.write_text('"e\u0301"\n"é"\n"b"\n"b"\n"c"\n"d"\n', encoding='utf-8')
+        for seen, expected, count in ((None, ['é', 'é'], 6), ({'é'}, ['b', 'c'], 3)):
+            sample = []
+            _, lengths, _ = encode(tok, path, threads=1, batch_size=1, seen=seen,
+                                   sample=sample, sample_size=2)
+            assert sample == expected and len(lengths) == count
 
 
 def check_pruning_cache(docs):
@@ -341,5 +376,7 @@ if __name__ == '__main__':
     test_order_validation()
     test_first_order_unchanged()
     test_first_order_constraints_and_loo()
+    test_audit_observed_splits()
+    test_stability_sample()
     test_high_order_training()
     print('ALL HIGH-ORDER TESTS PASSED!')

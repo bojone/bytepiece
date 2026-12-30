@@ -81,20 +81,18 @@ Training used 900 MB of Chinese, English and code, a 64,000-token cap and 16 thr
 
 | Pruning | Vocab | Time (s) | Peak (GiB) | Held-out B/Tok | Base BPB ↓ | + Cache BPB ↓ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Unigram | 63,999 | 31.25 | 1.84 | 5.1724 | 1.571255 | 1.253233 |
-| 0.1.3 Base | 29,188 | 108.88 | 9.28 | 3.1775 | 1.473590 | 1.169013 |
-| 0.2.0 Base | 15,833 | 154.94 | 9.25 | 2.5752 | **1.467741** | 1.169774 |
-| 0.2.0 + Cache | 30,349 | 181.67 | 7.76 | 3.1002 | 1.474727 | **1.167396** |
+| Unigram | 63,999 | 32.11 | 1.83 | 5.1724 | 1.571255 | 1.253233 |
+| 0.1.3 Base | 29,188 | 119.62 | 9.27 | 3.1775 | 1.473590 | 1.169013 |
+| 0.2.0 Base | 15,834 | 141.99 | 8.32 | 2.5943 | **1.467774** | 1.170010 |
+| 0.2.0 + Cache | 30,204 | 144.30 | 7.29 | 3.1407 | 1.474282 | **1.166264** |
 
-Higher B/Tok means shorter sequences; lower BPB means lower prediction cost. Compared with 0.2.0 base pruning, cached pruning produced **16.94% fewer held-out tokens** and reduced cached BPB from 1.169774 to 1.167396. For base BPB, `cache=False` gave the lowest score in this comparison.
+Higher B/Tok means shorter sequences; lower BPB means lower prediction cost. Compared with 0.2.0 base pruning, cached pruning produced **17.40% fewer held-out tokens** and reduced cached BPB from 1.170010 to 1.166264. For base BPB, `cache=False` gave the lowest score in this comparison.
 
 ![Bits saved per 1,000 bytes relative to pruning with the earlier base at three training sizes](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/pruning_comparison.svg)
 
 ### Training and encoding speed
 
-In the BytePiece 1.0.0 unigram benchmark, training on 96 MB with a 50k cap and 32 threads took **3.96 seconds** and peaked at **640 MB**. The chart reports single-thread encoding throughput.
-
-![BytePiece 1.0.0 Training Efficiency and Encoding Throughput](https://raw.githubusercontent.com/bojone/bytepiece/main/docs/assets/performance_overview.svg)
+On 96 MB of mixed text, BytePiece 1.0.2 trained and saved a 49,995-entry vocabulary in **4.32 seconds** with a peak RSS of **646.8 MiB** using the default unigram pruning, a 50k cap and 32 threads. Single-thread encoding reached 48.1 MB/s for Chinese, 23.6 MB/s for English and 30.2 MB/s for code.
 
 [Benchmarks and reproduction](https://github.com/bojone/bytepiece/blob/main/docs/benchmarks_en.md) · [Changelog and migration](https://github.com/bojone/bytepiece/blob/main/docs/CHANGELOG_en.md)
 
