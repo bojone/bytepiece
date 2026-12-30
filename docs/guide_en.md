@@ -149,6 +149,8 @@ The default, `order=1`, scores pieces using their counts in each document. To ac
 
 For higher-order pruning, a finite-order base model uses up to $`n-1`$ preceding tokens. At unbounded order (`order='inf'`), it considers all matching suffixes of the context. Leave-one-document-out scoring removes the current document's contribution to the base counts. By default, `cache=True` also uses token frequencies and suffix matches from the observed prefix. The document-prefix cache updates after each prediction and resets between documents. Set `cache=False` to use the base model alone.
 
+If any-gram fitting or scoring fails, `train()` raises a `RuntimeError` identifying the growth probe or pruning stage. `verbose=False` suppresses only progress messages.
+
 The first two runs below use the same vocabulary cap, first with the cache enabled and then with it disabled. The third sets only a minimum B/Tok and lets the trainer choose the vocabulary size:
 
 ```python
@@ -516,13 +518,14 @@ with tempfile.TemporaryDirectory() as d:
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
     assert loaded.encode('你好') == tok.encode('你好')
+    del loaded
 
 # Pickle support: pass directly to multiprocessing DataLoaders / spawn subprocesses
 cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-**Mapping and memory.** `Tokenizer('x.bpk')` maps the file read-only by default, so processes can share physical pages. Use `Tokenizer('x.bpk', mmap=False)` to read the file into regular memory. If you pass your own `mmap` object to `Tokenizer.from_bytes()`, release all tokenizers using it before closing the mapping.
+**Mapping and memory.** `Tokenizer('x.bpk')` maps the file read-only by default, so processes can share physical pages. Use `Tokenizer('x.bpk', mmap=False)` to read the file into regular memory. `from_pretrained()` also maps `bytepiece.bpk` in the model directory. Some file systems require mappings to be closed before deleting a file. Release the tokenizer before leaving the temporary directory, as shown above. If you pass your own `mmap` object to `Tokenizer.from_bytes()`, release all tokenizers using it before closing the mapping.
 
 **Counts and scores.** Both `.bpk` and BytePiece JSON preserve the original integer training counts, available via `piece_count()`. Each line in the JSON object uses the Base64 encoding of a piece's bytes as its key. The value contains the token ID, readable text, and count, in that order. Loading reconstructs log scores from the counts. For floating-point weights or older models without counts, the third field stores the normalized probability $`p_w`$.
 

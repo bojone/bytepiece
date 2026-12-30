@@ -110,6 +110,7 @@ with tempfile.TemporaryDirectory() as d:
     tok_mm.save_pretrained(os.path.join(d, 'ckpt'), save_hf=True)
     loaded = Tokenizer.from_pretrained(os.path.join(d, 'ckpt'))
     assert loaded.apply_chat_template(msgs, add_generation_prompt=True) == chat_ids
+    del loaded
     print('[1/2] save_pretrained / from_pretrained OK!')
 
     # ============ Point 3: Offsets, Truncation, Padding, Masks ============
@@ -167,6 +168,7 @@ with tempfile.TemporaryDirectory() as d:
                         return_tensors='np')
     assert long_trunc['input_ids'].shape == (2, 6)
     assert long_trunc['attention_mask'][1].sum() == len(tok_mm.encode('好'))
+    del tok_mm
     print('[3] padding, pad_to_multiple_of, attention_mask, __call__ tensors OK!')
 
     # ============ Point 4: Streaming Decoding ============

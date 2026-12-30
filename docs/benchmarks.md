@@ -126,7 +126,7 @@ for name, order, cache in [('bp1', 1, False),
 
 **第三方库。** 训练选项见 [`train_worker`](../benchmarks/run_benchmark.py)。SP 和 HF 都以 64,000 项为目标。
 
-**SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`train_extremely_large_corpus=True`、`max_sentence_length=1 << 20`。脚本默认比较两套切分设置：
+**SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`max_sentence_length=1 << 20`。0.2.3 已弃用并忽略 `train_extremely_large_corpus`。脚本默认比较两套切分设置：
 
 - 默认：`sp_unigram_default`、`sp_bpe_default`、`sp_bpe_raw_default`。
 - 压缩调优：`sp_unigram`、`sp_bpe`、`sp_bpe_raw`。设置 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`（消融见 §3.2）。
@@ -137,7 +137,7 @@ for name, order, cache in [('bp1', 1, False),
 
 **Hugging Face（HF）`tokenizers 0.23.3`** 使用 `NFC` 和 `ByteLevel(add_prefix_space=False, use_regex=True)`，包含全部 256 个字节。BPE 和 Unigram 均使用 GPT-2 正则预切分。BPE 设 `min_frequency=16`，Unigram 设 `unk_token='<pad>'`。
 
-HF 预留 `<pad>`、`<bos>`、`<eos>`，编码时不自动添加特殊符号；原文中的字面串保留并计分。HF 的并列项顺序及并行归约可能使重训词表有细微差异。
+HF 预留 `<pad>`、`<bos>`、`<eos>`。编码使用 `add_special_tokens=False` 和默认的 `encode_special_tokens=False`：不自动插入特殊符号；原文出现这些字面串时，以各自的预留 ID 计分。解码使用 `skip_special_tokens=False`。HF 的并列项顺序及并行归约可能使重训词表有细微差异。
 
 **tiktoken 0.14.0** 使用预训练词表 `o200k_base`，调用 `encode_ordinary` 编码。
 
@@ -154,6 +154,24 @@ for name in bp1 bp6 bp6c bpinf bpinfc; do
         --train benchmarks/data/t300_e8/train_mix.jsonl \
         --eval-dir benchmarks/data/eval900 --orders 1,6,inf --dedup-eval --threads 16 \
         --output "$name.json"
+done
+```
+
+**评测第三方词表。** `--train-for-lm` 从同一份 `train_mix.jsonl` 训练指定词表，按上面的规则处理 SP Unigram 的篇内分块。`--reference` 加载对应文件并逐篇核对解码。`tiktoken_o200k` 直接读取 `o200k_base`，首次使用时需要下载词表。
+
+```bash
+set -e
+data=benchmarks/data
+out=benchmarks/results/900m-64k
+for name in sp_unigram_default sp_unigram sp_bpe_default sp_bpe \
+            sp_bpe_raw_default sp_bpe_raw hf_bpe hf_unigram tiktoken_o200k; do
+    if [ "$name" != tiktoken_o200k ]; then
+        python benchmarks/run_benchmark.py --train-for-lm "$name" \
+            --slice-dir "$data/t300_e8" --out-dir "$out" --vocab-size 64000 --threads 16
+    fi
+    python benchmarks/eval_high_order.py --reference "$name" --model-dir "$out" \
+        --train "$data/t300_e8/train_mix.jsonl" --eval-dir "$data/eval900" \
+        --orders 1,6,inf --dedup-eval --threads 16 --output "$out/$name.scores.json"
 done
 ```
 
@@ -283,10 +301,10 @@ for mix in (r for r in rows if r['domain'] == 'mix'):
 
 | 分词器 · 剪枝 | 词表 | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| BytePiece · ∞, C = 4 | 34,244 | 3.8657 | 3.019175 | 1.641956 | 1.620473 | 2.476232 | 1.287017 | 1.261579 |
+| BytePiece · ∞, C = 4 | 34,238 | 3.8655 | 3.019231 | 1.641962 | 1.620472 | 2.476296 | 1.287022 | 1.261579 |
 | BytePiece · ∞ + Cache, C = 4 | 36,827 | 3.8790 | 3.003395 | 1.645714 | 1.624331 | 2.467794 | 1.284250 | 1.258903 |
 
-基座和缓存剪枝的训练集 B/Tok 分别为 4.0456 和 4.0484，均达到下限。新文本上的词片频率可以变化，所以测试集 B/Tok 可低于 4。与主表的 `∞ + Cache` 相比，缓存剪枝改用压缩率约束后，测试 token 数再减少 18.84%，Cache 6 降低 0.004942，Cache ∞ 却升高 0.014274。
+基座和缓存剪枝的训练集 B/Tok 分别为 4.0454 和 4.0484，均达到下限。新文本上的词片频率可以变化，所以测试集 B/Tok 可低于 4。与主表的 `∞ + Cache` 相比，缓存剪枝改用压缩率约束后，测试 token 数再减少 18.84%，Cache 6 降低 0.004942，Cache ∞ 却升高 0.014274。
 
 <details>
 <summary>只设压缩率下限时的停止条件</summary>
@@ -342,12 +360,12 @@ for mix in (r for r in rows if r['domain'] == 'mix'):
 
 在 900 MB 这一档单看代码，`∞` 的 Cache ∞ 最低（0.674849）。
 
-仅指定 `min_compression=4.0` 的两组均在第一轮评估 64,310 条规则。训练成本和在 24 MB 留出集上的结果如下。
+仅指定 `min_compression=4.0` 时，两组第一轮均评估 64,310 条规则，第二轮分别评估 43,948 和 45,971 条。两组各用 16 个工作线程，绑定到互不重叠的物理核上同时训练。下表列出训练成本和在 24 MB 留出集上的结果。
 
 | 剪枝 | 实际词表 | 耗时 (s) | 训练 B/Tok | 留出 B/Tok | Base ∞ | Cache ∞ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ∞ | 34,244 | 134.50 | 4.0456 | 3.9706 | 1.492418 | 1.185044 |
-| ∞ + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
+| ∞ | 34,238 | 148.29 | 4.0454 | 3.9705 | 1.492434 | 1.185055 |
+| ∞ + Cache | 36,827 | 176.49 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
 
 </details>
 
@@ -440,8 +458,8 @@ for mix in (r for r in rows if r['domain'] == 'mix'):
 | 剪枝 | 实际词表 | 耗时 (s) | 训练 B/Tok | 留出 B/Tok | 0.1.3 | 0.2.0 | 0.2.0 + Cache |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.1.3 基座 | 35,467 | 138.21 | 4.0481 | 3.9654 | 1.497010 | 1.492809 | 1.185800 |
-| 0.2.0 基座 | 34,244 | 134.50 | 4.0456 | 3.9706 | **1.496823** | **1.492418** | 1.185044 |
-| 0.2.0 + 缓存 | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.498279 | 1.494261 | **1.181169** |
+| 0.2.0 基座 | 34,238 | 148.29 | 4.0454 | 3.9705 | **1.496846** | **1.492434** | 1.185055 |
+| 0.2.0 + 缓存 | 36,827 | 176.49 | 4.0484 | 3.9568 | 1.498279 | 1.494261 | **1.181169** |
 
 用导出的词表重新编码训练集，三组都达到 4.0 B/Tok。默认缓存剪枝得到 36,827 项，训练集为 4.0484 B/Tok，留出集为 3.9568 B/Tok。后者低于 4.0，因为下限只约束训练集，词片在新文档中的使用频率会变。
 
@@ -1281,9 +1299,9 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 - 旧版对照：`--legacy-repo` 指向旧版源码（示例为 `0.6.3`）；同时加载两个引擎时，用同一份旧词表逐 token 核对每域前 200 篇，共 600 篇。
 - 存储与复用：`--data-dir` 和 `--out-dir` 默认为 `benchmarks/data` 和 `benchmarks/results`，均已列入 `.gitignore`。复用早期目录可用 `--data-dir docs/data --out-dir docs/results`。`--skip-train` 跳过训练，仅评测已有模型。
 
-**BytePiece** 使用 `max_piece_length=36, ensure_unicode=True, isolate_digits=0`。§2.1 的高阶对照指定 `order='inf'`，§2.2 使用默认 `order=1`。早期 BNLM 的参数见 §6。
+**BytePiece** 使用 `max_piece_length=36, ensure_unicode=True, isolate_digits=0`。§2.1 与 §2.2 的 64k 词表对照包含 `order=1`、`order=6` 和 `order='inf'`。常规脚本的 50k 词表使用默认 `order=1`。早期 BNLM 的参数见 §6。
 
-**SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`train_extremely_large_corpus=True`、`max_sentence_length=1 << 20`。脚本默认比较两套切分设置：
+**SentencePiece（SP）0.2.3** 先将训练输入规范化为 NFC，保留换行。共用 `normalization_rule_name='identity'`、`byte_fallback=True`、`add_dummy_prefix=False`、`remove_extra_whitespaces=False`、`max_sentence_length=1 << 20`。0.2.3 已弃用并忽略 `train_extremely_large_corpus`。脚本默认比较两套切分设置：
 
 - 默认：`sp_unigram_default`、`sp_bpe_default`、`sp_bpe_raw_default`。
 - 压缩调优：`sp_unigram`、`sp_bpe`、`sp_bpe_raw`。设置 `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True`（消融见 §3.2）。

@@ -126,7 +126,7 @@ for name, order, cache in [('bp1', 1, False),
 
 **Other libraries.** See [`train_worker`](../benchmarks/run_benchmark.py) for the training options. Both SP and HF target 64,000 entries.
 
-**SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False`, `train_extremely_large_corpus=True` and `max_sentence_length=1 << 20`. By default, the script compares two sets of splitting rules:
+**SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False` and `max_sentence_length=1 << 20`. Version 0.2.3 deprecates and ignores `train_extremely_large_corpus`. By default, the script compares two sets of splitting rules:
 
 - Default: `sp_unigram_default`, `sp_bpe_default`, `sp_bpe_raw_default`.
 - Tuned for compression: `sp_unigram`, `sp_bpe`, `sp_bpe_raw`. These set `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True` (ablations in §3.2).
@@ -137,7 +137,7 @@ For this comparison, SP BPE trains on whole documents. To avoid EM underflow on 
 
 **Hugging Face (HF) `tokenizers 0.23.3`** uses `NFC` and `ByteLevel(add_prefix_space=False, use_regex=True)` with all 256 bytes in the alphabet. Both BPE and Unigram use the GPT-2 regex for pre-tokenization. BPE uses `min_frequency=16` and Unigram uses `unk_token='<pad>'`.
 
-HF reserves `<pad>`, `<bos>` and `<eos>`. Encoding adds no special tokens; literal occurrences in the input are retained and scored. Tie breaking and parallel reductions can cause small variations across runs.
+HF reserves `<pad>`, `<bos>` and `<eos>`. With `add_special_tokens=False` and the default `encode_special_tokens=False`, encoding inserts no special tokens and scores literal occurrences of those strings as their reserved IDs. Decoding uses `skip_special_tokens=False`. Tie breaking and parallel reductions can cause small variations across runs.
 
 **tiktoken 0.14.0** uses `encode_ordinary` with the pretrained `o200k_base` vocabulary.
 
@@ -154,6 +154,24 @@ for name in bp1 bp6 bp6c bpinf bpinfc; do
         --train benchmarks/data/t300_e8/train_mix.jsonl \
         --eval-dir benchmarks/data/eval900 --orders 1,6,inf --dedup-eval --threads 16 \
         --output "$name.json"
+done
+```
+
+**Evaluate third-party tokenizers.** `--train-for-lm` learns each vocabulary from the same `train_mix.jsonl` and applies the per-document chunking described above to SP Unigram. `--reference` loads the resulting model and checks decoding document by document. `tiktoken_o200k` uses `o200k_base` directly and downloads the vocabulary on first use.
+
+```bash
+set -e
+data=benchmarks/data
+out=benchmarks/results/900m-64k
+for name in sp_unigram_default sp_unigram sp_bpe_default sp_bpe \
+            sp_bpe_raw_default sp_bpe_raw hf_bpe hf_unigram tiktoken_o200k; do
+    if [ "$name" != tiktoken_o200k ]; then
+        python benchmarks/run_benchmark.py --train-for-lm "$name" \
+            --slice-dir "$data/t300_e8" --out-dir "$out" --vocab-size 64000 --threads 16
+    fi
+    python benchmarks/eval_high_order.py --reference "$name" --model-dir "$out" \
+        --train "$data/t300_e8/train_mix.jsonl" --eval-dir "$data/eval900" \
+        --orders 1,6,inf --dedup-eval --threads 16 --output "$out/$name.scores.json"
 done
 ```
 
@@ -283,10 +301,10 @@ On the same 900 + 900 MB split, `Trainer(min_compression=4.0, order='inf', cache
 
 | Tokenizer · pruning | Vocab | B/Tok ↑ | Base 1 | Base 6 | Base ∞ | Cache 1 | Cache 6 | Cache ∞ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| BytePiece · ∞, C = 4 | 34,244 | 3.8657 | 3.019175 | 1.641956 | 1.620473 | 2.476232 | 1.287017 | 1.261579 |
+| BytePiece · ∞, C = 4 | 34,238 | 3.8655 | 3.019231 | 1.641962 | 1.620472 | 2.476296 | 1.287022 | 1.261579 |
 | BytePiece · ∞ + Cache, C = 4 | 36,827 | 3.8790 | 3.003395 | 1.645714 | 1.624331 | 2.467794 | 1.284250 | 1.258903 |
 
-Training B/Tok reaches 4.0456 with base pruning and 4.0484 with cached pruning. Both meet the floor. Piece frequencies can change on new text, so test B/Tok can fall below four. Relative to `∞ + Cache` in the main table, switching to the compression floor reduces the test token count by a further 18.84% and lowers Cache 6 by 0.004942, but raises Cache ∞ by 0.014274.
+Training B/Tok reaches 4.0454 with base pruning and 4.0484 with cached pruning. Both meet the floor. Piece frequencies can change on new text, so test B/Tok can fall below four. Relative to `∞ + Cache` in the main table, switching to the compression floor reduces the test token count by a further 18.84% and lowers Cache 6 by 0.004942, but raises Cache ∞ by 0.014274.
 
 <details>
 <summary>Stopping with a compression floor</summary>
@@ -342,12 +360,12 @@ All four higher-order runs scored 96,890 split rules in round one. Each run then
 
 On code alone at 900 MB, `∞` gives the lowest Cache ∞ (0.674849).
 
-With `min_compression=4.0` as the only constraint, both runs scored 64,310 rules in round one. Training costs and results on the 24 MB held-out set follow.
+With `min_compression=4.0` as the only constraint, both runs scored 64,310 rules in round one and 43,948 and 45,971 rules, respectively, in round two. The two runs trained concurrently, each using 16 workers pinned to disjoint sets of physical cores. Training costs and results on the 24 MB held-out set follow.
 
 | Pruning | Vocab | Time (s) | Train B/Tok | Held-out B/Tok | Base ∞ | Cache ∞ |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ∞ | 34,244 | 134.50 | 4.0456 | 3.9706 | 1.492418 | 1.185044 |
-| ∞ + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
+| ∞ | 34,238 | 148.29 | 4.0454 | 3.9705 | 1.492434 | 1.185055 |
+| ∞ + Cache | 36,827 | 176.49 | 4.0484 | 3.9568 | 1.494261 | 1.181169 |
 
 </details>
 
@@ -440,8 +458,8 @@ On 900 MB, `Trainer(min_compression=4.0, order='inf')` sets a floor on training 
 | Pruning | Vocab | Time (s) | Train B/Tok | Held-out B/Tok | 0.1.3 | 0.2.0 | 0.2.0 + Cache |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.1.3 Base | 35,467 | 138.21 | 4.0481 | 3.9654 | 1.497010 | 1.492809 | 1.185800 |
-| 0.2.0 Base | 34,244 | 134.50 | 4.0456 | 3.9706 | **1.496823** | **1.492418** | 1.185044 |
-| 0.2.0 + Cache | 36,827 | 156.66 | 4.0484 | 3.9568 | 1.498279 | 1.494261 | **1.181169** |
+| 0.2.0 Base | 34,238 | 148.29 | 4.0454 | 3.9705 | **1.496846** | **1.492434** | 1.185055 |
+| 0.2.0 + Cache | 36,827 | 176.49 | 4.0484 | 3.9568 | 1.498279 | 1.494261 | **1.181169** |
 
 Re-encoding the training set with each exported vocabulary confirmed that all three met the 4.0 B/Tok target. The default cached run yielded 36,827 entries and 4.0484 training B/Tok versus 3.9568 held-out B/Tok. The floor applies only to the training set; the frequencies of the pieces can change in new documents.
 
@@ -1281,9 +1299,9 @@ python benchmarks/run_benchmark.py --legacy-repo /path/to/bytepiece-0.6.3 --libs
 - Earlier releases: `--legacy-repo` points to an older checkout (`0.6.3` in the example). When both engines are available, the script compares token IDs on the first 200 documents per domain (600 in total) using the same legacy vocabulary.
 - Storage and reuse: `--data-dir` and `--out-dir` default to `benchmarks/data` and `benchmarks/results`, both listed in `.gitignore`. Use `--data-dir docs/data --out-dir docs/results` for the earlier directory layout. `--skip-train` evaluates existing models only.
 
-**BytePiece** uses `max_piece_length=36, ensure_unicode=True, isolate_digits=0`. The higher-order runs in §2.1 set `order='inf'`; §2.2 uses the default `order=1`. See §6 for the earlier BNLM settings.
+**BytePiece** uses `max_piece_length=36, ensure_unicode=True, isolate_digits=0`. The 64k comparisons in §2.1 and §2.2 cover `order=1`, `order=6` and `order='inf'`. The standard 50k benchmark uses the default `order=1`. See §6 for the earlier BNLM settings.
 
-**SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False`, `train_extremely_large_corpus=True` and `max_sentence_length=1 << 20`. By default, the script compares two sets of splitting rules:
+**SentencePiece (SP) 0.2.3** receives NFC-normalized training text with newlines preserved. All runs use `normalization_rule_name='identity'`, `byte_fallback=True`, `add_dummy_prefix=False`, `remove_extra_whitespaces=False` and `max_sentence_length=1 << 20`. Version 0.2.3 deprecates and ignores `train_extremely_large_corpus`. By default, the script compares two sets of splitting rules:
 
 - Default: `sp_unigram_default`, `sp_bpe_default`, `sp_bpe_raw_default`.
 - Tuned for compression: `sp_unigram`, `sp_bpe`, `sp_bpe_raw`. These set `split_by_unicode_script=False, split_by_number=False, allow_whitespace_only_pieces=True, max_sentencepiece_length=36, treat_whitespace_as_suffix=True` (ablations in §3.2).

@@ -147,6 +147,7 @@ def test_orthogonal_flags_and_serialization():
         assert sp.piece_to_id('OpenAI▁o3') in sp.encode('OpenAI o3')
         assert s_id not in sp.encode('<|struct|>')
         assert sp.decode([s_id, sp.piece_to_id('hello')]) == 'hello'
+        del loaded
 
     print('PASS 3. Orthogonal atomic x special flags, binary/legacy/pickle/HF/SP roundtrip')
 
@@ -178,6 +179,7 @@ def test_trainer_reservation():
         assert b400.vocab_size == 500 and b200.vocab_size == 300
         assert b400.special_tokens == t400.special_tokens
         assert b400.encode(docs[0]) == t400.encode(docs[0])
+        del b400, b200
 
     sparse = Trainer(max_vocab_size=261, special_tokens={'<x>': 4, '<y>': 9})
     tok = sparse.train(['hello'], verbose=False)

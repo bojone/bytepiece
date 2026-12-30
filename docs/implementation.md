@@ -300,7 +300,9 @@ $$
 1. `encode_stream` 用当前词表重新切分训练语料，同时统计词频。`apply_counts` 为单字节保留至少一次计数。`refresh_scores` 在本轮 Trie 上刷新一阶分数。
 2. `SplitBatch` 并行计算有出现记录的多字节词片的替代切分，再按 ID 打包。候选 `i` 的源 ID 为 `words[i]`，子词为 `pieces[offsets[i]:offsets[i+1]]`。同一批的每条规则都从相同的原始 token 流出发。
 3. 回调按候选顺序返回词频 `counts[i]` 和收益 `left[i] + right[i]`。`AnyGramConfig::deletions` 将收益转成 `loss`，按 `words[i]` 写回。若每次拆成 $`k`$ 段、共出现 $`c`$ 次，则 `extra_tokens` 为 $`(k-1)c`$。
-4. 零频多字节词片先抵扣删除名额。`solve_prune` 选出其余待删词片。若末轮有删除，再扫一次语料刷新词频。最后移除未用词片，并用不带留一修正的 `unigram_prune` 清理低频项和死词。若剪枝时拟合失败或删词回调报错，则退回一阶剪枝；语料读取错误直接传给 Python。
+4. 零频多字节词片先抵扣删除名额。`solve_prune` 选出其余待删词片。若末轮有删除，再扫一次语料刷新词频。最后移除未用词片，并用不带留一修正的 `unigram_prune` 清理低频项和死词。
+
+高阶训练中，模型拟合失败、留一探针返回负值、删词回调报错或评分出现非有限值时，训练立即停止，向 Python 抛出标明阶段的 `RuntimeError`。语料读取异常原样传回。
 
 **为什么取负号？** C 接口约定两项之和是原代价减新代价。any-gram 0.2.0 的 `delta_bits()` 适配层把总收益写入 `left`，将 `right` 置零。BytePiece 取 `-(left[i] + right[i])`，还原为新代价减原代价，与 Python 的 `delta_bits()` 同号。例如，拆分预计节省 3 bit，回调返回的收益为 3，`loss` 为 −3。
 

@@ -72,6 +72,7 @@ class Trainer:
     (default), Prune uses unigram document-level LOO loss without extra dependencies.
     Higher orders (integer >= 2 or ``'inf'``) use ``any-gram`` to score deletions with
     the document-prefix cache enabled by default. Set ``cache=False`` for base scores.
+    A failed any-gram fit or scoring call raises ``RuntimeError``.
     """
 
     def __init__(self,

@@ -1,9 +1,9 @@
 """Optional high-order tokenizer diagnostics (requires any-gram>=0.2.0 and external corpora).
 
-Evaluates a trained BytePiece tokenizer on three axes:
-1. Held-out BPB-n with and without the document-prefix cache (default n = 1, 3, 6, inf).
-2. Vocabulary audit: estimated negative LOO split deltas under each scoring mode.
-3. Boundary stability: F1 agreement between sampled segmentations (alpha > 0) and Viterbi decoding.
+Evaluates BytePiece and reference tokenizers on the same held-out BPB-n task with
+and without the document-prefix cache (default n = 1, 3, 6, inf). BytePiece also
+supports a vocabulary audit (estimated negative LOO split deltas) and a boundary
+stability check (F1 between sampled segmentations and Viterbi decoding).
 
 Usage:
     python benchmarks/eval_high_order.py --model model.bpk --train train_mix.jsonl --eval-dir eval/
@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import unicodedata
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -38,7 +40,36 @@ def iter_jsonl(path: Path, max_docs: int = 0):
                     return
 
 
-def encode_jsonl(tok: Tokenizer,
+class ReferenceTokenizer:
+    """Adapt a reference tokenizer to the same document-level scoring path."""
+
+    def __init__(self, adapter, name):
+        self.vocab_size = adapter['vocab_size']
+        self.encode_batch = adapter['encode_batch']
+        self.decode = adapter['decode']
+        self.marker = None
+        if name.startswith('sp_'):
+            self.marker = [adapter['piece_to_id'](f'<0x{b:02X}>') for b in '▁'.encode()]
+
+    def encode_batch_flat(self, texts, num_threads):
+        rows = self.encode_batch(texts, num_threads)
+        for i, (text, row) in enumerate(zip(texts, rows)):
+            if self.marker and '▁' in text:
+                parts = self.encode_batch(text.split('▁'), num_threads)
+                row = rows[i] = parts[0]
+                for part in parts[1:]:
+                    row.extend(self.marker)
+                    row.extend(part)
+            if self.decode(row) != text:
+                raise ValueError(f'round trip failed on document {i} in the current batch')
+        offsets = np.empty(len(rows) + 1, dtype=np.int64)
+        offsets[0] = 0
+        np.cumsum([len(row) for row in rows], out=offsets[1:])
+        ids = np.fromiter(chain.from_iterable(rows), dtype=np.uint32, count=offsets[-1])
+        return ids, offsets
+
+
+def encode_jsonl(tok: Tokenizer | ReferenceTokenizer,
                  path: Path,
                  threads: int,
                  batch_size: int = 20000,
@@ -46,6 +77,8 @@ def encode_jsonl(tok: Tokenizer,
                  seen: set | None = None,
                  sample: list[str] | None = None,
                  sample_size: int = 0):
+    if isinstance(tok, ReferenceTokenizer):
+        batch_size = min(batch_size, 512)
     flats, lens, buf = [], [], []
     nbytes = 0
     for text in iter_jsonl(path, max_docs=max_docs):
@@ -151,7 +184,12 @@ def parse_orders(spec: str) -> list[int | str]:
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--model', required=True, help='Path to a trained .bpk model')
+    from run_benchmark import REFERENCES, load_adapter, model_path
+
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument('--model', help='Path to a trained .bpk model')
+    source.add_argument('--reference', choices=REFERENCES, help='Third-party tokenizer')
+    ap.add_argument('--model-dir', type=Path, default=Path('.'), help='Directory of reference models')
     ap.add_argument('--train', required=True, help='Training JSONL used to fit any-gram')
     ap.add_argument('--eval-dir',
                     required=True,
@@ -178,7 +216,14 @@ def main():
     from any_gram import AnyGram
 
     orders = parse_orders(args.orders)
-    tok = Tokenizer(args.model)
+    if args.reference:
+        if args.audit or args.stability_docs:
+            ap.error('--audit and --stability-docs require a BytePiece model')
+        os.environ['RAYON_NUM_THREADS'] = str(args.threads)
+        adapter = load_adapter(args.reference, model_path(args.model_dir, args.reference))
+        tok = ReferenceTokenizer(adapter, args.reference)
+    else:
+        tok = Tokenizer(args.model)
     eval_dir = Path(args.eval_dir)
     eval_files = sorted(eval_dir.glob('eval_*.jsonl')) if eval_dir.is_dir() else [eval_dir]
     if not eval_files:
@@ -192,7 +237,7 @@ def main():
     seen = set() if args.dedup_eval else None
     domains = {}
     result = {
-        'model': args.model,
+        'model': args.model or args.reference,
         'vocab_size': tok.vocab_size,
         'train_bytes': train_bytes,
         'train_tokens': len(tr_f),

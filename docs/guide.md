@@ -149,6 +149,8 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 高阶剪枝时，有限阶基座最多参考前 $`n-1`$ 个 token；`order='inf'` 使用无穷阶基座，考虑所有匹配的上下文后缀。文档级留一评分从基座的统计量中扣除当前文档。默认的 `cache=True` 还利用本篇已读前缀中的词频和后缀匹配结果。文档前缀缓存在每次预测后更新，换篇时清空。设为 `cache=False` 时，只用基座评分。
 
+若 any-gram 拟合或评分失败，`train()` 会抛出 `RuntimeError`，指出失败发生在生长探测还是剪枝阶段。`verbose=False` 只关闭进度输出。
+
 下面前两次训练固定词表上限，分别启用和关闭缓存；第三次只设 B/Tok 下限，由训练器决定词表大小：
 
 ```python
@@ -516,13 +518,14 @@ with tempfile.TemporaryDirectory() as d:
     tok.save_pretrained(d, save_hf=True)
     loaded = Tokenizer.from_pretrained(d)
     assert loaded.encode('你好') == tok.encode('你好')
+    del loaded
 
 # 支持 pickle，可直接传给多进程 DataLoader / spawn 子进程
 cloned = pickle.loads(pickle.dumps(tok))
 assert cloned.encode('你好') == tok.encode('你好')
 ```
 
-**映射与内存。** `Tokenizer('x.bpk')` 默认以只读方式映射文件，多个进程可共享物理页。用 `Tokenizer('x.bpk', mmap=False)` 可将文件读入普通内存。若向 `Tokenizer.from_bytes()` 传入自己的 `mmap` 对象，关闭映射前须先释放所有引用它的分词器。
+**映射与内存。** `Tokenizer('x.bpk')` 默认以只读方式映射文件，多个进程可共享物理页。用 `Tokenizer('x.bpk', mmap=False)` 可将文件读入普通内存。`from_pretrained()` 也会映射目录中的 `bytepiece.bpk`。在要求先关闭映射才能删除文件的文件系统上，应像上例一样，在退出临时目录前释放分词器。若向 `Tokenizer.from_bytes()` 传入自己的 `mmap` 对象，关闭映射前须先释放所有引用它的分词器。
 
 **频数与得分。** `.bpk` 和 BytePiece JSON 都保留训练得到的原始整数频数，可用 `piece_count()` 查询。JSON 每行一个词条，以词片字节的 Base64 编码为键，值依次为 token ID、可读文本和频数。加载时由频数重建对数得分。使用浮点权重或加载缺少频数的旧模型时，第三项改存归一化概率 $`p_w`$。
 

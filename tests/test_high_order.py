@@ -157,6 +157,25 @@ def test_audit_observed_splits():
                                      [tok.piece_to_id(b'ab'), tok.piece_to_id(b'c')])]
 
 
+def test_reference_documents():
+    chunks = run_path(str(EVAL_SCRIPT.with_name('run_benchmark.py')))['unigram_chunks']
+    first = 'a' * 2047
+    rest = '中文' + '\n' * 40
+    assert list(chunks([first + rest, 'b'])) == [first, rest, 'b']
+
+    reference = run_path(str(EVAL_SCRIPT))['ReferenceTokenizer']
+    adapter = {
+        'vocab_size': 256,
+        'piece_to_id': lambda piece: int(piece[3:5], 16),
+        'encode_batch': lambda texts, n: [list(s.replace('▁', ' ').encode()) for s in texts],
+        'decode': lambda ids: bytes(ids).decode(),
+    }
+    texts = ['▁▁', '中文▁ ', 'a\nb']
+    ids, offsets = reference(adapter, 'sp_unigram').encode_batch_flat(texts, 1)
+    assert ids.tolist() == list(''.join(texts).encode())
+    assert offsets.tolist() == [0, 6, 16, 19]
+
+
 def test_stability_sample():
     from tempfile import TemporaryDirectory
 
@@ -207,6 +226,36 @@ def check_pruning_cache(docs):
     print('PASS 3b. both pruning rounds use the requested cache mode')
 
 
+def check_scoring_errors(docs):
+    import ctypes
+    from unittest.mock import patch
+    from any_gram._binding import get_lib
+
+    lib = get_lib()
+
+    def invalid_gain(*args):
+        ctypes.cast(args[11], ctypes.POINTER(ctypes.c_double))[0] = float('nan')
+        return 0
+
+    for name, failure, stage in [('ag_fit_trainer', lambda *args: None, 'growth'),
+                                 ('ag_score_loo', lambda *args: -1., 'growth'),
+                                 ('ag_score_loo', lambda *args: float('nan'), 'growth'),
+                                 ('ag_fit_trainer', lambda *args: None, 'pruning'),
+                                 ('ag_score_delete_words_ex', lambda *args: -1, 'pruning'),
+                                 ('ag_score_delete_words_ex', invalid_gain, 'pruning')]:
+        fn = getattr(lib, name)
+        callback = ctypes.CFUNCTYPE(fn.restype, *fn.argtypes)(failure)
+        limits = dict(min_compression=1.) if stage == 'growth' else dict(max_vocab_size=400)
+        with patch.object(lib, name, callback):
+            try:
+                Trainer(order=6, **limits).train(docs, workers=2, verbose=False)
+            except RuntimeError as e:
+                assert 'any-gram' in str(e) and stage in str(e), e
+            else:
+                raise AssertionError(f'{name} failure ignored during {stage}')
+    print('PASS 3c. failed any-gram fits, probes and deletion scores raise RuntimeError')
+
+
 def test_high_order_training():
     if importlib.util.find_spec('any_gram') is None:
         print('SKIP 3. any-gram not installed')
@@ -224,6 +273,7 @@ def test_high_order_training():
         any_gram.__version__ = orig_ver
     print('PASS 3a. outdated any-gram (<0.2.0) rejected with actionable error')
     check_pruning_cache(docs[:120])
+    check_scoring_errors(docs[:120])
     probes = [docs[0], docs[1], docs[2], '未登录词🙂\x00\xff test']
     trainer = Trainer(max_vocab_size=800, special_tokens=['<|end|>'])
     for order in ('inf', 6, 2, 1):
@@ -377,6 +427,7 @@ if __name__ == '__main__':
     test_first_order_unchanged()
     test_first_order_constraints_and_loo()
     test_audit_observed_splits()
+    test_reference_documents()
     test_stability_sample()
     test_high_order_training()
     print('ALL HIGH-ORDER TESTS PASSED!')

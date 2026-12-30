@@ -37,10 +37,12 @@ SOURCES = {
     'code': ('codeparrot/codeparrot-clean', ['file-000000000001.json.gz'], 'MIT/Apache/BSD'),
 }
 PERMISSIVE_CODE_LICENSES = {'mit', 'apache-2.0', 'bsd-2-clause', 'bsd-3-clause', 'isc', 'mpl-2.0'}
-LIBS = [
-    'bytepiece', 'bytepiece_legacy', 'sp_unigram_default', 'sp_unigram', 'sp_bpe_default', 'sp_bpe',
-    'sp_bpe_raw_default', 'sp_bpe_raw', 'hf_bpe', 'hf_unigram', 'tiktoken_o200k'
+TRAINABLE_REFERENCES = [
+    'sp_unigram_default', 'sp_unigram', 'sp_bpe_default', 'sp_bpe', 'sp_bpe_raw_default',
+    'sp_bpe_raw', 'hf_bpe', 'hf_unigram'
 ]
+REFERENCES = [*TRAINABLE_REFERENCES, 'tiktoken_o200k']
+LIBS = ['bytepiece', 'bytepiece_legacy', *REFERENCES]
 
 
 def iter_jsonl(path: Path):
@@ -187,6 +189,19 @@ class TreeRssMonitor:
         self.peak_mb = max(self.peak_mb, peak_rss_mb())
 
 
+def unigram_chunks(corpus):
+    """Split each NFC document at UTF-8 boundaries for the LM comparison."""
+    for text in corpus:
+        raw = text.encode('utf-8')
+        start = 0
+        while start < len(raw):
+            end = min(start + 2048, len(raw))
+            while end < len(raw) and raw[end] & 0xc0 == 0x80:
+                end -= 1
+            yield raw[start:end].decode('utf-8')
+            start = end
+
+
 def train_worker(args):
     os.environ['RAYON_NUM_THREADS'] = str(args.threads)
     base_mc = 16 if str(args.min_count) == 'auto' else int(args.min_count)
@@ -221,7 +236,6 @@ def train_worker(args):
                 vocab_size=args.vocab_size,
                 model_type='unigram' if 'unigram' in args.worker else 'bpe',
                 num_threads=args.threads,
-                train_extremely_large_corpus=True,
                 byte_fallback=True,
                 split_by_whitespace='raw' not in args.worker,
                 add_dummy_prefix=False,
@@ -231,8 +245,6 @@ def train_worker(args):
                 minloglevel=2,
             )
             if not args.worker.endswith('_default'):
-                # Lossless compression-friendly settings: match BytePiece's 36-byte cap and
-                # allow cross-script, alphanumeric, and pure-whitespace/indentation pieces.
                 sp_kwargs.update(split_by_unicode_script=False,
                                  split_by_number=False,
                                  allow_whitespace_only_pieces=True,
@@ -262,12 +274,14 @@ def train_worker(args):
                     yield buf.decode('utf-8')
 
             t0 = time.perf_counter()
+            corpus = JsonlCorpus(train_file)
+            chunks = args.train_for_lm and sp_kwargs['model_type'] == 'unigram'
             try:
-                spm.SentencePieceTrainer.train(sentence_iterator=iter(JsonlCorpus(train_file)),
-                                               **sp_kwargs)
+                spm.SentencePieceTrainer.train(
+                    sentence_iterator=unigram_chunks(corpus) if chunks else iter(corpus), **sp_kwargs)
             except RuntimeError:
-                # SP's linear-space Unigram EM underflows or stalls on long space-free paragraphs and
-                # multi-KB single-line tables; bound chunks by both line count and UTF-8-safe bytes.
+                if args.train_for_lm:
+                    raise
                 t0 = time.perf_counter()
                 spm.SentencePieceTrainer.train(sentence_iterator=line_chunks(), **sp_kwargs)
         elif args.worker in ('hf_bpe', 'hf_unigram'):
@@ -297,7 +311,8 @@ def train_worker(args):
             hf.save(str(out_dir / f'{args.worker}.json'))
 
         dt = time.perf_counter() - t0
-    fit_bpe_counts(args.worker, out_dir, train_file, args.threads)
+    if not args.train_for_lm:
+        fit_bpe_counts(args.worker, out_dir, train_file, args.threads)
     stats = {
         'lib': args.worker,
         'train_seconds': round(dt, 2),
@@ -437,6 +452,7 @@ def load_adapter(lib: str, path: Path, legacy_repo: str | None = None, sampling:
             'encode_batch': lambda ts, n: sp.encode(ts, num_threads=n, **kw),
             'encode_flat': None,
             'decode': sp.decode,
+            'piece_to_id': sp.piece_to_id,
         }
     if lib == 'tiktoken_o200k':
         if sampling:
@@ -748,8 +764,14 @@ def main():
     p.add_argument('--legacy-repo',
                    help='path to a legacy BytePiece checkout (e.g. v0.6.3–v0.9.3) for comparison')
     p.add_argument('--worker', choices=LIBS, help=argparse.SUPPRESS)
-    p.add_argument('--slice-dir', help=argparse.SUPPRESS)
+    p.add_argument('--train-for-lm', choices=TRAINABLE_REFERENCES,
+                   help='train one reference tokenizer for eval_high_order.py')
+    p.add_argument('--slice-dir', help='directory containing train_mix.jsonl')
     args = p.parse_args()
+    if args.train_for_lm:
+        if not args.slice_dir:
+            p.error('--train-for-lm requires --slice-dir')
+        args.worker = args.train_for_lm
 
     if args.quick:
         args.train_mb, args.eval_mb, args.vocab_size, args.min_count = 8, 2, 16000, 4

@@ -2778,7 +2778,9 @@ struct AnyGramConfig {
         // loss increments (new minus old) indexed by vocabulary ID.
         for (size_t i = 0; i < n; ++i) {
             const auto k = batch.offsets[i + 1] - batch.offsets[i];
-            costs[batch.words[i]] = {-(left[i] + right[i]), double(k - 1) * double(counts[i])};
+            const double loss = -(left[i] + right[i]);
+            if (!std::isfinite(loss)) return false;
+            costs[batch.words[i]] = {loss, double(k - 1) * double(counts[i])};
         }
         return true;
     }
@@ -2808,13 +2810,14 @@ struct Pruner {
         TokenStream stream;
         if (!encode_stream(corpus, vocab, &stream)) return false;
         if (stream.lens.empty()) return true;
-        AllowThreads gil;
-        auto model = ag.train(stream, vocab.size(), corpus.workers);
-        if (model) {
-            const double bits = ag.score_loo(model.get(), stream.tokens.data(), stream.lens.data(),
-                                             stream.lens.size(), ag.order, 1.0, corpus.workers, nullptr);
-            if (bits >= 0.0) loss = bits;
+        {
+            AllowThreads gil;
+            auto model = ag.train(stream, vocab.size(), corpus.workers);
+            if (model) loss = ag.score_loo(model.get(), stream.tokens.data(), stream.lens.data(),
+                                           stream.lens.size(), ag.order, 1.0, corpus.workers, nullptr);
         }
+        if (!std::isfinite(loss) || loss < 0.0)
+            return fail("any-gram fit or LOO scoring failed during growth", PyExc_RuntimeError);
         return true;
     }
 
@@ -2828,7 +2831,7 @@ struct Pruner {
     }
 
     // Re-encode between rounds: a split may change boundaries beyond the deleted piece.
-    bool anygram_prune(PieceCounts& vocab, PruneTarget target, Progress& prog) const {
+    bool anygram_prune(PieceCounts& vocab, PruneTarget target) const {
         std::vector<uint64_t> counts;
         auto remove_unused = [&] {
             auto unused = [](const auto& piece) { return piece.second == 0; };
@@ -2854,13 +2857,7 @@ struct Pruner {
                 scored = ag.deletions(stream, batch, corpus.workers, costs);
                 stream = {};
             }
-            if (!scored) {
-                trie.reset();
-                if (prog.enabled)
-                    std::fprintf(stderr, "[Prune] any-gram scoring failed; falling back to unigram_prune\n");
-                unigram_prune(vocab, target, &prog);
-                return true;
-            }
+            if (!scored) return fail("any-gram fit or deletion scoring failed during pruning", PyExc_RuntimeError);
 
             // Unused pieces cost no tokens to remove and already count toward the cap.
             const size_t live = std::count_if(vocab.begin(), vocab.end(), [](const auto& p) { return p.second > 0; });
@@ -3014,7 +3011,7 @@ struct TrainingPlan {
             result = i + 1 == due.size() ? std::move(snapshot) : snapshot;
             const auto target = tier.limits(pruner.corpus_bytes);
             if (pruner.ag.enabled()) {
-                if (!pruner.anygram_prune(result, target, prog)) return false;
+                if (!pruner.anygram_prune(result, target)) return false;
             } else {
                 pruner.unigram_prune(result, target, &prog, &phi);
             }
