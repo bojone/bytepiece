@@ -9,9 +9,6 @@ on:
       - published
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   build_wheels:
     name: Build wheels on ${{ matrix.os }} (${{ matrix.archs }})
@@ -42,24 +39,23 @@ jobs:
         run: python -m pip install cibuildwheel==4.3.5
 
       - name: Build wheels
-        run: python -m cibuildwheel --output-dir wheelhouse
+        shell: bash
+        run: |
+          python -m cibuildwheel --output-dir wheelhouse > cibw.log 2>&1 || {
+            cat cibw.log
+            python -c "import pathlib, re; lines = pathlib.Path('cibw.log').read_text(errors='replace').splitlines(); hits = [l[:300] for l in lines if re.search(r'^ERROR:|^FAIL:|error C|error:|\w+Error:|Permission denied|fatal error', l) and 'cibuildwheel: Command' not in l]; out = ' | '.join(hits[-25:] + ['--- TAIL ---'] + [l[:200] for l in lines[-12:]]); print('::error::' + out[:5800])"
+            exit 1
+          }
+          cat cibw.log
         env:
-          CIBW_BUILD: 'cp310-* cp311-* cp312-* cp313-* cp314-*'
+          CIBW_BUILD: 'cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*'
           CIBW_SKIP: '*-win32 *-manylinux_i686 *-musllinux_i686'
           CIBW_ARCHS: ${{ matrix.archs }}
           CIBW_ENVIRONMENT_MACOS: 'MACOSX_DEPLOYMENT_TARGET=11.0'
-          CIBW_TEST_REQUIRES: 'jinja2'
+          CIBW_TEST_REQUIRES: 'jinja2 any-gram==0.2.0'
           CIBW_TEST_COMMAND: >-
             python -c "import bytepiece, pickle; t = bytepiece.Tokenizer(); assert pickle.loads(pickle.dumps(t)).decode(t.encode('hello 世界')) == 'hello 世界'"
             && python {project}/tests/run_all.py test_docs.py test_audit_round2.py test_high_order.py
-
-      - name: Exercise high-order training with the installed Linux wheel
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          python -m pip install wheelhouse/bytepiece-*-cp312-cp312-manylinux*x86_64.whl 'any-gram==0.2.0'
-          cd "$RUNNER_TEMP"
-          python -c 'import any_gram, bytepiece'
-          python "$GITHUB_WORKSPACE/tests/run_all.py" test_high_order.py
 
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +89,7 @@ jobs:
     name: Publish to PyPI
     needs: [build_wheels, build_sdist]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       id-token: write
     steps:

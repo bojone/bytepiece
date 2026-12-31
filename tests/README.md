@@ -22,7 +22,7 @@ python tests/run_all.py test_full_api.py
 
 ### 哪些条件影响覆盖？
 
-- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，优先使用预编译扩展。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。发布流程在 Linux x86-64 上安装构建出的 Python 3.12 wheel 和 any-gram 0.2.0，确认两者均能导入后执行高阶实训，并注入生长探测和剪枝评分回调故障，检查 `RuntimeError` 的传播。
+- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，优先使用预编译扩展。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。发布流程按 CPython 3.9–3.14 为各平台（含 manylinux 与 musllinux）构建 wheel，每次构建后在隔离环境中随 Jinja2 一并安装 any-gram 0.2.0，执行高阶实训，并注入生长探测和剪枝评分回调故障，检查 `RuntimeError` 的传播（Python 3.8 未构建预编译包，从源码安装）。
 - **模板与导出。** 字符串对话模板使用 `jinja2`；Hugging Face 导出使用 `tokenizers`，适配器另需 `transformers`；SentencePiece 导出使用 `sentencepiece` 和 `protobuf`。指南示例和调用这些接口的测试都需要相应依赖，缺包会使脚本失败。
 - **外部文件。** [`_common.py`](_common.py) 默认在仓库的同级目录 `../tmp` 查找缓存。可在运行前把 `BYTEPIECE_WORK` 设为工作区的**绝对路径**，以便子进程切换目录后仍能找到文件。下表路径均相对于该工作区。
 
