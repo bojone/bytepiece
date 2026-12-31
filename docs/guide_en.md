@@ -177,7 +177,9 @@ assert tok_c.decode(tok_c.encode('今天天气不错')) == '今天天气不错'
 - **Grow:** All three runs rank adjacent pairs by the unigram gain from merging them. `max_vocab_size` sets the threshold for moving to Prune. With only `min_compression` set, once B/Tok reaches the target, the trainer compares the base model's LOO cost at the requested order across rounds to decide when to stop growing.
 - **Prune:** The trainer estimates how splitting each candidate would change prediction cost and token count, then selects pieces to remove within the budget. `cache` affects only higher-order deletion scoring (up to two rounds). Corpus caching is independent of this setting.
 
-All three runs return a standard `Tokenizer`. The `.bpk` file stores the final unigram vocabulary. Tokenization, sampling, and decoding require only BytePiece. When evaluating BPB on held-out data, you can choose whether to use the document-prefix cache independently of the training setting. See the [pruning comparison](benchmarks_en.md#21-higher-order-pruning).
+All three runs return a standard `Tokenizer`. The `.bpk` file stores the final unigram vocabulary. Tokenization, sampling, and decoding require only BytePiece.
+
+**How should I choose `cache` for higher-order pruning?** For shorter token sequences, start with the default `cache=True`. For lower BPB under the uncached base model, start with `cache=False`. The pruning and evaluation settings are independent. When comparing vocabularies, keep the held-out set, evaluation order and evaluation cache setting fixed. See the [pruning comparison](benchmarks_en.md#21-higher-order-pruning). For a downstream model, compare the two vocabularies under the same training budget.
 
 ### 2.5 Importing an external frequency table
 

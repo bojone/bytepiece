@@ -2,11 +2,13 @@
 
 # Changelog
 
-## [1.0.2]
+## [1.0.2] - 2026-12-31
 
 ### Upgrading from 1.0.1
 
 `Trainer` adds a boolean option, `cache=True`. **Only higher-order Prune uses the document-prefix cache by default.** Set `order` to an integer above 1 for a finite order or to `'inf'` for unbounded order.
+
+**Error handling in higher-order training.** If any-gram fitting or scoring fails, `train()` stops and raises a `RuntimeError` identifying the growth probe or pruning stage. Previously, a scoring failure during pruning triggered a fallback to unigram pruning.
 
 | Goal | What to do |
 | :--- | :--- |
