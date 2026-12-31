@@ -12,6 +12,7 @@ import math
 import pickle
 import tempfile
 import subprocess
+from unittest.mock import patch
 import numpy as np
 from bytepiece import (Trainer, Tokenizer, AddedToken, TemplateProcessor, FIMProcessor,
                        IncrementalDecoder)
@@ -406,6 +407,10 @@ def test_encode_and_options():
     t_pp = Tokenizer(VOCAB, post_processor=pp_fn)
     expected = [1] + t.encode('hello') + [2] + t.encode('world') + [2]
     assert t_pp.encode_pair('hello', 'world') == expected
+    raises(ValueError, lambda: t_pp.encode('hello', return_offsets=True), 'callable lacks offsets')
+    t_pp.post_processor = lambda a, b: a[::-1] + ([2] if b is not None else [])
+    assert t_pp.encode('world', max_length=2) == t.encode('world')[::-1][:2]
+    assert t_pp.encode_pair('hello', '') == t.encode('hello')[::-1] + [2]
     ok('encode_pair / __call__(text_pair) / callable post_processor')
 
     flat, foffs = t.encode_batch_flat(['hello', 'hello world'],
@@ -456,6 +461,8 @@ def test_lookup_decode_chat_export(tmp):
     hf_p = os.path.join(tmp, 'hf.json')
     sp_p = os.path.join(tmp, 'sp.model')
     t.to_hf_tokenizer()
+    with patch.dict(sys.modules, {'tokenizers.pre_tokenizers': None}):
+        raises(ImportError, t.to_hf_tokenizer, 'HF export requires the ByteLevel pre-tokenizer')
     t.convert_to_hf(hf_p)
     t.convert_to_sentencepiece(sp_p)
     assert t.to_transformers(padding_side='left').padding_side == 'left'

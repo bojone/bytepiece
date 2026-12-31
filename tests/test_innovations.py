@@ -198,6 +198,22 @@ CHATML = ("{% for m in messages %}"
 
 
 def test_assistant_masks():
+    byte_out = Tokenizer().apply_chat_template(
+        [], chat_template='中{% generation %}A{% endgeneration %}',
+        return_assistant_tokens_mask=True, offset_type='byte', return_offsets=True, return_dict=True)
+    assert byte_out['offset_mapping'][-1] == (3, 4)
+    assert byte_out['assistant_masks'] == [0, 0, 0, 1]
+    template = 'A{% generation %}e\u0301中{% endgeneration %}End'
+    for unit in ('byte', 'char'):
+        encoded = Tokenizer().apply_chat_template(
+            [], chat_template=template, offset_type=unit, return_tensors='np',
+            return_offsets=False, return_assistant_tokens_mask=True)
+        assert 'offset_mapping' not in encoded
+        assert encoded['assistant_masks'].tolist() == [0] + [1] * 5 + [0] * 3
+    empty = Tokenizer({b'ab': 500}).apply_chat_template(
+        [], chat_template='a{% generation %}{% endgeneration %}b', return_assistant_tokens_mask=True)
+    assert empty['assistant_masks'] == [0]
+
     tok = make_tok()
     tok.add_special_tokens(['<|im_start|>', '<|im_end|>'])
     roles = ['system', 'user', 'assistant', 'user', 'assistant']

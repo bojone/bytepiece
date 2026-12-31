@@ -1277,7 +1277,7 @@ Choose the runs you need. Use a separate `--out-dir` for each scale to avoid ove
 
 ```bash
 pip install . pyarrow huggingface_hub requests psutil
-pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
+pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3,<1" "tiktoken>=0.14.0"
 
 python benchmarks/run_benchmark.py --quick
 python benchmarks/run_benchmark.py

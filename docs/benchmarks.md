@@ -1277,7 +1277,7 @@ SP 默认设置为 `split_by_unicode_script=True`、`split_by_number=True`、`al
 
 ```bash
 pip install . pyarrow huggingface_hub requests psutil
-pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3" "tiktoken>=0.14.0"
+pip install "sentencepiece>=0.2.3" "tokenizers>=0.23.3,<1" "tiktoken>=0.14.0"
 
 python benchmarks/run_benchmark.py --quick
 python benchmarks/run_benchmark.py

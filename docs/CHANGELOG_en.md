@@ -6,7 +6,7 @@
 
 ### Upgrading from 1.0.1
 
-`Trainer` adds a boolean option, `cache=True`. **Only higher-order Prune uses the document-prefix cache by default.** Set `order` to an integer above 1 for a finite order or to `'inf'` for unbounded order.
+`Trainer` adds a boolean option, `cache=True`. **Only higher-order Prune uses the document-prefix cache by default.** Set `order` to an integer from `2` through `2**31 - 1` for a finite higher order, or to `'inf'` for unbounded order.
 
 **Error handling in higher-order training.** If any-gram fitting or scoring fails, `train()` stops and raises a `RuntimeError` identifying the growth probe or pruning stage. Previously, a scoring failure during pruning triggered a fallback to unigram pruning.
 
@@ -22,6 +22,12 @@
 - **Grow: which adjacent pieces should merge?** Grow ranks merges by unigram gain at every order. With `min_compression` alone, the stopping probe compares leave-one-document-out losses across rounds once training reaches the target B/Tok. At higher orders, the probe uses the base model at the requested order without the document-prefix cache.
 - **Prune: which pieces should be removed?** Higher-order Prune scores deletions for up to two rounds. Leave-one-document-out scoring excludes the current document from the base model's global counts. The cache adds frequencies and suffix matches from the prefix already read. It updates after each prediction and resets at document boundaries.
 - **Using the model.** The result is a standard BytePiece Unigram vocabulary. Use the existing tokenization, sampling and export APIs. See the [guide](guide_en.md) for training examples.
+
+### Training and encoding
+
+- **Compression budget.** Unigram pruning uses the actual token count, excluding the smoothing counts for unseen bytes. Each token covers at least one byte, so `min_compression=1` places no limit on pruning.
+- **Offsets and response masks.** Source offsets now account for long sequences of combining marks. Response masks use character spans in the original text, ignore empty response spans and can be returned alongside byte offsets. Custom post-processors receive the full sequence before truncation. For offsets or response masks, use `TemplateProcessor` or omit post-processing.
+- **Parallel errors.** If thread creation fails or a worker throws an exception during training, pruning or batch encoding, BytePiece joins the running threads before reporting the error to Python.
 
 ### Higher-order evaluation
 

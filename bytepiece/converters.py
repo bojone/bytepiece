@@ -104,8 +104,12 @@ def gpt2_bytes_to_unicode() -> dict:
 
 
 def to_hf_tokenizer(tok):
+    try:
+        from tokenizers.pre_tokenizers import ByteLevel
+    except ImportError as e:
+        raise ImportError('Hugging Face export requires ByteLevel: pip install "tokenizers<1"') from e
     from tokenizers import (Tokenizer as HFTokenizer, AddedToken as HFAddedToken, models,
-                            pre_tokenizers, normalizers, decoders)
+                            normalizers, decoders)
     b2u = gpt2_bytes_to_unicode()
     vocab = []
     for i, p, score, atomic in _iter_pieces(tok):
@@ -122,7 +126,7 @@ def to_hf_tokenizer(tok):
         (specials if sp else words).append(item)
     hf = HFTokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=False))
     hf.normalizer = normalizers.NFC()
-    hf.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    hf.pre_tokenizer = ByteLevel(add_prefix_space=False, use_regex=False)
     hf.decoder = decoders.ByteLevel()
     hf.add_tokens(words)
     hf.add_special_tokens(specials)

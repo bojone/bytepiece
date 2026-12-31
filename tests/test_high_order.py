@@ -35,13 +35,13 @@ def sample_corpus():
 
 
 def test_order_validation():
-    for bad in (0, -1, 1.5, True, False, 'bad', None):
+    for bad in (0, -1, 1.5, True, False, 'bad', None, 2**31):
         try:
             Trainer(order=bad)
             raise AssertionError(f'should reject order={bad!r}')
         except ValueError:
             pass
-    for good in (1, 2, 6, 'inf'):
+    for good in (1, 2, 6, 2**31 - 1, 'inf'):
         Trainer(order=good)
     print('PASS 1. order parameter validation')
 
@@ -61,6 +61,12 @@ def _comp(tok, corpus):
 
 
 def test_first_order_constraints_and_loo():
+    short = ['bcccccabcbcababbaaaccacabaacaaccacbcaccccabaaaabacbacbabcaca']
+    loose, middle, tight = Trainer(400, min_compression=[1.0, 1.5, 2.0]).train(short, verbose=False)
+    assert loose.to_bytes() == Trainer(400).train(short, verbose=False).to_bytes()
+    assert loose.vocab_size < middle.vocab_size < tight.vocab_size
+    assert _comp(middle, short) >= 1.5 and _comp(tight, short) >= 2.0
+
     docs = sample_corpus()
     for bad_kw in ({
             'max_vocab_size': 0

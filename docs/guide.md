@@ -19,8 +19,8 @@ pip install -U bytepiece
 | :--- | :--- |
 | 高阶剪枝 | `pip install -U "bytepiece[high-order]"`（包含 `any-gram>=0.2.0`） |
 | Jinja2 对话模板 | `pip install jinja2` |
-| 导出 Hugging Face JSON | `pip install tokenizers` |
-| Transformers 适配器 | `pip install transformers` |
+| 导出 Hugging Face JSON | `pip install "tokenizers<1"` |
+| Transformers 适配器 | `pip install transformers "tokenizers<1"` |
 | 导出 SentencePiece 模型 | `pip install sentencepiece protobuf` |
 
 从源码安装时，请先准备 C++17 编译器，再在仓库根目录运行 `pip install .`。用 Python 函数编写对话模板时可省去 Jinja2。
@@ -99,7 +99,7 @@ $$
 | :--- | :--- | :--- |
 | `max_vocab_size` | $`K`$ | 词表大小的上限，取正整数。内置和预留符号都计入预算，实际词表可以更小。 |
 | `min_compression` | $`C`$ | 训练集 B/Tok 的目标下限，取不小于 1 的有限数。相应的 token 预算为 $`B/C`$，只适用于训练集。 |
-| `order` | $`n`$ | 默认 `1`，使用内置的一阶留一评分。大于 1 的整数指定有限阶，`'inf'` 指定无穷阶，二者均用 any-gram 评分。 |
+| `order` | $`n`$ | 默认 `1`，使用内置的一阶留一评分。从 `2` 到 `2**31 - 1` 的整数指定有限阶，`'inf'` 指定无穷阶，二者均用 any-gram 评分。 |
 | `cache` | — | 默认 `True`，高阶剪枝时启用文档前缀缓存；设为 `False` 时只用同一版本的基座。`order=1` 时此项不起作用。 |
 
 - **默认预算**：两项都省略时，词表上限为 10,000。只设 `min_compression` 时，由训练器确定词表大小，Grow 最多容纳 $`2^{20}-1`$ 个普通词片。
@@ -116,7 +116,7 @@ $$
 | `isolate_digits` | `0` | `0` 表示不单独处理数字。正整数 `k` 将 ASCII 数字 `0`–`9` 与其他内容分开，每个数字词片至多 `k` 位。`'inf'` 也将两者分开，但数字词片长度只受 `max_piece_length` 限制。 |
 | `ensure_unicode` | `True` | 开启时，最终词表中的每个多字节词片都能单独按 UTF-8 解码。单字节词片仍可表示一个字符的部分字节。 |
 | `special_tokens` | `None` | 训练时预留的特殊符号，见下一节。 |
-| `workers` | `1` | C++ 工作线程数。高阶评分时，浮点数求和顺序可能影响得分接近的候选词片的排名。 |
+| `workers` | `1` | C++ 工作线程数，上限为 64。非正数表示按逻辑 CPU 数选取，仍受上限约束。高阶评分时，浮点数求和顺序可能影响得分接近的候选词片的排名。 |
 | `verbose` | `True` | 每轮 Grow 和每档 Prune 结束时向 `stderr` 报告耗时，耗时较长时约每 30 秒报告一次进度。设为 `False` 可关闭日志。 |
 
 将 `workers` 和 `verbose` 传给 `train()`，其余参数传给 `Trainer()`。每次调用 `train()` 都会重新检查 `max_piece_length`、`isolate_digits`、`order` 和 `cache`。前三项只接受上述范围内的整数或字符串 `'inf'`，`cache` 只接受布尔值 `True` 或 `False`。值无效时抛出 `ValueError`。
@@ -414,7 +414,9 @@ print(batch['offset_mapping'][0][0])  # [0 1]：第一个字符的区间
 | `str` | 原字符串中的字符区间 | NFC 归一化后的 UTF-8 字节区间 |
 | `bytes` | 原始字节区间 | 原始字节区间 |
 
-上例的 `Tokenizer()` 将 `你` 的 3 个 UTF-8 字节分别编码。它们的字符区间都是 `(0, 1)`，字节区间依次为 `(0, 1)`、`(1, 2)`、`(2, 3)`。其他 `offset_type` 值会触发 `ValueError`。
+上例的 `Tokenizer()` 将 `你` 的 3 个 UTF-8 字节分别编码。它们的字符区间都是 `(0, 1)`，字节区间依次为 `(0, 1)`、`(1, 2)`、`(2, 3)`。其他 `offset_type` 值会触发 `ValueError`。若 NFC 将多个字符合成一个，字符区间覆盖它们在原文中的整个范围。组合标记重排时，共享同一对齐区间的字符会得到相同偏移。
+
+需要偏移或回答掩码时，请使用 `TemplateProcessor` 或省略后处理器。自定义函数只返回 ID，无法指明每个 ID 的来源；此时请求偏移会触发 `ValueError`。自定义函数先处理完整序列，再按 `max_length` 截断。
 
 **控制序列长度。**
 
@@ -442,7 +444,7 @@ print(tok.decode(ids, skip_special_tokens=False))
 
 `apply_chat_template()` 用 Jinja2 模板（`pip install jinja2`）或 Python 函数将消息列表渲染成文本。默认返回编码后的 token ID，传入 `tokenize=False` 可直接查看渲染结果。
 
-监督微调（SFT）时，可用 `assistant_masks` 选出参与损失计算的回答 token。请求掩码需要 Jinja2 模板：用 `{% generation %}...{% endgeneration %}` 标记回答区间，编码时传入 `return_assistant_tokens_mask=True`。掩码与 `input_ids` 逐项对应，与回答区间有重叠的 token 标为 `1`，其余为 `0`。下例也将回答末尾的 `<|im_end|>` 和换行标为 `1`：
+监督微调（SFT）时，可用 `assistant_masks` 选出参与损失计算的回答 token。请求掩码需要 Jinja2 模板：用 `{% generation %}...{% endgeneration %}` 标记回答区间，编码时传入 `return_assistant_tokens_mask=True`。掩码与 `input_ids` 逐项对应，与非空回答区间重叠的 token 标为 `1`，其余为 `0`。同时传入 `return_offsets=True` 可取回 `offset_mapping`。选择字符或字节偏移得到相同的掩码。下例也将回答末尾的 `<|im_end|>` 和换行标为 `1`：
 
 ```python
 from bytepiece import Tokenizer
@@ -498,7 +500,7 @@ assert ''.join(chunks) == '你好世界'
 | `save('x.json')` | 普通词片、token ID 和频数或概率 | 检查词表，加载时重建前缀树 |
 | `save_pretrained()` | `bytepiece.bpk` 和 `tokenizer_config.json`，含 `TemplateProcessor` 配置和字符串对话模板 | 分发模型目录，可用 `save_hf=True` 另存 Hugging Face 的 `tokenizer.json` |
 
-下例先保存并重新加载普通词表，再注册符号、配置模板，最后用 `from_pretrained()` 从目录恢复分词器。示例中的 `save_hf=True` 需要安装 `tokenizers`。
+下例先保存并重新加载普通词表，再注册符号、配置模板，最后用 `from_pretrained()` 从目录恢复分词器。示例中的 `save_hf=True` 使用 `tokenizers` 0.x 的 `ByteLevel` 预分词器，请安装 `tokenizers<1`。
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor

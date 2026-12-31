@@ -11,7 +11,7 @@
 在含 `setup.py` 的仓库根目录执行。源码安装需要 Python 3.8+ 和 C++17 编译器。下面先安装当前源码包和全套测试依赖，再分别演示运行全部 12 个脚本和只运行一个脚本：
 
 ```bash
-pip install ".[high-order]" sentencepiece protobuf tokenizers transformers jinja2
+pip install ".[high-order]" sentencepiece protobuf "tokenizers<1" transformers jinja2
 python tests/run_all.py
 python tests/run_all.py test_full_api.py
 ```
@@ -75,7 +75,7 @@ $$
 | :--- | :--- |
 | [`test_all_params.py`](test_all_params.py) | 复用训练器并改变参数，核对类型、边界值、非法输入、ASCII 数字分块和 `drop_dead`。比较内存、临时文件（`pread`）和流式读取三种配置。`test_audit_round2.py` 另用超过 1 MiB 的语料核对 `cache_mb` 为 64、1、0 时的输出。 |
 | [`test_full_api.py`](test_full_api.py) | 35 组检查覆盖 `Trainer` 返回的 `Tokenizer`、保存与重载、缓冲区生命周期、NumPy 零拷贝解码、C++ 字符偏移快速路径、批量、截断、填充、张量和导出。对跨行长文本，用完整的 Python Viterbi 表逐词片核对环形缓冲区的结果，再按字节偏移拼回输入；另测 900 字节的词片。 |
-| [`test_innovations.py`](test_innovations.py) | 核对 ID 冲突时的整批回滚、报错位置、训练期 ID 预留和 `atomic` 与 `special` 的独立作用。比较 `{% generation %}` 回答掩码，检查模板缓存隔离、动态参数、沙箱和 `pickle`，以及 UTF-8 合并限制和原始字节往返。 |
+| [`test_innovations.py`](test_innovations.py) | 核对 ID 冲突时的整批回滚、报错位置、训练期 ID 预留和 `atomic` 与 `special` 的独立作用。比较字符和字节偏移下的 `{% generation %}` 回答掩码，覆盖空回答、组合字符和显式偏移输出。另查模板缓存隔离、动态参数、沙箱和 `pickle`，以及 UTF-8 合并限制和原始字节往返。 |
 | [`test_roadmap.py`](test_roadmap.py) | 记录 `mmap` 加载耗时（毫秒），比较加载前后、`pickle` 往返和 Hugging Face 导出的 ID。另查双句、中间填充（FIM）和对话模板、字符与字节偏移、截断填充，以及跨词片的 UTF-8 流式解码。 |
 | [`test_special_fix.py`](test_special_fix.py) | 分别核对 `allowed_special`、`disallowed_special` 和 `split_special_tokens`。例如，启用拆分后，命中显式禁止的符号仍须抛出 `ValueError`。 |
 
@@ -107,7 +107,8 @@ $$
 | 路径与偏移 | 让每字节得分都为 −1。`aba` 平局时优先取最长末词片，正序为 `a + ba`，从偏移 7 开始得到 `[7, 8)` 和 `[8, 10)`。另查反向回溯、禁用整词片后的替代切分和高阶候选批次的 ID 与偏移。 |
 | 文档级留一 | 逐篇扣除该篇的词频和篇长，取平滑常量 $`10^{-4}`$，与直方图归并结果比较。覆盖单次和重复出现、未见 ID 及 20 位打包边界两侧；逐词片分子对数项与总损失的绝对差须分别小于 $`1.1\times10^{-6}`$ 和 $`4\times10^{-6}`$ nat。 |
 | 删除集合 | 对 5 个候选穷举 32 个子集。在给定额外 token 单价和最少删除数时，核对线性目标的最小值。另测嵌套拆分：若 `ab` 也删除，`abc` 须从 `ab + c` 改拆为 `a + b + c`。 |
-| 预算与多档输出 | 核对两轮预算分配、约束冲突、乱序与重复目标、按 B/Tok 探测生长停止点，以及未完成的 UTF-8 前缀拆回字节后的计数。 |
+| 预算与多档输出 | 核对两轮预算分配、约束冲突、乱序与重复目标、按 B/Tok 探测生长停止点，以及未完成的 UTF-8 前缀拆回字节后的计数。压缩率下限为 1 时，仍可探测停止点，剪枝时无需限制 token 数。 |
+| 并行异常 | 分别在调用线程和工作线程抛出异常，核对其余线程均已结束，且调用方收到原异常。 |
 
 在仓库根目录用 Python 开发头文件和 C++17 编译器运行：
 

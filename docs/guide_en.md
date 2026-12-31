@@ -19,8 +19,8 @@ pip install -U bytepiece
 | :--- | :--- |
 | Higher-order pruning | `pip install -U "bytepiece[high-order]"` (includes `any-gram>=0.2.0`) |
 | Jinja2 chat templates | `pip install jinja2` |
-| Hugging Face JSON export | `pip install tokenizers` |
-| Transformers adapter | `pip install transformers` |
+| Hugging Face JSON export | `pip install "tokenizers<1"` |
+| Transformers adapter | `pip install transformers "tokenizers<1"` |
 | SentencePiece model export | `pip install sentencepiece protobuf` |
 
 To build from source, install a C++17 compiler and run `pip install .` in the repository root. You can skip Jinja2 if you write your chat template as a Python function.
@@ -99,7 +99,7 @@ For example, a target of at least 4 B/Tok on 12 million bytes corresponds to at 
 | :--- | :--- | :--- |
 | `max_vocab_size` | $`K`$ | A positive integer that caps the vocabulary size, including built-in and reserved tokens. The final vocabulary can be smaller. |
 | `min_compression` | $`C`$ | Target minimum B/Tok on the training corpus. Use a finite number of at least 1. The corresponding token budget, $`B/C`$, applies only to the training corpus. |
-| `order` | $`n`$ | The default, `1`, uses the built-in unigram LOO scorer. An integer above 1 selects a finite order and `'inf'` selects unbounded order. Both use any-gram. |
+| `order` | $`n`$ | The default, `1`, uses the built-in unigram LOO scorer. An integer from `2` through `2**31 - 1` selects a finite order and `'inf'` selects unbounded order. Both use any-gram. |
 | `cache` | — | The default, `True`, enables the document-prefix cache for higher-order pruning. Set `False` to use only the base model from the same version. This setting has no effect at `order=1`. |
 
 - **Default budget:** Omitting both parameters sets a vocabulary cap of 10,000. With only `min_compression` set, the trainer chooses the vocabulary size. Grow can hold up to $`2^{20}-1`$ ordinary pieces.
@@ -116,7 +116,7 @@ For example, `max_vocab_size=[32000, 64000]` and `min_compression=[3.5, 4.0]` sp
 | `isolate_digits` | `0` | `0` treats digits like any other input. A positive integer `k` separates ASCII digits `0`–`9` from the rest of the text and limits each digit piece to `k` digits. `'inf'` keeps digits separate but leaves `max_piece_length` as the only length limit. |
 | `ensure_unicode` | `True` | When enabled, every multibyte piece in the final vocabulary is valid UTF-8 on its own. A single-byte piece can still represent part of a character. |
 | `special_tokens` | `None` | Special tokens to reserve during training. See the next section. |
-| `workers` | `1` | Number of C++ worker threads. In higher-order scoring, the order of floating-point additions can affect the ranking of candidates with similar scores. |
+| `workers` | `1` | Number of C++ worker threads, capped at 64. A nonpositive value uses the logical CPU count, subject to the same cap. In higher-order scoring, the order of floating-point additions can affect the ranking of candidates with similar scores. |
 | `verbose` | `True` | Report elapsed time to `stderr` after each round of Grow and each budget's Prune stage. Longer stages report progress about every 30 seconds. Set `False` to disable logging. |
 
 Pass `workers` and `verbose` to `train()` and the remaining arguments to `Trainer()`. Each call to `train()` rechecks `max_piece_length`, `isolate_digits`, `order`, and `cache`. The first three accept integers in the ranges above or the string `'inf'`. `cache` accepts only the booleans `True` and `False`. Invalid values raise `ValueError`.
@@ -414,7 +414,9 @@ print(batch['offset_mapping'][0][0])  # [0 1]: first character span
 | `str` | Character span in the original string | UTF-8 byte span after NFC normalization |
 | `bytes` | Original byte span | Original byte span |
 
-In the example, `Tokenizer()` encodes each of the three UTF-8 bytes of `你` separately. All three tokens have the character span `(0, 1)`. Their byte spans are `(0, 1)`, `(1, 2)`, and `(2, 3)`. Other values of `offset_type` raise `ValueError`.
+In the example, `Tokenizer()` encodes each of the three UTF-8 bytes of `你` separately. All three tokens have the character span `(0, 1)`. Their byte spans are `(0, 1)`, `(1, 2)`, and `(2, 3)`. Other values of `offset_type` raise `ValueError`. When NFC composes several characters into one, the character span covers the entire source range. Reordered combining marks in the same alignment block share a span.
+
+For offsets or response masks, use `TemplateProcessor` or omit post-processing. A custom function returns IDs alone, with no information about their origins. Requesting offsets in this case raises `ValueError`. A custom function processes the full sequence before truncation to `max_length`.
 
 **Controlling sequence length.**
 
@@ -442,7 +444,7 @@ print(tok.decode(ids, skip_special_tokens=False))
 
 `apply_chat_template()` renders a list of messages using a Jinja2 template (`pip install jinja2`) or a Python callable. It returns token IDs by default. Pass `tokenize=False` to inspect the rendered text.
 
-For supervised fine-tuning (SFT), use `assistant_masks` to select the response tokens that contribute to the loss. Requesting a mask requires a Jinja2 template. Wrap responses in `{% generation %}...{% endgeneration %}` and pass `return_assistant_tokens_mask=True` when encoding. The mask aligns with `input_ids`: `1` marks tokens that overlap a response span and `0` marks the rest. This example also marks the final `<|im_end|>` and newline with `1`:
+For supervised fine-tuning (SFT), use `assistant_masks` to select the response tokens that contribute to the loss. Requesting a mask requires a Jinja2 template. Wrap responses in `{% generation %}...{% endgeneration %}` and pass `return_assistant_tokens_mask=True` when encoding. The mask aligns with `input_ids`: `1` marks tokens that overlap a nonempty response span and `0` marks the rest. Pass `return_offsets=True` to also receive `offset_mapping`. Character and byte offsets yield the same mask. This example also marks the final `<|im_end|>` and newline with `1`:
 
 ```python
 from bytepiece import Tokenizer
@@ -498,7 +500,7 @@ assert ''.join(chunks) == '你好世界'
 | `save('x.json')` | Ordinary pieces, token IDs, and counts or probabilities | Vocabulary inspection; the trie is rebuilt on load |
 | `save_pretrained()` | `bytepiece.bpk` and `tokenizer_config.json`, including `TemplateProcessor` settings and a string chat template | Model distribution as a directory; `save_hf=True` also writes a Hugging Face `tokenizer.json` |
 
-The example first saves and reloads the ordinary pieces, then registers a token, configures a template, and restores the tokenizer from a directory with `from_pretrained()`. The `save_hf=True` option requires `tokenizers`.
+The example first saves and reloads the ordinary pieces, then registers a token, configures a template, and restores the tokenizer from a directory with `from_pretrained()`. The `save_hf=True` option uses the `ByteLevel` pre-tokenizer from `tokenizers` 0.x. Install `tokenizers<1`.
 
 ```python
 from bytepiece import Tokenizer, TemplateProcessor

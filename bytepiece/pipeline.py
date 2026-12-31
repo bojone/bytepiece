@@ -152,6 +152,8 @@ class _Options:
         processor = tokenizer.post_processor
         if isinstance(processor, TemplateProcessor):
             reserved += processor.num_added_tokens(paired)
+        elif processor is not None:
+            return None
         return limit - reserved if limit >= reserved else None
 
 
@@ -159,25 +161,20 @@ class _Options:
 
 
 def _align_nfc_chars(orig, norm):
-    mapping, i, j = [], 0, 0
-    while i < len(orig) and j < len(norm):
-        if orig[i] == norm[j]:
-            mapping.append((i, i + 1))
-            i += 1
-            j += 1
-            continue
-        for k in range(1, min(32, len(orig) - i) + 1):
-            sub = unicodedata.normalize('NFC', orig[i:i + k])
-            if sub and norm.startswith(sub, j):
-                mapping.extend([(i, i + k)] * len(sub))
-                i += k
-                j += len(sub)
-                break
-        else:
-            mapping.append((i, i + 1))
-            i += 1
-            j += 1
-    return mapping + [(len(orig), len(orig))] * (len(norm) - j)
+    # Canonical ordering is stable: identical decomposed characters retain occurrence order.
+    sources = {}
+    for i in reversed(range(len(orig))):
+        for c in unicodedata.normalize('NFD', orig[i]):
+            sources.setdefault(c, []).append(i)
+    blocks = []
+    for ch in norm:
+        indices = [sources[c].pop() for c in unicodedata.normalize('NFD', ch)]
+        start, end, count = min(indices), max(indices) + 1, 1
+        while blocks and blocks[-1][1] > start:
+            left, right, size = blocks.pop()
+            start, end, count = min(start, left), max(end, right), count + size
+        blocks.append((start, end, count))
+    return [(start, end) for start, end, count in blocks for _ in range(count)]
 
 
 def _byte_offsets_to_char_offsets(text, byte_offsets):
@@ -324,8 +321,10 @@ class _Pipeline:
         if isinstance(processor, TemplateProcessor):
             seq = processor(a, b, self.tokenizer.special_tokens)
         elif processor is not None:
-            ids = processor(a.ids, b.ids if b else None)
-            seq = _Encoded(ids, [0] * len(ids), a.offsets)
+            if opts.return_offsets:
+                raise ValueError('offsets require a TemplateProcessor or no post_processor')
+            ids = processor(a.ids, b.ids if b is not None else None)
+            seq = _Encoded(ids, [0] * len(ids))
         else:
             seq = a if b is None else a + b
         stride = opts.stride if opts.return_overflowing_tokens else None
@@ -461,7 +460,7 @@ def _render_chat(template, messages, add_generation_prompt, want_mask, kwargs):
         return tmpl.render(**ctx), []
     chunks, spans, pos = [], [], 0
     for chunk in tmpl.generate(**ctx):
-        if type(chunk) is _GenText:
+        if type(chunk) is _GenText and chunk:
             spans.append((pos, pos + len(chunk)))
         chunks.append(chunk)
         pos += len(chunk)

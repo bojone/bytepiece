@@ -314,6 +314,8 @@ $$
 
 `PruneTarget` 记录普通词片上限 $`K`$ 和训练集 token 上限 $`B/C`$，其中 $`B`$ 是处理后的语料字节数，$`C`$ 是目标压缩率下限（B/Tok）。省略的约束视为无上限。设[算法原理 §3.5](algorithm.md#35-词表上限与压缩率下限) 中的删除名额为 $`D`$，剩余预算为 $`B_{\mathrm{tok}}`$。若还剩 $`m`$ 轮，`share` 为本轮分配 $`\lceil D/m\rceil`$ 个名额和 $`B_{\mathrm{tok}}/m`$ 的预算。
 
+一阶剪枝按词频之和计数。设快照中有 $`b`$ 个单字节没有单独出现，补足每个词频至 1 后，总数变为 $`T_0+b`$。这些单字节始终保留，因此对有限预算也加上 $`b`$，剩余额度仍为 $`B/C-T_0`$。高阶剪枝直接使用本轮分词得到的 token 数。两条路径在 $`C=1`$ 时都跳过剪枝的压缩约束；只设压缩率时，Grow 仍按目标触发留一探测。
+
 例如高阶剪枝还剩两轮，至少要删 5 个词片，允许增加 9 个 token。首轮至少删 3 个，预算为 4.5 个 token；下一轮按实际词表和新切分重算。一阶缩表时按临时上限取 $`m=1`$，达标后的清理轮只分配剩余 token 预算。
 
 - **定价**：`PruneRanking::select` 按 `loss + price * extra_tokens` 排序。`q1e6` 把代价量化到百万分之一。先选负代价项，数量不足时按代价从小到大补足。平局时先删较短的词片，再按字节串升序决胜。
@@ -341,7 +343,7 @@ $$
 | 问题 | 源码入口 | 实现要点 |
 | :--- | :--- | :--- |
 | 词片 ID 怎样确定？ | `pipeline.py` §1、`trainer.py` §4 | `_assign_ids` 注册符号，`_number_pieces` 按字节长度和字典序排列普通词片。两者用 `_available_ids` 跳过已占用的位置。 |
-| 偏移怎样对齐原文？ | `pipeline.py` §3 | 只请求字符偏移且 NFC 返回原对象时，C++ 直接换算字符位置。若 NFC 改写了文本，Python 用 `_align_nfc_chars` 将位置对齐回原串。`bytes` 保留字节坐标。 |
-| 哪些 token 属于助手回答？ | `pipeline.py` §6 | 按需加载 Jinja2，最多缓存 32 个编译模板。`_render_chat` 记录 `{% generation %}` 块的字符区间，`_assistant_mask` 标记与之相交的 token。 |
+| 偏移怎样对齐原文？ | `pipeline.py` §3 | 只请求字符偏移且 NFC 返回原对象时，C++ 直接换算字符位置。若 NFC 改写了文本，`_align_nfc_chars` 按出现次序匹配两侧的 NFD 分量，合并来源重叠或逆序的区间，将位置对齐回原串。`bytes` 保留字节坐标。 |
+| 哪些 token 属于助手回答？ | `pipeline.py` §6 | 按需加载 Jinja2，最多缓存 32 个编译模板。`_render_chat` 记录非空 `{% generation %}` 块的字符区间，`_assistant_mask` 以原文字符为坐标标记与之相交的 token。 |
 | 如何处理尚未收齐的字符？ | `pipeline.py` §7 | `IncrementalDecoder` 用 `utf8_valid_prefix_len` 找到可以输出的前缀，保留尾部字节等待下一个 token。 |
 | 怎样导出到其他格式？ | `converters.py` §1–4 | 各导出器按 ID 顺序遍历词表。SentencePiece 使用字节回退，Hugging Face 使用 GPT-2 字节映射和关闭正则切分的 `ByteLevel`。 |

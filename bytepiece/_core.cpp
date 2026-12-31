@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -213,14 +214,48 @@ static int default_threads() {
     return hc ? static_cast<int>(hc) : 4;
 }
 
+template <typename Cancel>
+struct ThreadGroup {
+    Cancel cancel;
+    std::vector<std::thread> pool;
+    std::mutex mutex;
+    std::exception_ptr error;
+
+    ThreadGroup(int n, Cancel cancel) : cancel(cancel) { pool.reserve(n); }
+
+    template <typename F>
+    void start(F fn) {
+        pool.emplace_back([this, fn] {
+            try {
+                fn();
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!error) error = std::current_exception();
+                cancel();
+            }
+        });
+    }
+
+    void join() {
+        for (auto& th : pool) th.join();
+        pool.clear();
+        if (error) std::rethrow_exception(error);
+    }
+
+    ~ThreadGroup() {
+        if (pool.empty()) return;
+        cancel();
+        for (auto& th : pool) th.join();
+    }
+};
+
 template <typename F>
 static void run_threads(int n_threads, F&& fn) {
     if (n_threads <= 1) { fn(0); return; }
-    std::vector<std::thread> pool;
-    pool.reserve(size_t(n_threads - 1));
-    for (int t = 1; t < n_threads; ++t) pool.emplace_back(fn, t);
+    ThreadGroup group(n_threads - 1, [] {});
+    for (int t = 1; t < n_threads; ++t) group.start([&, t] { fn(t); });
     fn(0);
-    for (auto& th : pool) th.join();
+    group.join();
 }
 
 template <typename F>
@@ -1207,7 +1242,8 @@ struct BatchQueue {
 
     void push(size_t idx, std::vector<std::string>&& batch) {
         std::unique_lock<std::mutex> lk(m);
-        not_full.wait(lk, [&] { return q.size() < max_batches; });
+        not_full.wait(lk, [&] { return done || q.size() < max_batches; });
+        if (done) return;
         q.push({idx, std::move(batch)});
         not_empty.notify_one();
     }
@@ -1216,6 +1252,7 @@ struct BatchQueue {
         std::lock_guard<std::mutex> lk(m);
         done = true;
         not_empty.notify_all();
+        not_full.notify_all();
     }
 
     bool pop(Item& item) {
@@ -1291,9 +1328,12 @@ static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int wor
     if (!it) return -1;
     BatchQueue queue(size_t(workers) * 2 + 2);
     std::atomic<bool> failed{false};
-    std::vector<std::thread> pool;
+    ThreadGroup group(workers, [&] {
+        failed.store(true);
+        queue.close();
+    });
     for (int t = 0; t < workers; ++t) {
-        pool.emplace_back([&, t]() {
+        group.start([&, t]() {
             BatchQueue::Item item;
             while (!failed.load(std::memory_order_relaxed) && queue.pop(item))
                 worker_fn(item.docs, t, item.idx);
@@ -1313,7 +1353,7 @@ static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int wor
         batch_docs = batch_bytes = 0;
     };
     int rc = 0;
-    while (true) {
+    while (!failed.load(std::memory_order_relaxed)) {
         PyRef item(PyIter_Next(it.p));
         if (!item) {
             if (PyErr_Occurred()) rc = -1;
@@ -1329,12 +1369,12 @@ static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int wor
         batch_bytes += text.len;
         if (batch.size() >= kBatchDocs || batch_bytes >= kBatchBytes) flush();
     }
-    if (!batch.empty() && rc == 0) flush();
+    if (!batch.empty() && rc == 0 && !failed.load()) flush();
     if (rc != 0) failed.store(true);
     {
         AllowThreads gil;
         queue.close();
-        for (auto& th : pool) th.join();
+        group.join();
     }
     return rc;
 }
@@ -2889,7 +2929,7 @@ struct TrainingTier {
 
     PruneTarget limits(uint64_t bytes) const {
         PruneTarget limits{target ? target : SIZE_MAX};
-        if (compression > 0 && bytes) limits.tokens = double(bytes) / compression;
+        if (compression > 1 && bytes) limits.tokens = double(bytes) / compression;
         return limits;
     }
 
@@ -2989,9 +3029,12 @@ struct TrainingPlan {
     bool export_from(const Pruner& pruner, PieceCounts snapshot, const std::vector<TrainingTier>& due) {
         if (ensure_unicode) strip_incomplete_utf8(snapshot);
         std::vector<double> phi;
+        size_t byte_prior = 0;
         if (!pruner.ag.enabled()) {
             std::vector<uint64_t> counts;
             if (!unigram_loo(pruner.corpus, snapshot, counts, phi)) return false;
+            // Unseen byte fallbacks contribute to unigram scores, not corpus length.
+            byte_prior = std::count(counts.begin(), counts.begin() + kNumBytes, uint64_t(0));
             apply_counts(snapshot, counts);
         }
         for (size_t i = 0; i < due.size(); ++i) {
@@ -2999,7 +3042,8 @@ struct TrainingPlan {
             Progress prog(tier.label(), verbose);
             auto& result = results[tier.index];
             result = i + 1 == due.size() ? std::move(snapshot) : snapshot;
-            const auto target = tier.limits(pruner.corpus_bytes);
+            auto target = tier.limits(pruner.corpus_bytes);
+            target.tokens += byte_prior;
             if (pruner.ag.enabled()) {
                 if (!pruner.anygram_prune(result, target)) return false;
             } else {
@@ -3051,6 +3095,20 @@ struct TrainingPlan {
 #else
 #define BP_CFUNC_CAST(fn) reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)(void)>(fn))
 #endif
+
+static PyObject* translate_exception() {
+    if (PyErr_Occurred()) return nullptr;
+    try {
+        throw;
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+    } catch (...) {
+        PyErr_SetString(PyExc_RuntimeError, "unknown native exception");
+    }
+    return nullptr;
+}
 
 struct Call {
     PyObject* const* args;
@@ -3357,7 +3415,7 @@ static PyObject* pack_flat(const EncodedText* rows, size_t n, int threads) {
 enum EncodeMode { kTokenize = 1, kBatch = 2, kFlat = 4 };
 
 template <int Mode>
-static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) try {
     constexpr bool is_tokenize = (Mode & kTokenize) != 0;
     constexpr bool is_batch = (Mode & kBatch) != 0;
     constexpr bool is_flat = (Mode & kFlat) != 0;
@@ -3394,8 +3452,9 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
         }
         Py_CLEAR(seq.p);
 
-        const int requested = pa.num_threads <= 0 ? default_threads() : int(pa.num_threads);
-        const int threads = std::min<int>(requested, std::min<size_t>(n, total_bytes / 16384 + 1));
+        const size_t limit = default_threads();
+        const size_t requested = pa.num_threads <= 0 ? limit : std::min(limit, size_t(pa.num_threads));
+        const int threads = int(std::min({requested, n, total_bytes / 16384 + 1}));
         thread_local std::vector<EncodedText> rows;
         if (rows.size() < n) rows.resize(n);
         const size_t failed = encode_rows(*core, texts, pa.params, threads, rows.data());
@@ -3407,6 +3466,8 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
         auto to_offsets = [](const EncodedText& row) { return offsets_to_pylist(row.offsets); };
         return pack_pair(out.release(), vec_to_list(rows.data(), n, to_offsets));
     }
+} catch (...) {
+    return translate_exception();
 }
 
 // [9.5] Decoding and vocabulary access
@@ -3616,7 +3677,7 @@ static PyObject* pack_piece_lists(const std::vector<PieceCounts>& lists) {
     });
 }
 
-static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) try {
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
     uint64_t max_len = 36, cache_mb = 4096, isolate_digits = 0;
@@ -3660,10 +3721,12 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     TrainingPlan plan(sizes, min_comps, ensure_unicode, verbose);
     if (plan.goal() > kMaxPackedVocab)
         return py_err(PyExc_ValueError, "target vocab size exceeds 2^20 packed limit");
-    const int n_workers = std::clamp(int(workers), 1, 64);
+    const int n_workers = int(std::clamp(workers, 1L, 64L));
     if (!plan.train(texts, isolate_digits, n_workers, size_t(cache_mb) << 20, size_t(max_len), ag))
         return nullptr;
     return pack_piece_lists(plan.results);
+} catch (...) {
+    return translate_exception();
 }
 
 static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
@@ -3698,7 +3761,7 @@ static bool parse_piece_counts(PyObject* obj, PieceCounts& out) {
     return true;
 }
 
-static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) {
+static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* kwnames) try {
     if (nargs < 1) return py_err(PyExc_TypeError, "unigram_prune(pieces, max_vocab_sizes=None, ...) required");
     PyObject* sizes_obj = nullptr;
     uint64_t max_len = UINT64_MAX;
@@ -3715,7 +3778,7 @@ static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t n
     else if (!parse_int64_list(sizes_obj, sizes)) return nullptr;
     auto finals = [&]() {
         AllowThreads gil;
-        return prune_counts(std::move(pieces), sizes, eff_max_len, static_cast<int>(std::max(1L, workers)));
+        return prune_counts(std::move(pieces), sizes, eff_max_len, int(std::clamp(workers, 1L, 64L)));
     }();
     if (drop_only) {
         return vec_to_list(finals[0], [](const auto& kv) {
@@ -3723,6 +3786,8 @@ static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t n
         });
     }
     return pack_piece_lists(finals);
+} catch (...) {
+    return translate_exception();
 }
 
 static PyObject* py_utf8_valid_prefix_len(PyObject*, PyObject* bytes_obj) {

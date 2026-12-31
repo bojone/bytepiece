@@ -70,8 +70,9 @@ class Trainer:
     ratio in UTF-8 bytes/token (``min_compression``, automatically determining vocabulary size),
     or both simultaneously. Grow always ranks merges by unigram loss. With ``order=1``
     (default), Prune uses unigram document-level LOO loss without extra dependencies.
-    Higher orders (integer >= 2 or ``'inf'``) use ``any-gram`` to score deletions with
-    the document-prefix cache enabled by default. Set ``cache=False`` for base scores.
+    Higher orders (``2`` through ``2**31 - 1`` or ``'inf'``) use ``any-gram`` to score
+    deletions with the document-prefix cache enabled by default. Set ``cache=False``
+    for base scores.
     A failed any-gram fit or scoring call raises ``RuntimeError``.
     """
 
@@ -99,10 +100,13 @@ class Trainer:
         """Validate the current public settings and translate them to native bounds."""
         if not isinstance(self.cache, bool):
             raise ValueError('cache must be a bool')
+        order = _int_or_inf(self.order, 'order', 1, 0)
+        if order > 2**31 - 1:
+            raise ValueError("order must be at most 2**31 - 1 or 'inf'")
         return (
             _int_or_inf(self.max_piece_length, 'max_piece_length', 1, sys.maxsize),
             _int_or_inf(self.isolate_digits, 'isolate_digits', 0, sys.maxsize),
-            _int_or_inf(self.order, 'order', 1, 0),
+            order,
         )
 
     def train(self, texts, workers: int = 1, verbose: bool = True) -> Tokenizer | list[Tokenizer]:

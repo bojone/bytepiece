@@ -1,9 +1,24 @@
-// Native checks for the mathematical steps used by the trainer.
 #include "../bytepiece/_core.cpp"
 #include <cassert>
 #include <cstdio>
+#include <stdexcept>
 
 using namespace bp;
+
+static void check_thread_errors() {
+    for (int failed : {0, 2}) {
+        std::atomic<int> finished{0};
+        try {
+            run_threads(4, [&](int tid) {
+                if (tid == failed) throw std::runtime_error("thread failed");
+                ++finished;
+            });
+            assert(false);
+        } catch (const std::runtime_error& e) {
+            assert(std::string_view(e.what()) == "thread failed" && finished == 3);
+        }
+    }
+}
 
 // Compare histogram reduction with explicit document exclusion, including both
 // sides of the 20-bit count boundary, singletons, repeated counts and an unseen ID.
@@ -191,6 +206,8 @@ static void check_utf8_snapshot() {
 
 static void check_training_tiers() {
     TrainingPlan plan({803, 259, 0, 403, 403}, {0, 0, 2.0, 0, 1.2}, true, false);
+    const TrainingTier byte_limit(0, 0, 1.0);
+    assert(byte_limit.probing && std::isinf(byte_limit.limits(1000).tokens));
     const auto automatic_limit = plan.pending[2].limits(1000);
     assert(automatic_limit.pieces == SIZE_MAX && automatic_limit.tokens == 500);
     const auto joint_limit = plan.pending[4].limits(1200);
@@ -215,6 +232,8 @@ static void check_training_tiers() {
 }
 
 int main() {
+    check_thread_errors();
+    std::puts("Thread errors: caller and worker exceptions passed");
     check_paths();
     std::puts("Segmentation: ties, path direction, offsets and excluded edges passed");
     check_utf8_snapshot();

@@ -22,7 +22,8 @@ import numpy as np
 from . import _core, converters
 from .pipeline import (PAD_ID, BOS_ID, EOS_ID, FIRST_PIECE_ID, _BUILTIN_IDS, FIMProcessor,
                        IncrementalDecoder, TemplateProcessor, _Pipeline, _added_entries,
-                       _assign_ids, _number_pieces, _ENCODE_KEYS, _render_chat, _assistant_mask)
+                       _assign_ids, _number_pieces, _ENCODE_KEYS, _render_chat, _assistant_mask,
+                       _byte_offsets_to_char_offsets)
 
 BINARY_MAGIC = b'BPC20002'
 NUM_BYTES = 256
@@ -356,9 +357,13 @@ class Tokenizer(_core.CoreTokenizer):
             return rendered
         if not return_assistant_tokens_mask:
             return self.encode(rendered, **encode_kwargs)
-        out = self(rendered, return_offsets=True, return_dict=True, **encode_kwargs)
-        out['assistant_masks'] = _assistant_mask(out.pop('offset_mapping'), spans,
-                                                 encode_kwargs.get('return_tensors'))
+        keep_offsets = encode_kwargs.get('return_offsets')
+        encode_kwargs.update(return_offsets=True, return_dict=True)
+        out = self(rendered, **encode_kwargs)
+        offsets = out['offset_mapping'] if keep_offsets else out.pop('offset_mapping')
+        if encode_kwargs.get('offset_type') == 'byte':
+            offsets = _byte_offsets_to_char_offsets(rendered, offsets)
+        out['assistant_masks'] = _assistant_mask(offsets, spans, encode_kwargs.get('return_tensors'))
         return out
 
     # [7] Streaming decode

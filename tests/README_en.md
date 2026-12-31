@@ -11,7 +11,7 @@ A segmentation reconstructs the input. Does it also have the highest score? A fi
 Run these commands from the repository root containing `setup.py`. Building from source requires Python 3.8+ and a C++17 compiler. The first command installs the local package and all test dependencies. The next two show how to run all 12 scripts or a single script, respectively:
 
 ```bash
-pip install ".[high-order]" sentencepiece protobuf tokenizers transformers jinja2
+pip install ".[high-order]" sentencepiece protobuf "tokenizers<1" transformers jinja2
 python tests/run_all.py
 python tests/run_all.py test_full_api.py
 ```
@@ -75,7 +75,7 @@ A separate check resets the seed to 42 and requires identical ID sequences for 1
 | :--- | :--- |
 | [`test_all_params.py`](test_all_params.py) | Change settings on a reused trainer and check types, limits, invalid inputs, ASCII digit chunks and `drop_dead`. Compare in-memory, temporary-file (`pread`) and streaming configurations. `test_audit_round2.py` also checks outputs for `cache_mb` values of 64, 1 and 0 on a corpus larger than 1 MiB. |
 | [`test_full_api.py`](test_full_api.py) | The 35 groups cover `Tokenizer` instances returned by `Trainer`, saving and loading, buffer lifetimes, zero-copy NumPy decoding, the C++ character-offset fast path, batches, truncation, padding, tensors and export. For long multiline inputs, compare the ring buffer's output piece by piece with a full Python Viterbi table, then reconstruct the input from byte offsets. Also test a 900-byte piece. |
-| [`test_innovations.py`](test_innovations.py) | Check rollback of an entire batch on ID collision, error locations, ID reservation during training and the independent effects of `atomic` and `special`. Compare `{% generation %}` assistant masks. Test template-cache isolation, dynamic arguments, sandboxing, `pickle`, UTF-8 merge restrictions and raw-byte round trips. |
+| [`test_innovations.py`](test_innovations.py) | Check rollback of an entire batch on ID collision, error locations, ID reservation during training and the independent effects of `atomic` and `special`. Compare `{% generation %}` assistant masks under character and byte offsets, including empty replies, combining marks and explicit offset output. Test template-cache isolation, dynamic arguments, sandboxing, `pickle`, UTF-8 merge restrictions and raw-byte round trips. |
 | [`test_roadmap.py`](test_roadmap.py) | Record `mmap` load time in milliseconds. Compare IDs before and after loading, after a `pickle` round trip and after Hugging Face export. Check paired inputs, fill-in-the-middle (FIM) and chat templates, character and byte offsets, truncation, padding and streaming decode across split UTF-8 characters. |
 | [`test_special_fix.py`](test_special_fix.py) | Check `allowed_special`, `disallowed_special` and `split_special_tokens` separately. For example, an explicitly blocked token must still raise `ValueError` when splitting is enabled. |
 
@@ -107,7 +107,8 @@ The test uses the unrounded value and requires an absolute difference below $`10
 | Paths and offsets | Assign a score of −1 per byte. On a tie for `aba`, the longest final piece wins. The forward path is `a + ba`, with spans `[7, 8)` and `[8, 10)` starting at offset 7. Also check reverse traceback, alternative splits after excluding a whole piece, and the IDs and offsets in higher-order candidate batches. |
 | Document-level leave-one-out scores | Subtract each document's piece counts and length in turn, with smoothing $`10^{-4}`$, and compare with the histogram reduction. Cover single and repeated occurrences, an unseen ID and both sides of the 20-bit packing boundary. Absolute differences must be below $`1.1\times10^{-6}`$ nats for each piece's log-numerator term and $`4\times10^{-6}`$ nats for total loss. |
 | Deletion sets | Enumerate all 32 subsets of 5 candidates. Check the minimum linear cost for a fixed price per extra token and a minimum deletion count. Test nested splits separately: removing `ab` as well forces `abc` to split into `a + b + c` instead of `ab + c`. |
-| Budgets and multiple targets | Check budget allocation across two rounds, conflicting constraints, unordered and duplicate targets, the growth stopping probe for a B/Tok target and byte counts recovered from incomplete UTF-8 prefixes. |
+| Budgets and multiple targets | Check budget allocation across two rounds, conflicting constraints, unordered and duplicate targets, the growth stopping probe for a B/Tok target and byte counts recovered from incomplete UTF-8 prefixes. A lower bound of 1 B/Tok still allows probing but imposes no token limit during pruning. |
+| Parallel exceptions | Raise an exception in the calling thread and in a worker in separate runs. Check that all other threads finish before the caller receives the original exception. |
 
 From the repository root, run with Python development headers and a C++17 compiler:
 

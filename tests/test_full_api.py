@@ -245,6 +245,15 @@ def test_tokenizer_encode_and_batch(tok, text):
     b_ids, b_offs = tok.encode_batch(["今天abc", "😀好"], return_offsets=True)
     assert b_ids[0] == tok.encode("今天abc")
     assert len(b_offs[0]) == len(b_ids[0])
+    byte_tok = Tokenizer({bytes([i]): 1 for i in range(256)})
+    long_cluster = "a" + "\u0316" * 32 + "\u0301Z"
+    _, spans = byte_tok.encode(long_cluster, return_offsets=True)
+    assert spans == [(0, 34)] * 66 + [(34, 35)]
+    assert byte_tok.encode_batch([long_cluster], return_offsets=True)[1] == [spans]
+    reordered = "a" + "\u0316" * 32 + "\u0f73Z"
+    assert byte_tok.encode(reordered, return_offsets=True)[1] == (
+        [(0, 1)] + [(1, 34)] * 70 + [(34, 35)])
+    assert byte_tok.encode("\u1100\u1161\u11a8Z", return_offsets=True)[1] == [(0, 3)] * 3 + [(3, 4)]
     ok("encode / encode_batch return_offsets (char & byte)")
 
     mixed_off = ['今天abc😀', 'café é', 'ascii only', '', '今天'.encode('utf-8'), b'a\x80\x81\xffb']
