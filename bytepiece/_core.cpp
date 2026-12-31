@@ -2743,46 +2743,31 @@ struct SplitBatch {
 };
 
 struct AnyGramConfig {
-    using FitFn = void* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int32_t, double, double, int, int);
-    using DeleteFn = int (*)(void*, const uint32_t*, const uint32_t*, size_t, const uint32_t*,
-                             const uint32_t*, const uint32_t*, size_t, int32_t, double, int,
-                             double*, double*, uint64_t*, int);
-    using ScoreLooFn = double (*)(void*, const uint32_t*, const uint32_t*, size_t, int32_t, double, int, double*);
-    using FreeFn = void (*)(void*);
-
-    FitFn fit = nullptr;
-    DeleteFn del = nullptr;
-    ScoreLooFn score_loo = nullptr;
-    FreeFn free_fn = nullptr;
+    using ProbeFn = const char* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int, uint32_t, double*);
+    using SplitFn = const char* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int, uint32_t, int,
+                                    const uint32_t*, const uint32_t*, const uint32_t*, size_t, double*);
+    ProbeFn probe = nullptr;
+    SplitFn splits = nullptr;
     int order = 0;  // 0 = inf, >= 2 = finite n-gram order
     int cache = 0;
 
-    bool enabled() const { return fit && del && free_fn && score_loo; }
+    bool enabled() const { return probe && splits; }
 
-    std::unique_ptr<void, FreeFn> train(const TokenStream& data, size_t size, int workers) const {
-        return {fit(data.tokens.data(), data.lens.data(), data.lens.size(), uint32_t(size),
-                    0, 1e5, kLooEps, workers, 0), free_fn};
-    }
-
-    bool deletions(const TokenStream& data, const SplitBatch& batch, int workers, DeletionCosts& costs) const {
+    const char* deletions(const TokenStream& data, const SplitBatch& batch, int workers,
+                          const std::vector<uint64_t>& counts, DeletionCosts& costs) const {
         const size_t n = batch.words.size();
-        if (!n) return true;
-        std::vector<double> left(n), right(n);
-        std::vector<uint64_t> counts(n);
-        auto model = train(data, costs.size(), workers);
-        if (!model || del(model.get(), data.tokens.data(), data.lens.data(), data.lens.size(),
-                          batch.words.data(), batch.pieces.data(), batch.offsets.data(), n, order, 1.0,
-                          workers, left.data(), right.data(), counts.data(), cache) != 0) return false;
-
-        // Any-Gram reports gains (old minus new) in batch order. The solver expects
-        // loss increments (new minus old) indexed by vocabulary ID.
+        if (!n) return nullptr;
+        std::vector<double> delta(n);
+        if (auto err = splits(data.tokens.data(), data.lens.data(), data.lens.size(), uint32_t(costs.size()),
+                              workers, order, cache, batch.words.data(), batch.pieces.data(), batch.offsets.data(),
+                              n, delta.data())) return err;
         for (size_t i = 0; i < n; ++i) {
             const auto k = batch.offsets[i + 1] - batch.offsets[i];
-            const double loss = -(left[i] + right[i]);
-            if (!std::isfinite(loss)) return false;
-            costs[batch.words[i]] = {loss, double(k - 1) * double(counts[i])};
+            if (!std::isfinite(delta[i])) return "nonfinite split cost";
+            const auto w = batch.words[i];
+            costs[w] = {delta[i], double(k - 1) * double(counts[w])};
         }
-        return true;
+        return nullptr;
     }
 };
 
@@ -2810,14 +2795,16 @@ struct Pruner {
         TokenStream stream;
         if (!encode_stream(corpus, vocab, &stream)) return false;
         if (stream.lens.empty()) return true;
+        const char* err;
         {
             AllowThreads gil;
-            auto model = ag.train(stream, vocab.size(), corpus.workers);
-            if (model) loss = ag.score_loo(model.get(), stream.tokens.data(), stream.lens.data(),
-                                           stream.lens.size(), ag.order, 1.0, corpus.workers, nullptr);
+            err = ag.probe(stream.tokens.data(), stream.lens.data(), stream.lens.size(),
+                           uint32_t(vocab.size()), corpus.workers, ag.order, &loss);
         }
-        if (!std::isfinite(loss) || loss < 0.0)
-            return fail("any-gram fit or LOO scoring failed during growth", PyExc_RuntimeError);
+        if (err || !std::isfinite(loss) || loss < 0.0) {
+            PyErr_Format(PyExc_RuntimeError, "any-gram growth: %s", err ? err : "invalid LOO cost");
+            return false;
+        }
         return true;
     }
 
@@ -2848,16 +2835,19 @@ struct Pruner {
 
             std::vector<int32_t> nodes(vocab.size());
             DeletionCosts costs(vocab.size());
-            bool scored;
+            const char* err;
             {
                 AllowThreads gil;
                 for (size_t w = 0; w < vocab.size(); ++w) nodes[w] = piece_node(trie, vocab[w].first);
                 refresh_scores(trie, vocab, nodes);
                 SplitBatch batch(trie, vocab, corpus.workers);
-                scored = ag.deletions(stream, batch, corpus.workers, costs);
+                err = ag.deletions(stream, batch, corpus.workers, counts, costs);
                 stream = {};
             }
-            if (!scored) return fail("any-gram fit or deletion scoring failed during pruning", PyExc_RuntimeError);
+            if (err) {
+                PyErr_Format(PyExc_RuntimeError, "any-gram pruning: %s", err);
+                return false;
+            }
 
             // Unused pieces cost no tokens to remove and already count toward the cap.
             const size_t live = std::count_if(vocab.begin(), vocab.end(), [](const auto& p) { return p.second > 0; });
@@ -3641,15 +3631,13 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
                      {"anygram_config", &ag_obj, 'O'}, {"min_compressions", &mc_obj, 'O'}}, 2)) return nullptr;
     AnyGramConfig ag;
     if (ag_obj && ag_obj != Py_None) {
-        unsigned long long fp = 0, dp = 0, xp = 0, sp = 0;
-        if (!PyArg_ParseTuple(ag_obj, "KKKiKp:anygram_config", &fp, &dp, &xp, &ag.order, &sp, &ag.cache))
+        unsigned long long sp = 0, dp = 0;
+        if (!PyArg_ParseTuple(ag_obj, "KKip:anygram_config", &sp, &dp, &ag.order, &ag.cache))
             return nullptr;
         if (ag.order < 0 || ag.order == 1)
             return py_err(PyExc_ValueError, "anygram_config order must be 0 ('inf') or >= 2");
-        ag.fit = reinterpret_cast<AnyGramConfig::FitFn>(uintptr_t(fp));
-        ag.del = reinterpret_cast<AnyGramConfig::DeleteFn>(uintptr_t(dp));
-        ag.free_fn = reinterpret_cast<AnyGramConfig::FreeFn>(uintptr_t(xp));
-        ag.score_loo = reinterpret_cast<AnyGramConfig::ScoreLooFn>(uintptr_t(sp));
+        ag.probe = reinterpret_cast<AnyGramConfig::ProbeFn>(uintptr_t(sp));
+        ag.splits = reinterpret_cast<AnyGramConfig::SplitFn>(uintptr_t(dp));
         if (!ag.enabled())
             return py_err(PyExc_ValueError, "anygram_config function pointers must be non-null");
     }

@@ -145,7 +145,7 @@ Reservation affects only the budget and ID assignments. During training, the tra
 
 ### 2.4 Choosing a pruning order and budget
 
-The default, `order=1`, scores pieces using their counts in each document. To account for context, install `any-gram>=0.2.0` with `pip install -U "bytepiece[high-order]"` or run `pip install ".[high-order]"` in the source directory. On Linux and macOS, any-gram builds its native core with a local C++17 compiler on first use.
+The default, `order=1`, scores pieces using their counts in each document. To account for context, install `any-gram>=0.2.0` with `pip install -U "bytepiece[high-order]"` or run `pip install ".[high-order]"` in the source directory. On Linux, Windows and macOS, install a matching any-gram wheel to use the prebuilt engine. Building from source requires a C++17 compiler.
 
 For higher-order pruning, a finite-order base model uses up to $`n-1`$ preceding tokens. At unbounded order (`order='inf'`), it considers all matching suffixes of the context. Leave-one-document-out scoring removes the current document's contribution to the base counts. By default, `cache=True` also uses token frequencies and suffix matches from the observed prefix. The document-prefix cache updates after each prediction and resets between documents. Set `cache=False` to use the base model alone.
 

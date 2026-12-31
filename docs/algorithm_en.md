@@ -203,11 +203,11 @@ $$
 
 The base model uses counts from the training fold. At finite order $`n`$ it uses at most the last $`n-1`$ tokens. At unbounded order it uses all matching suffixes with successors. The optional cache also uses frequencies and suffix matches from the observed prefix of the current document. It updates after each prediction and resets at document boundaries.
 
-At finite orders (`order >= 2`), pruning uses `exact=False` and keeps the gates $`\theta`$ calibrated on $`D`$. In a batch, eligible split rules can share a scan of $`D`$ to estimate each $`\Delta_{\mathrm{fix}}(w)`$. If only one distinct rule changes the corpus, any-gram fully rescores it with the original gates to obtain the exact fixed-gate delta.
+Higher-order pruning uses `exact=False` and keeps the gates $`\theta`$ calibrated on $`D`$. Eligible split rules can share a scan of $`D`$ to estimate each $`\Delta_{\mathrm{fix}}(w)`$. If only one distinct rule changes the corpus, finite orders give the full fixed-gate delta and unbounded order can still give an estimate.
 
-The unbounded-order fast path also shares the original corpus scores. Both fast paths recompute the replacement block and affected following positions locally and estimate effects outside that window. Even documents without $`w`$ can see different global counts after edits elsewhere. See [Replacement perturbations in any-gram](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md).
+The fast path recomputes the replacement block and affected following positions locally and estimates effects outside that window. Even documents without $`w`$ can see different global counts after edits elsewhere. See [Replacement perturbations in any-gram](https://github.com/bojone/any-gram/blob/main/docs/perturbation_en.md).
 
-The native interface defines `left + right` as the total gain. The any-gram 0.2.0 adapter writes the total gain to `left` and sets `right` to zero. BytePiece takes `-(left + right)` to recover the cost delta, matching the sign of Python's `delta_bits()`.
+`ag_bp_splits_v1` writes cost deltas in candidate order (bits after the split minus bits before it), matching Python’s `delta_bits()`. BytePiece reuses source token counts from this round of encoding to compute the number of extra tokens.
 
 Each round selects deletions as in §3.5, then re-encodes the corpus and updates counts. Higher-order scoring runs for up to two rounds, followed by cleanup of unused and dead pieces. The exported tokenizer still uses a Unigram vocabulary.
 

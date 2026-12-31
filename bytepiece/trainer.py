@@ -142,13 +142,14 @@ class Trainer:
         ver = tuple(int(x) for x in getattr(any_gram, '__version__', '').split('.') if x.isdigit())
         if ver < (0, 2, 0):
             raise RuntimeError(msg)
-        lib = get_lib()
-        names = ('ag_fit_trainer', 'ag_score_delete_words_ex', 'ag_free', 'ag_score_loo')
-        if not all(hasattr(lib, name) for name in names):
-            raise RuntimeError(msg)
-        fit, delete, free, probe = (ctypes.cast(getattr(lib, name), ctypes.c_void_p).value
-                                    for name in names)
-        return fit, delete, free, order, probe, self.cache
+        try:
+            lib = get_lib()
+            probe, splits = lib.ag_bp_probe_v1, lib.ag_bp_splits_v1
+        except AttributeError as e:
+            raise RuntimeError(msg) from e
+        probe = ctypes.cast(probe, ctypes.c_void_p).value
+        splits = ctypes.cast(splits, ctypes.c_void_p).value
+        return probe, splits, order, self.cache
 
     # [4] Assign the remaining IDs to ordinary pieces
 

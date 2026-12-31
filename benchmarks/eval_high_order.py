@@ -146,7 +146,7 @@ def alternative_splits(tok: Tokenizer, train_ids):
 
 
 def audit_splits(lm, splits, cache):
-    loss = lm.delta_bits(splits, order='inf', loo=1, cache=cache)
+    loss = lm.delta_bits(splits, order='inf', cache=cache)
     negative = loss < 0
     bottom = np.sort(loss)[:max(1, len(loss) // 20)]
     return {

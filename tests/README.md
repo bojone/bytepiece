@@ -22,7 +22,7 @@ python tests/run_all.py test_full_api.py
 
 ### 哪些条件影响覆盖？
 
-- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，首次使用时在 Linux 或 macOS 上由本机 C++17 编译器构建内核。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。发布流程在 Linux x86-64 上安装构建出的 Python 3.12 wheel 和 any-gram 0.2.0，确认两者均能导入后执行高阶实训，并注入拟合、留一探针及删词评分故障，检查 `RuntimeError` 的传播。
+- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，优先使用预编译扩展。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。发布流程在 Linux x86-64 上安装构建出的 Python 3.12 wheel 和 any-gram 0.2.0，确认两者均能导入后执行高阶实训，并注入生长探测和剪枝评分回调故障，检查 `RuntimeError` 的传播。
 - **模板与导出。** 字符串对话模板使用 `jinja2`；Hugging Face 导出使用 `tokenizers`，适配器另需 `transformers`；SentencePiece 导出使用 `sentencepiece` 和 `protobuf`。指南示例和调用这些接口的测试都需要相应依赖，缺包会使脚本失败。
 - **外部文件。** [`_common.py`](_common.py) 默认在仓库的同级目录 `../tmp` 查找缓存。可在运行前把 `BYTEPIECE_WORK` 设为工作区的**绝对路径**，以便子进程切换目录后仍能找到文件。下表路径均相对于该工作区。
 
@@ -63,10 +63,10 @@ $$
 
 另将种子重设为 42，比较 1 线程、16 线程和 16 线程扁平批量的 ID 序列，要求逐项相等。分布检验和复现检验分别对应[完美采样](../docs/algorithm.md#4-完美采样)的路径概率与实现的随机数分配。
 
-**怎样确认高阶剪枝用了指定的模型？** `check_pruning_cache` 分别用 `order=2`、`order=6` 和 `order='inf'`（无穷阶）训练模型。它记录 `ag_score_delete_words_ex` 的实际调用。该样本每次训练都触发两轮，两轮均须有候选、阶数正确、`loo=1`、`options=int(trainer.cache)`，且返回码为 0。无穷阶在 C ABI 中记作 `0`。
+**怎样确认高阶剪枝用了指定的模型？** `check_pruning_cache` 分别用 `order=2`、`order=6` 和 `order='inf'` 训练，记录 `ag_bp_splits_v1` 的实际调用。该样本每次训练都触发两轮，两轮均须有候选、阶数正确、`cache=int(trainer.cache)`，且返回空指针。无穷阶在 C ABI 中记作 `0`。
 
 - 默认值与显式 `cache=True` 的模型逐字节相等。复用同一训练器并切换到 `False` 时，首轮候选数相同，本例的模型字节不同。
-- `ag_fit_trainer` 创建句柄，`ag_free` 释放句柄。高阶生长停止探测用 `ag_score_loo` 计算基座代价；剪枝用 `ag_score_delete_words_ex`，`options=0` 表示基座，`1` 启用文档前缀缓存。回调报告收益，剪枝器取 `-(left + right)` 得到拆分后减去拆分前的比特数。
+- `ag_bp_probe_v1`（7 个参数）输出基座留一总比特数。`ag_bp_splits_v1`（12 个参数）输出留一代价增量（拆分后减拆分前）。`check_scoring_errors` 分别注入错误串和非有限值，检查 `RuntimeError` 中的阶段名，以及回调报错时的原始信息。
 - 固定文档顺序，1 线程和 4 线程的无穷阶模型须逐字节相等。打乱文档后，一阶模型仍须逐字节相等；无穷阶用例要求两份词表的大小相差至多 10。
 
 ### 公开接口与集成
@@ -147,7 +147,7 @@ python benchmarks/eval_high_order.py --model model.bpk \
 | 问题 | 计算方法与读数 |
 | :--- | :--- |
 | 留出集有多容易预测？ | 每份词表只拟合一次 any-gram。默认阶数为 `1,3,6,inf`。用 `loo=-1` 比较基座（`bpb`）和开启文档前缀缓存（`bpb_cache`）的结果。设总预测代价为 $`L`$ 比特，NFC 文本共 $`B`$ 个 UTF-8 字节、$`T`$ 个 token。先跨域求和，再算 BPB $`=L/B`$ 和 B/Tok $`=B/T`$（`btok`）。 |
-| 拆掉哪个词片可能节省比特？ | `--audit` 从本次训练词流中实际出现的多字节普通词片出发，禁用自身，用词表中其余普通词片求总分最高的切分。跳过注册符号、空 ID 槽和无替代路径的词片，支持只有分数的词表。两种模式分别用 `delta_bits(order='inf', loo=1)` 估计增量。`negative_frac` 是增量为负的候选占比，各规则都相对原词流单独评估。 |
+| 拆掉哪个词片可能节省比特？ | `--audit` 从本次训练词流中实际出现的多字节普通词片出发，禁用自身，用词表中其余普通词片求总分最高的切分。跳过注册符号、空 ID 槽和无替代路径的词片，支持只有分数的词表。两种模式分别用 `delta_bits(splits, order='inf', cache=...)` 估计留一损失增量。`negative_frac` 是增量为负的候选占比，各规则都相对原词流单独评估。 |
 | 采样会移动多少边界？ | `--stability-docs N` 每个文件先取保留的前 N 篇，再筛选长度严格大于 50 个字符的文档，短篇占用名额。以 Viterbi 的内部边界集合 $`R`$ 为参照，跳过 $`R`$ 为空的文档。每篇采样 3 次（默认 `alpha=0.3`），对每次的边界集合 $`S`$ 计算 $`2\lvert R\cap S\rvert/(\lvert R\rvert+\lvert S\rvert)`$，按域取平均，得到 `boundary_f1`。 |
 
 **用小样本复核筛选顺序。** `test_audit_observed_splits` 中，训练词流出现了 `abc`，却没有单独出现 `ab`。审计只提出 `abc → ab + c`：候选须在训练词流中出现，替代词片只须在词表中。`test_stability_sample` 则先把 `é` 放入去重集合，再读入两种写法的 `é`、两篇 `b`、`c`、`d`，取前 2 篇得到 `b` 和 `c`。这是长度筛选前的结果。

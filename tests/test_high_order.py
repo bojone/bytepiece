@@ -197,13 +197,13 @@ def check_pruning_cache(docs):
     from any_gram._binding import get_lib
 
     lib = get_lib()
-    delete = lib.ag_score_delete_words_ex
+    delete = lib.ag_bp_splits_v1
     calls = []
 
     @ctypes.CFUNCTYPE(delete.restype, *delete.argtypes)
     def record(*args):
         status = delete(*args)
-        calls.append((args[7], args[8], args[9], args[-1], status))
+        calls.append((args[10], args[5], args[6], status))
         return status
 
     def train(trainer):
@@ -211,10 +211,10 @@ def check_pruning_cache(docs):
         tok = trainer.train(docs, workers=2, verbose=False)
         order = 0 if trainer.order == 'inf' else trainer.order
         assert len(calls) == 2 and all(n > 0 for n, *_ in calls), calls
-        assert all(row[1:] == (order, 1., int(trainer.cache), 0) for row in calls), calls
+        assert all(row[1:] == (order, int(trainer.cache), None) for row in calls), calls
         return tok.to_bytes(), calls[0][0]
 
-    with patch.object(lib, 'ag_score_delete_words_ex', record):
+    with patch.object(lib, 'ag_bp_splits_v1', record):
         for order in (2, 6, 'inf'):
             trainer = Trainer(500, order=order)
             assert trainer.cache is True
@@ -233,24 +233,28 @@ def check_scoring_errors(docs):
 
     lib = get_lib()
 
-    def invalid_gain(*args):
-        ctypes.cast(args[11], ctypes.POINTER(ctypes.c_double))[0] = float('nan')
-        return 0
+    error = ctypes.create_string_buffer(b'synthetic failure')
 
-    for name, failure, stage in [('ag_fit_trainer', lambda *args: None, 'growth'),
-                                 ('ag_score_loo', lambda *args: -1., 'growth'),
-                                 ('ag_score_loo', lambda *args: float('nan'), 'growth'),
-                                 ('ag_fit_trainer', lambda *args: None, 'pruning'),
-                                 ('ag_score_delete_words_ex', lambda *args: -1, 'pruning'),
-                                 ('ag_score_delete_words_ex', invalid_gain, 'pruning')]:
+    def failed(*args):
+        return ctypes.addressof(error)
+
+    def invalid(*args):
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_double))[0] = float('nan')
+
+    for name, failure, stage in [('ag_bp_probe_v1', failed, 'growth'),
+                                 ('ag_bp_probe_v1', invalid, 'growth'),
+                                 ('ag_bp_splits_v1', failed, 'pruning'),
+                                 ('ag_bp_splits_v1', invalid, 'pruning')]:
         fn = getattr(lib, name)
-        callback = ctypes.CFUNCTYPE(fn.restype, *fn.argtypes)(failure)
+        callback = ctypes.CFUNCTYPE(ctypes.c_void_p, *fn.argtypes)(failure)
         limits = dict(min_compression=1.) if stage == 'growth' else dict(max_vocab_size=400)
         with patch.object(lib, name, callback):
             try:
                 Trainer(order=6, **limits).train(docs, workers=2, verbose=False)
             except RuntimeError as e:
                 assert 'any-gram' in str(e) and stage in str(e), e
+                if failure is failed:
+                    assert 'synthetic failure' in str(e), e
             else:
                 raise AssertionError(f'{name} failure ignored during {stage}')
     print('PASS 3c. failed any-gram fits, probes and deletion scores raise RuntimeError')
@@ -358,7 +362,7 @@ def test_high_order_training():
                                                                                verbose=False)
     assert 256 + 3 <= t_zh.vocab_size <= 320
     # Verify invalid anygram_config and streaming exception propagation.
-    for index, value in ((3, 1), (3, -1), (0, 0), (1, 0), (2, 0), (4, 0)):
+    for index, value in ((2, 1), (2, -1), (0, 0), (1, 0)):
         bad_cfg = ag_cfg[:index] + (value,) + ag_cfg[index + 1:]
         try:
             _core.train(['hello world'] * 5, [300], anygram_config=bad_cfg)
@@ -367,7 +371,7 @@ def test_high_order_training():
             pass
     try:
         _core.train(docs, [400], anygram_config=ag_cfg[:-1])
-        raise AssertionError('should reject the old five-field callback layout')
+        raise AssertionError('should reject the truncated callback layout')
     except TypeError:
         pass
 

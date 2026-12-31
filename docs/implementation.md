@@ -291,24 +291,24 @@ $$
 
 #### 2.4.4 高阶：从替代切分到 C 回调
 
-`order` 取大于 1 的整数或 `'inf'` 时，[`Trainer._build_anygram_config`](../bytepiece/trainer.py) 检查 any-gram 版本并取得四个原生函数指针。`AnyGramConfig::train` 把当前的 `tokens` 和 `lens` 传给 `ag_fit_trainer`。模型句柄离开作用域时调用 `ag_free`。评分接口用 `0` 表示无穷阶。
+`order` 取大于 1 的整数或 `'inf'` 时，[`Trainer._build_anygram_config`](../bytepiece/trainer.py) 要求 `any-gram>=0.2.0` 并查找两个原生回调。导入失败抛出 `ImportError`，版本过低或缺少符号抛出 `RuntimeError`。传给 C++ 的配置为 `(probe, splits, order, cache)`，无穷阶记作 `0`。
 
-**探针与剪枝。** `Pruner::probe` 调用 `ag_score_loo`，以 `loo=1` 测量指定阶数的基座留一总比特数。`Pruner::anygram_prune` 调用 `ag_score_delete_words_ex`，也传入 `loo=1`。末参数 `options` 由 `Trainer.cache` 决定：`1` 启用文档前缀缓存（默认），`0` 只用基座。留一时全局计数扣除当前篇，缓存仍可使用该篇已读前缀，先预测、后更新，换篇时清空。
+**探针与剪枝。** 两个回调各自拟合当前词流，按篇留一，返回时释放模型。`Pruner::probe` 用 `ag_bp_probe_v1`（7 个参数）测量指定阶数的基座总比特数。`Pruner::anygram_prune` 通过 `ag_bp_splits_v1`（12 个参数）评分。`Trainer.cache` 决定第 7 个参数：`1` 启用文档前缀缓存（默认），`0` 只用基座。留一时全局计数扣除当前篇，缓存仍可使用该篇已读前缀，先预测、后更新，换篇时清空。
 
 **每轮怎样传递数据？** 高阶评分至多两轮。
 
 1. `encode_stream` 用当前词表重新切分训练语料，同时统计词频。`apply_counts` 为单字节保留至少一次计数。`refresh_scores` 在本轮 Trie 上刷新一阶分数。
 2. `SplitBatch` 并行计算有出现记录的多字节词片的替代切分，再按 ID 打包。候选 `i` 的源 ID 为 `words[i]`，子词为 `pieces[offsets[i]:offsets[i+1]]`。同一批的每条规则都从相同的原始 token 流出发。
-3. 回调按候选顺序返回词频 `counts[i]` 和收益 `left[i] + right[i]`。`AnyGramConfig::deletions` 将收益转成 `loss`，按 `words[i]` 写回。若每次拆成 $`k`$ 段、共出现 $`c`$ 次，则 `extra_tokens` 为 $`(k-1)c`$。
+3. `AnyGramConfig::deletions` 将回调写出的 `delta[i]` 直接用作 `w = words[i]` 的 `loss`，复用本轮 `encode_stream` 统计的 `counts[w]`。拆成 $`k`$ 段时，`extra_tokens = (k - 1) * counts[w]`。
 4. 零频多字节词片先抵扣删除名额。`solve_prune` 选出其余待删词片。若末轮有删除，再扫一次语料刷新词频。最后移除未用词片，并用不带留一修正的 `unigram_prune` 清理低频项和死词。
 
-高阶训练中，模型拟合失败、留一探针返回负值、删词回调报错或评分出现非有限值时，训练立即停止，向 Python 抛出标明阶段的 `RuntimeError`。语料读取异常原样传回。
+两个回调成功时返回空指针，失败时返回线程局部错误串。BytePiece 在同一线程恢复 GIL 后抛出 `RuntimeError`，保留 `growth` 或 `pruning` 阶段名和原始错误信息。探针总分为负或评分非有限时也会中止训练并报告阶段。语料读取异常原样传回。
 
-**为什么取负号？** C 接口约定两项之和是原代价减新代价。any-gram 0.2.0 的 `delta_bits()` 适配层把总收益写入 `left`，将 `right` 置零。BytePiece 取 `-(left[i] + right[i])`，还原为新代价减原代价，与 Python 的 `delta_bits()` 同号。例如，拆分预计节省 3 bit，回调返回的收益为 3，`loss` 为 −3。
+**怎样解读正负号？** `delta[i]` 与 Python 的 `delta_bits()` 同号，表示拆分后减拆分前的比特数。例如，预计节省 3 bit 时，`loss` 为 −3。
 
-**近似在哪里？** `ag_score_delete_words_ex` 使用 `exact=False`。有限阶（`order >= 2`）沿用本轮模型的门控。无论是否开启缓存，符合条件的多条拆分规则都可像无穷阶一样共享原语料扫描，快速估计各自的代价增量。快速路径局部重算替换块和受影响的后续位置，估计窗口外的影响。其他文档的改写也可能改变当前篇使用的全局计数。
+**近似在哪里？** `ag_bp_splits_v1` 使用 `exact=False`，从二阶到无穷阶都沿用本轮模型的门控。无论是否开启缓存，符合条件的多条拆分规则都可共享原语料扫描，快速估计各自的代价增量。快速路径局部重算替换块和受影响的后续位置，估计窗口外的影响。其他文档的改写也可能改变当前篇使用的全局计数。
 
-**怎样复核有限阶估计？** 未走快速路径或需要复核的有限阶规则按原门控完整重计。也可以在同一模型上保持阶数、`loo=1` 和缓存设置，每次只向 any-gram 的 `delta_bits()` 传入一条有效规则。此时 `exact=False` 给出固定门控下的精确增量，可能与批量估计不同。`exact=True` 还会重新校准门控。详见[算法原理 §3.4](algorithm.md#34-高阶-prune上下文中的拆分代价) 和 [any-gram 的替换微扰](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)。
+**怎样复核有限阶估计？** 未走快速路径或需要复核的有限阶规则按原门控完整重计。也可以在同一模型上保持阶数和缓存设置，每次只向 any-gram 的 `delta_bits()` 传入一条有效规则。此时 `exact=False` 给出固定门控下的精确增量，可能与批量估计不同。`exact=True` 还会重新校准门控。详见[算法原理 §3.4](algorithm.md#34-高阶-prune上下文中的拆分代价) 和 [any-gram 的替换微扰](https://github.com/bojone/any-gram/blob/main/docs/perturbation.md)。
 
 #### 2.4.5 两条路径怎样检查整组预算？
 

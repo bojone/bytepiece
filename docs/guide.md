@@ -145,7 +145,7 @@ print(tokenizer.special_tokens['<|im_start|>'])  # 3（固定紧接在 <pad>/<bo
 
 ### 2.4 选择剪枝阶数与训练预算
 
-默认的 `order=1` 根据词片在各篇文档中的频数评分。若要考虑上下文，可用 `pip install -U "bytepiece[high-order]"` 安装 `any-gram>=0.2.0`，或在源码目录运行 `pip install ".[high-order]"`。在 Linux 或 macOS 上首次使用时，any-gram 会调用本机的 C++17 编译器构建内核。
+默认的 `order=1` 根据词片在各篇文档中的频数评分。若要考虑上下文，可用 `pip install -U "bytepiece[high-order]"` 安装 `any-gram>=0.2.0`，或在源码目录运行 `pip install ".[high-order]"`。Linux、Windows 和 macOS 上，安装匹配的 any-gram 预编译包即可使用；从源码构建需要 C++17 编译器。
 
 高阶剪枝时，有限阶基座最多参考前 $`n-1`$ 个 token；`order='inf'` 使用无穷阶基座，考虑所有匹配的上下文后缀。文档级留一评分从基座的统计量中扣除当前文档。默认的 `cache=True` 还利用本篇已读前缀中的词频和后缀匹配结果。文档前缀缓存在每次预测后更新，换篇时清空。设为 `cache=False` 时，只用基座评分。
 
