@@ -1976,7 +1976,7 @@ struct ByteCounts {
 // One ranking for the initial byte matrix and all later sparse pair tables.
 struct MergeRanking {
     struct Pair { double gain; uint64_t count; uint32_t u, v; };
-    using Pairs = std::vector<Pair>;
+    using Pairs = BigVec<Pair>;
     const PieceCounts& vocab;
     double total;
     std::unordered_set<std::string>& tried;
@@ -3144,7 +3144,7 @@ static bool convert_arg(PyObject* obj, void* dst, char type) {
         *static_cast<bool*>(dst) = v != 0;
         return true;
     }
-    case 'i': return set_number<long>(obj, dst, PyLong_AsLong);
+    case 'i': return set_number<int64_t>(obj, dst, PyLong_AsLongLong);
     case 'd': return set_number<double>(obj, dst, PyFloat_AsDouble);
     case 'u': return set_number<uint64_t>(obj, dst, PyLong_AsUnsignedLongLong);
     default: *static_cast<PyObject**>(dst) = obj; return true;
@@ -3276,7 +3276,7 @@ static bool fill_special_mask(const TokenizerCore* core, PyObject* obj, std::vec
 struct ParsedEncodeArgs {
     EncodeParams params;
     bool iter = false;
-    long num_threads = -1;
+    int64_t num_threads = -1;
     std::vector<uint8_t> allowed_mask, disallowed_mask;
 
     bool parse(const TokenizerCore* core, bool is_batch, bool is_tokenize, const Call& c) {
@@ -3453,7 +3453,7 @@ static PyObject* py_encode(PyTokenizer* self, PyObject* const* args, Py_ssize_t 
         Py_CLEAR(seq.p);
 
         const size_t limit = default_threads();
-        const size_t requested = pa.num_threads <= 0 ? limit : std::min(limit, size_t(pa.num_threads));
+        const size_t requested = pa.num_threads <= 0 ? limit : std::min<uint64_t>(limit, pa.num_threads);
         const int threads = int(std::min({requested, n, total_bytes / 16384 + 1}));
         thread_local std::vector<EncodedText> rows;
         if (rows.size() < n) rows.resize(n);
@@ -3681,7 +3681,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     if (nargs < 2) return py_err(PyExc_TypeError, "train(texts, max_vocab_sizes, ...) required");
     PyObject* texts = args[0];
     uint64_t max_len = 36, cache_mb = 4096, isolate_digits = 0;
-    long workers = 1;
+    int64_t workers = 1;
     bool ensure_unicode = true, verbose = false;
     PyObject* ag_obj = nullptr;
     PyObject* mc_obj = nullptr;
@@ -3721,7 +3721,7 @@ static PyObject* py_train(PyObject*, PyObject* const* args, Py_ssize_t nargs, Py
     TrainingPlan plan(sizes, min_comps, ensure_unicode, verbose);
     if (plan.goal() > kMaxPackedVocab)
         return py_err(PyExc_ValueError, "target vocab size exceeds 2^20 packed limit");
-    const int n_workers = int(std::clamp(workers, 1L, 64L));
+    const int n_workers = int(std::clamp<int64_t>(workers, 1, 64));
     if (!plan.train(texts, isolate_digits, n_workers, size_t(cache_mb) << 20, size_t(max_len), ag))
         return nullptr;
     return pack_piece_lists(plan.results);
@@ -3765,7 +3765,7 @@ static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t n
     if (nargs < 1) return py_err(PyExc_TypeError, "unigram_prune(pieces, max_vocab_sizes=None, ...) required");
     PyObject* sizes_obj = nullptr;
     uint64_t max_len = UINT64_MAX;
-    long workers = 1;
+    int64_t workers = 1;
     if (!parse_args({args, nargs, kwnames}, {{"max_vocab_sizes", &sizes_obj, 'O'},
                                             {"max_piece_length", &max_len, 'u'},
                                             {"workers", &workers, 'i'}}, 1)) return nullptr;
@@ -3778,7 +3778,7 @@ static PyObject* py_unigram_prune(PyObject*, PyObject* const* args, Py_ssize_t n
     else if (!parse_int64_list(sizes_obj, sizes)) return nullptr;
     auto finals = [&]() {
         AllowThreads gil;
-        return prune_counts(std::move(pieces), sizes, eff_max_len, int(std::clamp(workers, 1L, 64L)));
+        return prune_counts(std::move(pieces), sizes, eff_max_len, int(std::clamp<int64_t>(workers, 1, 64)));
     }();
     if (drop_only) {
         return vec_to_list(finals[0], [](const auto& kv) {

@@ -344,7 +344,7 @@ With 900 MB of training data, `∞` scores best in Base ∞ and `∞ + Cache` in
 <details>
 <summary>900 MB: split scoring by round and the compression constraint</summary>
 
-All four higher-order runs scored 96,890 split rules in round one. Each run then re-encoded the corpus with its remaining vocabulary, changing the candidate count for round two. The table below times only `ag_score_delete_words_ex`. The training times above also include fitting, re-encoding and piece selection.
+All four higher-order runs scored 96,890 split rules in round one. Each run then re-encoded the corpus with its remaining vocabulary, changing the candidate count for round two. The table below reports split scoring alone. These runs timed fitting and scoring separately. The training times above include fitting, re-encoding and piece selection. The current `ag_bp_splits_v1` callback fits and scores in one call, so its full duration is not directly comparable to the times below.
 
 | Pruning | Round 1 candidates | Round 1 (s) | Round 2 candidates | Round 2 (s) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -441,7 +441,7 @@ On 900 MB, base and cached pruning took 152.76 and 165.42 s and peaked at 8.32 a
 
 At 900 MB, that vocabulary scores **1.165945** cached BPB-∞. The **1.166264** here uses the 30,204-entry vocabulary from BytePiece 1.0.2 with cached pruning. The two models predict different token sequences on the same held-out text.
 
-**Split scoring time on 900 MB.** With a cap of 64,000, all three higher-order runs start with the same token stream and candidates. The pieces retained in round one determine the inputs to round two, so changes in the token stream also affect timing. The table times only calls to `ag_score_delete_words` (0.1.3) or `ag_score_delete_words_ex` (0.2.0). Fitting, re-tokenization and vocabulary selection are timed separately.
+**Split scoring time on 900 MB.** With a cap of 64,000, all three higher-order runs start with the same token stream and candidates. The pieces retained in round one determine the inputs to round two, so changes in the token stream also affect timing. The table reports only the split scoring times recorded for each version. Those measurements timed fitting, re-tokenization and vocabulary selection separately. The current `ag_bp_splits_v1` callback also includes fitting.
 
 | Pruning | Round 1 candidates | Round 1 (s) | Round 2 candidates | Round 2 (s) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -470,7 +470,7 @@ Re-encoding the training set with each exported vocabulary confirmed that all th
 The [per-vocabulary CSV](assets/pruning_comparison.csv) records settings, times, peak memory, candidate counts, `.bpk` SHA-256 digests, training and held-out token counts, BPB at orders 1, 3, 6 and ∞ with each evaluator, and BPB at unbounded order by domain for all 17 runs.
 
 - `prune_cache` is a training option. The prefixes `ag013`, `ag020` and `ag020_cache` identify evaluators.
-- `round1_delta_s` and `round2_delta_s` give split scoring times for the two rounds. They are empty for unigram pruning, which uses neither higher-order scoring interface.
+- `round1_delta_s` and `round2_delta_s` give split scoring times for the two rounds, excluding fitting. Both fields are empty for unigram pruning.
 - `eval_bytes / eval_tokens` gives held-out B/Tok.
 
 </details>

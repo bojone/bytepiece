@@ -85,6 +85,10 @@ def test_build_items_and_basic_train():
 
     t_mixed = Tokenizer({'你好': 10, b'hello': 20})
     assert t_mixed.decode(t_mixed.encode('你好hello')) == '你好hello'
+    limit = 2**32 - 1
+    assert t_mixed.encode_batch(['你好'], num_threads=limit) == [t_mixed.encode('你好')]
+    assert _core.train([], [], workers=limit) == []
+    assert _core.unigram_prune({}, [], workers=limit) == []
     try:
         Tokenizer([(b'a', 5), (b'ab', 2)])
         raise AssertionError('expected ValueError for list pieces')

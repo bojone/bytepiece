@@ -2,6 +2,24 @@
 
 # Changelog
 
+## [1.0.3] - In Development
+
+The changes below are on `main` and have not been released yet. Published benchmark tables remain anchored to [1.0.2](https://github.com/bojone/bytepiece/tree/v1.0.2).
+
+### Training memory and platform compatibility
+
+- **Pair-table allocation.** Switched `MergeRanking::Pairs` to the existing `BigVec` allocator to reclaim large Grow sorting buffers retained in per-thread allocators, lowering higher-order training peak memory with bit-identical exported models.
+- **Integer width handling.** Parsed integer arguments and thread counts as `int64_t` (`PyLong_AsLongLong`) before clamping, fixing Windows LLP64 width differences.
+
+### Higher-order dependency contract
+
+- **Version and symbol validation.** Tightened `Trainer._build_anygram_config` version parsing for `any-gram>=0.2.0`, rejecting missing or non-release version strings and missing native callback symbols; added C++ `static_assert` signature checks and probe/pruning fault-propagation tests.
+
+### Packaging, tests and documentation checks
+
+- **Tiered CI.** Split workflows across pull-request sdist tests, three-platform CPython 3.12 wheel checks on `main`, full five-platform 42-wheel matrices plus Linux Python 3.8 source-install tests on manual runs and version tags, and tag-only PyPI publishing.
+- **Benchmark verification.** Clarified historical split-scoring timings versus the combined `ag_bp_splits_v1` callback in the benchmark docs; extended `tests/test_docs.py` to check bilingual table parity, CSV recomputation, cross-table model digests and pruning-chart labels.
+
 ## [1.0.2] - 2026-12-31
 
 ### Upgrading from 1.0.1

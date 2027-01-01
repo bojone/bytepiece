@@ -1,76 +1,45 @@
 name: Build Wheels
 
 on:
+  pull_request:
   push:
-    tags:
-      - 'v*'
-  release:
-    types:
-      - published
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  CIBW_TEST_REQUIRES: jinja2 any-gram==0.2.0
+  CIBW_TEST_COMMAND: >-
+    python -IB -c "import any_gram._core, bytepiece._core, pickle;
+    from importlib.metadata import version; assert bytepiece.__version__ == version('bytepiece');
+    t = bytepiece.Tokenizer(); assert pickle.loads(pickle.dumps(t)).decode(t.encode('hello 世界')) == 'hello 世界'"
+    && python -IB tests/run_all.py test_audit_round2.py test_high_order.py
+
 jobs:
-  build_wheels:
-    name: Build wheels on ${{ matrix.os }} (${{ matrix.archs }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            archs: x86_64
-          - os: ubuntu-24.04-arm
-            archs: aarch64
-          - os: windows-latest
-            archs: AMD64
-          - os: macos-15-intel
-            archs: x86_64
-          - os: macos-latest
-            archs: arm64
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install cibuildwheel
-        run: python -m pip install cibuildwheel==4.3.5
-
-      - name: Build wheels
-        shell: bash
-        run: |
-          python -m cibuildwheel --output-dir wheelhouse > cibw.log 2>&1 || {
-            cat cibw.log
-            python -c "import pathlib, re; lines = pathlib.Path('cibw.log').read_text(errors='replace').splitlines(); hits = [l[:300] for l in lines if re.search(r'^ERROR:|^FAIL:|error C|error:|\w+Error:|Permission denied|fatal error', l) and 'cibuildwheel: Command' not in l]; out = ' | '.join(hits[-25:] + ['--- TAIL ---'] + [l[:200] for l in lines[-12:]]); print('::error::' + out[:5800])"
-            exit 1
-          }
-          cat cibw.log
-        env:
-          CIBW_BUILD: 'cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*'
-          CIBW_SKIP: '*-win32 *-manylinux_i686 *-musllinux_i686'
-          CIBW_ARCHS: ${{ matrix.archs }}
-          CIBW_ENVIRONMENT_MACOS: 'MACOSX_DEPLOYMENT_TARGET=11.0'
-          CIBW_TEST_REQUIRES: 'jinja2 any-gram==0.2.0'
-          CIBW_TEST_COMMAND: >-
-            python -c "import bytepiece, pickle; t = bytepiece.Tokenizer(); assert pickle.loads(pickle.dumps(t)).decode(t.encode('hello 世界')) == 'hello 世界'"
-            && python {project}/tests/run_all.py test_docs.py test_audit_round2.py test_high_order.py
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-${{ matrix.os }}-${{ matrix.archs }}
-          path: ./wheelhouse/*.whl
-          if-no-files-found: error
-
   build_sdist:
-    name: Build source distribution
-    runs-on: ubuntu-latest
+    name: Core checks and source distribution
+    runs-on: ubuntu-24.04
+    outputs:
+      full: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Check documentation and native core
+        run: |
+          python -B tests/test_docs.py
+          read -ra includes <<< "$(python3-config --includes)"
+          read -ra ldflags <<< "$(python3-config --embed --ldflags)"
+          g++ -std=c++17 -O2 -pthread "${includes[@]}" tests/test_core.cpp -o test_core "${ldflags[@]}" \
+            -Wl,-rpath,"$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
+          ./test_core
       - name: Build and check sdist
         run: |
           python -m pip install build twine
@@ -79,24 +48,97 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test -f "dist/bytepiece-${GITHUB_REF_NAME#v}.tar.gz"
           fi
-      - uses: actions/upload-artifact@v4
+      - name: Test local installation
+        if: github.event_name == 'pull_request'
+        run: |
+          python -m pip install dist/*.tar.gz ${{ env.CIBW_TEST_REQUIRES }}
+          ${{ env.CIBW_TEST_COMMAND }}
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
         with:
-          name: sdist
+          name: dist-sdist
           path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build_wheels:
+    name: Build and test on ${{ matrix.os }}
+    needs: build_sdist
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15-intel]
+        include: >-
+          ${{ fromJSON(needs.build_sdist.outputs.full == 'true' &&
+          '[{"os":"ubuntu-24.04-arm"},{"os":"macos-latest"}]' || '[]') }}
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-sdist
+          path: dist
+      - run: python -m pip install cibuildwheel==4.3.5
+      - name: Build wheels and test installed packages
+        id: cibw
+        shell: bash
+        run: python -m cibuildwheel dist/*.tar.gz --output-dir dist 2>&1 | tee cibw.log
+        env:
+          CIBW_BUILD: >-
+            ${{ needs.build_sdist.outputs.full == 'true' &&
+            'cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*' ||
+            'cp312-manylinux_* cp312-win_* cp312-macosx_*' }}
+          CIBW_ARCHS: native
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0
+          CIBW_TEST_SOURCES: tests benchmarks
+      - name: Annotate compiler and test failures
+        if: failure() && steps.cibw.outcome == 'failure'
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+          lines = Path('cibw.log').read_text(errors='replace').splitlines()
+          error = re.compile(r'^ERROR:|^FAIL:|error C|error:|\w+Error:|Permission denied|fatal error')
+          hits = [s[:300] for s in lines if error.search(s) and 'cibuildwheel: Command' not in s]
+          message = ' | '.join(hits[-25:] + ['--- TAIL ---'] + [s[:200] for s in lines[-12:]])
+          print('::error::' + message[:5800].replace('%', '%25'))
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Linux' && needs.build_sdist.outputs.full == 'true'
+        with:
+          python-version: '3.8'
+      - name: Test the source distribution on Python 3.8
+        if: runner.os == 'Linux' && needs.build_sdist.outputs.full == 'true'
+        run: |
+          python -m pip install dist/*.tar.gz ${{ env.CIBW_TEST_REQUIRES }}
+          tar -xf dist/*.tar.gz --strip-components=1 --wildcards '*/tests/*' '*/benchmarks/*'
+          ${{ env.CIBW_TEST_COMMAND }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/*.whl
           if-no-files-found: error
 
   publish_pypi:
     name: Publish to PyPI
-    needs: [build_wheels, build_sdist]
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build_sdist, build_wheels]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
+          pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Check release artifacts
+        run: |
+          prefix="dist/bytepiece-${GITHUB_REF_NAME#v}"
+          test -f "$prefix.tar.gz"
+          wheels=("$prefix"-*.whl)
+          test "${#wheels[@]}" -eq 42
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true

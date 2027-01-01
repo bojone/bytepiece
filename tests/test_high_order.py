@@ -203,13 +203,23 @@ def check_pruning_cache(docs):
     from any_gram._binding import get_lib
 
     lib = get_lib()
-    delete = lib.ag_bp_splits_v1
+    probe, splits = lib.ag_bp_probe_v1, lib.ag_bp_splits_v1
     calls = []
 
-    @ctypes.CFUNCTYPE(delete.restype, *delete.argtypes)
+    @ctypes.CFUNCTYPE(probe.restype, *probe.argtypes)
+    def record_probe(*args):
+        status = probe(*args)
+        calls.append((args[2], args[4], args[5], status))
+        return status
+
+    with patch.object(lib, 'ag_bp_probe_v1', record_probe):
+        Trainer(min_compression=1., order=6).train(docs, workers=2, verbose=False)
+    assert calls and all(row == (len(docs), 2, 6, None) for row in calls), calls
+
+    @ctypes.CFUNCTYPE(splits.restype, *splits.argtypes)
     def record(*args):
-        status = delete(*args)
-        calls.append((args[10], args[5], args[6], status))
+        status = splits(*args)
+        calls.append((args[10], args[2], args[4], args[5], args[6], status))
         return status
 
     def train(trainer):
@@ -217,7 +227,8 @@ def check_pruning_cache(docs):
         tok = trainer.train(docs, workers=2, verbose=False)
         order = 0 if trainer.order == 'inf' else trainer.order
         assert len(calls) == 2 and all(n > 0 for n, *_ in calls), calls
-        assert all(row[1:] == (order, int(trainer.cache), None) for row in calls), calls
+        expected = len(docs), 2, order, int(trainer.cache), None
+        assert all(row[1:] == expected for row in calls), calls
         return tok.to_bytes(), calls[0][0]
 
     with patch.object(lib, 'ag_bp_splits_v1', record):
@@ -247,8 +258,12 @@ def check_scoring_errors(docs):
     def invalid(*args):
         ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_double))[0] = float('nan')
 
+    def negative(*args):
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_double))[0] = -1.
+
     for name, failure, stage in [('ag_bp_probe_v1', failed, 'growth'),
                                  ('ag_bp_probe_v1', invalid, 'growth'),
+                                 ('ag_bp_probe_v1', negative, 'growth'),
                                  ('ag_bp_splits_v1', failed, 'pruning'),
                                  ('ag_bp_splits_v1', invalid, 'pruning')]:
         fn = getattr(lib, name)
@@ -266,22 +281,50 @@ def check_scoring_errors(docs):
     print('PASS 3c. failed any-gram fits, probes and deletion scores raise RuntimeError')
 
 
+def check_anygram_dependency():
+    import any_gram
+    from any_gram import _binding
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    trainer = Trainer(400, order='inf')
+
+    def rejected(error=RuntimeError):
+        try:
+            trainer.train(['abc'], verbose=False)
+        except error as e:
+            assert 'any-gram>=0.2.0' in str(e), e
+        else:
+            raise AssertionError('accepted incompatible any-gram')
+
+    with patch.dict('sys.modules', any_gram=None):
+        rejected(ImportError)
+    lib = _binding.get_lib()
+    with patch.object(_binding, 'get_lib') as load:
+        for version in ('0.1.3', '0.2.0rc1', '0.2.0.dev1', '0.1+local.2.0', None,
+                        '0.2.0.postbad', '0.2.0+', '0.2.0+cpu+test'):
+            with patch.object(any_gram, '__version__', version):
+                rejected()
+        with patch.object(any_gram, '__version__'):
+            del any_gram.__version__
+            rejected()
+        load.assert_not_called()
+        for name in ('ag_bp_probe_v1', 'ag_bp_splits_v1'):
+            load.return_value = SimpleNamespace(**{name: getattr(lib, name)})
+            rejected()
+    expected = trainer._build_anygram_config(0)
+    for version in ('0.2', '0.2.0+local', '0.2.0.post1', '0.2.0.post2+cpu.x64'):
+        with patch.object(any_gram, '__version__', version):
+            assert trainer._build_anygram_config(0) == expected
+    print('PASS 3a. missing package, incompatible version and missing v1 callbacks rejected')
+
+
 def test_high_order_training():
     if importlib.util.find_spec('any_gram') is None:
         print('SKIP 3. any-gram not installed')
         return
-    import any_gram
     docs = sample_corpus()
-    orig_ver = any_gram.__version__
-    try:
-        any_gram.__version__ = '0.1.3'
-        Trainer(max_vocab_size=400, order='inf').train(docs, workers=2, verbose=False)
-        raise AssertionError('should reject any-gram < 0.2.0')
-    except RuntimeError as e:
-        assert 'any-gram>=0.2.0' in str(e)
-    finally:
-        any_gram.__version__ = orig_ver
-    print('PASS 3a. outdated any-gram (<0.2.0) rejected with actionable error')
+    check_anygram_dependency()
     check_pruning_cache(docs[:120])
     check_scoring_errors(docs[:120])
     probes = [docs[0], docs[1], docs[2], '未登录词🙂\x00\xff test']

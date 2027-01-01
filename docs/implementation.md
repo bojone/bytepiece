@@ -291,7 +291,7 @@ $$
 
 #### 2.4.4 高阶：从替代切分到 C 回调
 
-`order` 取大于 1 的整数或 `'inf'` 时，[`Trainer._build_anygram_config`](../bytepiece/trainer.py) 要求 `any-gram>=0.2.0` 并查找两个原生回调。导入失败抛出 `ImportError`，版本过低或缺少符号抛出 `RuntimeError`。传给 C++ 的配置为 `(probe, splits, order, cache)`，无穷阶记作 `0`。
+`order` 取大于 1 的整数或 `'inf'` 时，[`Trainer._build_anygram_config`](../bytepiece/trainer.py) 要求 `any-gram>=0.2.0` 并查找两个原生回调。导入失败抛出 `ImportError`；缺少版本号、版本过低或缺少任一回调符号时抛出 `RuntimeError`。传给 C++ 的配置为 `(probe, splits, order, cache)`，无穷阶记作 `0`。
 
 **探针与剪枝。** 两个回调各自拟合当前词流，按篇留一，返回时释放模型。`Pruner::probe` 用 `ag_bp_probe_v1`（7 个参数）测量指定阶数的基座总比特数。`Pruner::anygram_prune` 通过 `ag_bp_splits_v1`（12 个参数）评分。`Trainer.cache` 决定第 7 个参数：`1` 启用文档前缀缓存（默认），`0` 只用基座。留一时全局计数扣除当前篇，缓存仍可使用该篇已读前缀，先预测、后更新，换篇时清空。
 

@@ -22,7 +22,8 @@ python tests/run_all.py test_full_api.py
 
 ### 哪些条件影响覆盖？
 
-- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，优先使用预编译扩展。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。发布流程按 CPython 3.9–3.14 为各平台（含 manylinux 与 musllinux）构建 wheel，每次构建后在隔离环境中随 Jinja2 一并安装 any-gram 0.2.0，执行高阶实训，并注入生长探测和剪枝评分回调故障，检查 `RuntimeError` 的传播（Python 3.8 未构建预编译包，从源码安装）。
+- **高阶训练。** `.[high-order]` 安装 `any-gram>=0.2.0`，优先使用预编译扩展。找不到 `any_gram` 时，`test_high_order.py` 仍检查参数、一阶训练、审计候选和稳定性取样，随后跳过高阶实训。指南示例直接调用高阶训练，需要安装该依赖。[构建工作流](https://github.com/bojone/bytepiece/actions/workflows/build_wheels.yml)在隔离环境中安装 Jinja2 和 any-gram 0.2.0，运行高阶训练并向生长探针与剪枝回调注入故障，检查 `RuntimeError` 的传播。
+- **平台与版本。** 拉取请求在 Linux 上从源码包安装并测试。推送到 `main` 时，在 Linux、Windows 和 macOS 上用 CPython 3.12 检查 wheel。手动运行或推送 `vX.Y.Z` 标签时，从同一份源码包为 CPython 3.9–3.14 构建并测试 42 个 wheel：Linux x86-64 和 ARM64 各含 manylinux 与 musllinux，另有 Windows x64、macOS Intel 和 Apple Silicon。两种 Linux 架构还用 Python 3.8 测试源码安装。推送与包版本相符的标签且全部检查通过后，工作流将 wheel 和源码包发布到 PyPI。
 - **模板与导出。** 字符串对话模板使用 `jinja2`；Hugging Face 导出使用 `tokenizers`，适配器另需 `transformers`；SentencePiece 导出使用 `sentencepiece` 和 `protobuf`。指南示例和调用这些接口的测试都需要相应依赖，缺包会使脚本失败。
 - **外部文件。** [`_common.py`](_common.py) 默认在仓库的同级目录 `../tmp` 查找缓存。可在运行前把 `BYTEPIECE_WORK` 设为工作区的**绝对路径**，以便子进程切换目录后仍能找到文件。下表路径均相对于该工作区。
 
@@ -41,7 +42,7 @@ python tests/run_all.py test_full_api.py
 
 | 脚本 | 如何核对 |
 | :--- | :--- |
-| [`test_docs.py`](test_docs.py) | 用正反例自测检查器，再检查公式标记、链接和锚点。中英文的独立公式、表格尺寸和标题数须对应；`_core.cpp` 的目录、章节、入口与两份实现篇的阅读顺序须一致。 |
+| [`test_docs.py`](test_docs.py) | 用正反例自测检查器，再检查公式标记、链接和锚点。中英文的独立公式、表格尺寸、标题数和基准表格数字须对应。从 CSV 复算 B/Tok 和 BPB，核对 900 MB 的混合与分域评测表、两轮拆分评分耗时及剪枝对比图。两份 CSV 中的同一模型须具有相同摘要和训练配置。对照源码检查版本号、回调名和两份实现篇的章节顺序。 |
 | [`run_guide_examples.py`](run_guide_examples.py) | 按顺序提取两份指南中的所有 Python 代码块，每块在新的全局命名空间中执行。遇到异常时报告文件、块号和起始行。 |
 
 ### 训练与分词
@@ -63,10 +64,12 @@ $$
 
 另将种子重设为 42，比较 1 线程、16 线程和 16 线程扁平批量的 ID 序列，要求逐项相等。分布检验和复现检验分别对应[完美采样](../docs/algorithm.md#4-完美采样)的路径概率与实现的随机数分配。
 
-**怎样确认高阶剪枝用了指定的模型？** `check_pruning_cache` 分别用 `order=2`、`order=6` 和 `order='inf'` 训练，记录 `ag_bp_splits_v1` 的实际调用。该样本每次训练都触发两轮，两轮均须有候选、阶数正确、`cache=int(trainer.cache)`，且返回空指针。无穷阶在 C ABI 中记作 `0`。
+**怎样确认高阶剪枝用了指定的模型？** `check_anygram_dependency` 核对缺包、缺版本、版本过低或缺少任一回调时的异常。C++ 测试用 `static_assert` 核对两个 v1 函数指针的类型。
+
+`check_pruning_cache` 记录六阶生长探测和 `order=2`、`order=6`、`order='inf'` 的剪枝调用，核对文档数、线程数、阶数和成功时的空指针返回值。该样本的三种阶数均触发两轮剪枝，两轮均须有候选且 `cache=int(trainer.cache)`。无穷阶在 C ABI 中记作 `0`。
 
 - 默认值与显式 `cache=True` 的模型逐字节相等。复用同一训练器并切换到 `False` 时，首轮候选数相同，本例的模型字节不同。
-- `ag_bp_probe_v1`（7 个参数）输出基座留一总比特数。`ag_bp_splits_v1`（12 个参数）输出留一代价增量（拆分后减拆分前）。`check_scoring_errors` 分别注入错误串和非有限值，检查 `RuntimeError` 中的阶段名，以及回调报错时的原始信息。
+- `ag_bp_probe_v1`（7 个参数）输出基座留一总比特数。`ag_bp_splits_v1`（12 个参数）输出留一代价增量（拆分后减拆分前）。`check_scoring_errors` 分别注入错误串、非有限值和负的探针总分，检查 `RuntimeError` 中的阶段名，以及回调报错时的原始信息。
 - 固定文档顺序，1 线程和 4 线程的无穷阶模型须逐字节相等。打乱文档后，一阶模型仍须逐字节相等；无穷阶用例要求两份词表的大小相差至多 10。
 
 ### 公开接口与集成

@@ -22,7 +22,8 @@ When all scripts exit with status 0, the runner reports `ALL 12 TEST SUITES PASS
 
 ### What affects coverage?
 
-- **Higher-order training.** `.[high-order]` installs `any-gram>=0.2.0`, which prefers a prebuilt extension. If Python cannot find `any_gram`, `test_high_order.py` still checks arguments, unigram training, audit candidates and stability sampling, then skips higher-order training. The guide examples run higher-order training directly and require this dependency. The release workflow builds wheels for CPython 3.9–3.14 on every platform (including manylinux and musllinux) and, after each build, installs any-gram 0.2.0 with Jinja2 in an isolated environment, runs higher-order training and injects failures into the growth probe and pruning callbacks to verify `RuntimeError` propagation. (No wheel is built for Python 3.8; install from source there.)
+- **Higher-order training.** `.[high-order]` installs `any-gram>=0.2.0`, which prefers a prebuilt extension. If Python cannot find `any_gram`, `test_high_order.py` still checks arguments, unigram training, audit candidates and stability sampling, then skips higher-order training. The guide examples run higher-order training directly and require this dependency. The [build workflow](https://github.com/bojone/bytepiece/actions/workflows/build_wheels.yml) installs Jinja2 and any-gram 0.2.0 in an isolated environment, runs higher-order training and injects failures into the growth probe and pruning callbacks to verify `RuntimeError` propagation.
+- **Platforms and versions.** Pull requests install and test the source distribution on Linux. Pushes to `main` test wheels on Linux, Windows and macOS with CPython 3.12. Manual runs and `vX.Y.Z` tag pushes build and test 42 wheels from a single source distribution for CPython 3.9–3.14: manylinux and musllinux on both x86-64 and ARM64, Windows x64, and macOS on Intel and Apple Silicon. Both Linux architectures also test installation from source on Python 3.8. A tag push matching the package version publishes the wheels and source distribution to PyPI once all checks pass.
 - **Templates and export.** String chat templates use `jinja2`. Hugging Face export uses `tokenizers`, and the adapter also needs `transformers`. SentencePiece export uses `sentencepiece` and `protobuf`. Missing packages cause failures in the guide examples and tests that call these interfaces.
 - **External files.** [`_common.py`](_common.py) looks for cached files in `../tmp` alongside the repository by default. To use a different workspace, set `BYTEPIECE_WORK` to its **absolute path** before running the tests so subprocesses can find it after changing directories. All paths below are relative to that workspace.
 
@@ -41,7 +42,7 @@ The corpus checks branch on **whether the directory exists**. Once it exists, th
 
 | Script | How to verify the result |
 | :--- | :--- |
-| [`test_docs.py`](test_docs.py) | Test the checker on valid and invalid examples, then check math markup, links and anchors. The two languages must agree on display equations, table dimensions and heading counts. Check the `_core.cpp` contents, sections and entry points against the reading order in both implementation guides. |
+| [`test_docs.py`](test_docs.py) | Test the checker on valid and invalid examples, then check math markup, links and anchors. The two languages must agree on display equations, table dimensions, heading counts and benchmark table numbers. Recompute B/Tok and BPB from the CSVs and check the 900 MB mixed and per-domain tables, both rounds of split scoring times and the pruning chart. Match model hashes and training configurations across both CSVs. Check versions, callback names and the section order in both implementation guides against the source. |
 | [`run_guide_examples.py`](run_guide_examples.py) | Extract every Python block from both guides in order and run each with a fresh global namespace. On an exception, report the file, block number and starting line. |
 
 ### Training and tokenization
@@ -63,10 +64,12 @@ $$
 
 A separate check resets the seed to 42 and requires identical ID sequences for 1 thread, 16 threads and flat batches with 16 threads. The distribution check tests the path probabilities in [perfect sampling](../docs/algorithm_en.md#4-perfect-sampling). The reproducibility check tests how the implementation assigns random draws.
 
-**Did higher-order pruning use the requested model?** `check_pruning_cache` trains with `order=2`, `order=6` and `order='inf'` and records calls to `ag_bp_splits_v1`. This corpus triggers two rounds per run. Both must have candidates, the requested order, `cache=int(trainer.cache)` and a null return pointer. The C ABI uses `0` for unbounded order.
+**Did higher-order pruning use the requested model?** `check_anygram_dependency` checks the exceptions for a missing package, a missing or outdated version, or either missing callback. The C++ test checks both v1 function pointer types with `static_assert`.
+
+`check_pruning_cache` records the order-six growth probe and pruning calls with `order=2`, `order=6` and `order='inf'`. It checks document count, thread count, order and a null return pointer on success. All three orders trigger two pruning rounds on this corpus. Both rounds must have candidates and `cache=int(trainer.cache)`. The C ABI uses `0` for unbounded order.
 
 - The default and explicit `cache=True` must produce byte-identical models. Reusing the trainer with `False` gives the same first-round candidate count and different model bytes on this corpus.
-- `ag_bp_probe_v1` (7 arguments) outputs total base-model LOO bits. `ag_bp_splits_v1` (12 arguments) outputs LOO cost deltas (after minus before). `check_scoring_errors` injects error strings and nonfinite values and checks that `RuntimeError` identifies the stage and preserves the callback error text when supplied.
+- `ag_bp_probe_v1` (7 arguments) outputs total base-model LOO bits. `ag_bp_splits_v1` (12 arguments) outputs LOO cost deltas (after minus before). `check_scoring_errors` injects error strings, nonfinite values and a negative probe total, then checks that `RuntimeError` identifies the stage and preserves the callback error text when supplied.
 - With document order fixed, the unbounded-order models trained with 1 and 4 threads must match byte for byte. After shuffling the documents, the unigram models must still match byte for byte. At unbounded order, the two vocabulary sizes must differ by at most 10.
 
 ### API and integration

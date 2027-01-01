@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 
 from . import _core
@@ -137,14 +138,19 @@ class Trainer:
 
     def _build_anygram_config(self, order):
         import ctypes
-        msg = 'High-order training requires any-gram>=0.2.0: pip install -U "any-gram>=0.2.0"'
+        required = 'any-gram>=0.2.0'
+        msg = f'High-order training requires {required}: pip install -U "{required}"'
         try:
             import any_gram
             from any_gram._binding import get_lib
         except ImportError as e:
             raise ImportError(msg) from e
-        ver = tuple(int(x) for x in getattr(any_gram, '__version__', '').split('.') if x.isdigit())
-        if ver < (0, 2, 0):
+        version = getattr(any_gram, '__version__', None)
+        release = re.fullmatch(r'([0-9]+(?:\.[0-9]+)*)(?:\.post[0-9]+)?'
+                               r'(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?',
+                               version if isinstance(version, str) else '', re.ASCII | re.I)
+        minimum = tuple(map(int, required.partition('>=')[2].split('.')))
+        if not release or tuple(map(int, release[1].split('.'))) + (0, 0) < minimum:
             raise RuntimeError(msg)
         try:
             lib = get_lib()

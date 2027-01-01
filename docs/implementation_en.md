@@ -291,7 +291,7 @@ For external frequency tables, `Tokenizer(pieces, drop_dead=True)` uses the clea
 
 #### 2.4.4 Higher orders: from alternative splits to C callbacks
 
-For an integer `order` above 1 or `'inf'`, [`Trainer._build_anygram_config`](../bytepiece/trainer.py) requires `any-gram>=0.2.0` and looks up two native callbacks. An import failure raises `ImportError`; an older version or a missing symbol raises `RuntimeError`. C++ receives `(probe, splits, order, cache)`, with `0` for unbounded order.
+For an integer `order` above 1 or `'inf'`, [`Trainer._build_anygram_config`](../bytepiece/trainer.py) requires `any-gram>=0.2.0` and looks up two native callbacks. An import failure raises `ImportError`; a missing or outdated version or either missing callback symbol raises `RuntimeError`. C++ receives `(probe, splits, order, cache)`, with `0` for unbounded order.
 
 **Probing and pruning.** Each callback fits the current token stream, scores with document-level leave-one-out and releases the model on return. `Pruner::probe` uses `ag_bp_probe_v1` (7 arguments) to measure total base-model bits at the requested order. `Pruner::anygram_prune` scores splits through `ag_bp_splits_v1` (12 arguments). `Trainer.cache` sets argument 7: `1` enables the document-prefix cache by default; `0` uses only the base model. LOO excludes the current document from global counts. The cache can still use the prefix observed so far. It updates after each prediction and resets at document boundaries.
 

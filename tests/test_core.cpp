@@ -5,6 +5,12 @@
 
 using namespace bp;
 
+using ProbeV1 = const char* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int, uint32_t, double*);
+using SplitsV1 = const char* (*)(const uint32_t*, const uint32_t*, size_t, uint32_t, int, uint32_t, int,
+                                 const uint32_t*, const uint32_t*, const uint32_t*, size_t, double*);
+static_assert(std::is_same_v<AnyGramConfig::ProbeFn, ProbeV1>);
+static_assert(std::is_same_v<AnyGramConfig::SplitFn, SplitsV1>);
+
 static void check_thread_errors() {
     for (int failed : {0, 2}) {
         std::atomic<int> finished{0};

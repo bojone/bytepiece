@@ -7,10 +7,14 @@ Blogs:
 - https://kexue.fm/archives/9752
 """
 
+import csv
 import re
 import sys
 import tempfile
+from itertools import zip_longest
+from math import isclose
 from pathlib import Path
+from xml.etree import ElementTree
 
 REPO = Path(__file__).resolve().parents[1]
 SPAN_RE = re.compile(r'\$`[^`\n]+`\$|`[^`\n]+`')
@@ -287,6 +291,158 @@ def check_core_navigation(root):
     return errors
 
 
+def check_release(root):
+    errors = []
+    setup = (root / 'setup.py').read_text(encoding='utf-8')
+    version = re.search(r'''\bversion\s*=\s*['"]([^'"]+)''', setup)
+    requirement = re.search(r'any-gram>=[\d.]+', setup)
+    if not version or not requirement:
+        return ['setup.py: missing version or any-gram requirement']
+    version, requirement = version[1], requirement[0]
+    trainer = (root / 'bytepiece/trainer.py').read_text(encoding='utf-8')
+    callbacks = set(re.findall(r'lib\.(ag_\w+)', trainer))
+    if requirement not in trainer:
+        errors.append(f'bytepiece/trainer.py: expected {requirement}')
+    init = (root / 'bytepiece/__init__.py').read_text(encoding='utf-8')
+    if re.findall(r'''^__version__\s*=\s*['"]([^'"]+)''', init, re.M) != [version]:
+        errors.append(f'bytepiece/__init__.py: expected version {version}')
+    for suffix in ('.md', '_en.md'):
+        readme = (root / ('README' + suffix)).read_text(encoding='utf-8')
+        if f'PyPI-v{version}-' not in readme or requirement not in readme:
+            errors.append(f'README{suffix}: expected {version} and {requirement}')
+        changes = (root / ('docs/CHANGELOG' + suffix)).read_text(encoding='utf-8')
+        if re.findall(r'^## \[([^]]+)\](?!\s*-\s*(?:开发中|In Development)\b)', changes, re.M)[:1] != [version]:
+            errors.append(f'docs/CHANGELOG{suffix}: expected first release {version}')
+        for name in ('docs/implementation', 'docs/algorithm', 'docs/benchmarks', 'tests/README'):
+            text = (root / (name + suffix)).read_text(encoding='utf-8')
+            for fn in set(re.findall(r'`(ag_\w+)\b', text)) - callbacks:
+                errors.append(f'{name}{suffix}: unknown trainer callback {fn}')
+    return errors
+
+
+def check_benchmarks(root):
+    docs = root / 'docs'
+    errors = []
+
+    def rows(name):
+        lines = (docs / name).read_text(encoding='utf-8').splitlines()
+        return [tuple(c.strip(' *') for c in line.split('|')[1:-1])
+                for prev, line in zip(lines, lines[1:])
+                if prev.startswith('|') and line.startswith('|')]
+
+    def numbers(row):
+        def values(cell):
+            items = re.findall(r'[+−-]?\d+(?:[.,]\d+)*%?', cell)
+            return items if re.fullmatch(r'[\d.,/+−% -]+', cell) else sorted(items)
+        return [values(cell) for cell in row]
+
+    def records(name, expected):
+        with (docs / 'assets' / name).open(encoding='utf-8', newline='') as f:
+            data = list(csv.DictReader(f))
+        if len(data) != expected:
+            errors.append(f'{name}: expected {expected} rows, got {len(data)}')
+        return data
+
+    table, english = rows('benchmarks.md'), rows('benchmarks_en.md')
+    for cn, en in zip_longest(table, english, fillvalue=()):
+        if numbers(cn) != numbers(en):
+            errors.append(f'docs/benchmarks.md: table numbers differ from benchmarks_en.md: {cn} vs {en}')
+            break
+
+    columns = [f'{mode}_bpb_{order}' for mode in ('base', 'cache') for order in ('1', '6', 'inf')]
+    names = {
+        'bp1': 'BytePiece · 1', 'bp6': 'BytePiece · 6', 'bp6c': 'BytePiece · 6 + Cache',
+        'bpinf': 'BytePiece · ∞', 'bpinfc': 'BytePiece · ∞ + Cache',
+        'bp4': 'BytePiece · ∞, C = 4', 'bp4c': 'BytePiece · ∞ + Cache, C = 4',
+        'hf_bpe': 'HF BPE', 'hf_unigram': 'HF Unigram', 'o200k_base': 'tiktoken · `o200k_base`',
+    }
+    for key, label in (('sp_unigram', 'SP Unigram'), ('sp_bpe', 'SP BPE'), ('sp_bpe_raw', 'SP BPE Raw')):
+        names[key + '_default'] = label
+        names[key] = label + ' · 调优'
+    domains = ('zh', 'en', 'code')
+    data = {(r['tokenizer'], r['domain']): r for r in records('tokenizer_900m.csv', 64)}
+    if set(data) != {(name, d) for name in names for d in ('mix', *domains)}:
+        errors.append('tokenizer_900m.csv: expected one row per tokenizer and domain')
+        return errors
+    for (name, domain), row in data.items():
+        model = data[name, 'mix']
+        for field in ('library', 'version', 'model_sha256', 'vocab_size', 'train_tokens'):
+            if row[field] != model[field]:
+                errors.append(f'tokenizer_900m.csv: inconsistent {field} for {name}, {domain}')
+        corpus = data['bp1', domain]
+        for field in ('train_text_sha256', 'train_docs', 'train_bytes', 'eval_text_sha256', 'eval_docs', 'eval_bytes'):
+            if row[field] != corpus[field]:
+                errors.append(f'tokenizer_900m.csv: inconsistent {field} for {name}, {domain}')
+        size, count = int(row['eval_bytes']), int(row['eval_tokens'])
+        if (min(size, count) <= 0 or not isclose(size / count, float(row['bytes_per_token']), rel_tol=1e-12) or
+                any(not isclose(float(row[c.replace('_bpb_', '_bits_')]) / size, float(row[c]), rel_tol=1e-12)
+                    for c in columns)):
+            errors.append(f'tokenizer_900m.csv: inconsistent B/Tok or BPB for {name}, {domain}')
+    for name, label in names.items():
+        row = data[name, 'mix']
+        values = [f"{int(row['vocab_size']):,}", f"{float(row['bytes_per_token']):.4f}"]
+        values.extend(f'{float(row[key]):.6f}' for key in columns)
+        expected = [values]
+        if name not in ('bp4', 'bp4c', 'o200k_base'):
+            for k in ('6', 'inf'):
+                expected.append([f"{float(data[name, d][mode + '_bpb_' + k]):.6f}"
+                                 for mode in ('base', 'cache') for d in domains])
+        for values in expected:
+            if (label, *values) not in table or (label.replace('调优', 'Tuned'), *values) not in english:
+                errors.append(f'docs/benchmarks.md: expected tokenizer_900m.csv row for {name}: {values}')
+
+    pruning = records('pruning_comparison.csv', 17)
+    fields = ('vocab_size', 'train_bytes', 'train_tokens', 'max_vocab_size', 'min_compression', 'prune_order', 'prune_cache')
+    models = {r['bpk_sha256']: r for r in pruning if r['scale_mb'] == '900' and r['bytepiece'] == '1.0.2'}
+    for name in names:
+        row = data[name, 'mix']
+        if row['any_gram'] != '0.2.0':
+            errors.append(f'tokenizer_900m.csv: unexpected evaluator for {name}')
+        if name.startswith('bp'):
+            match = models.get(row['model_sha256'])
+            if not match or row['version'] != match['bytepiece'] or any(row[f] != match[f] for f in fields):
+                errors.append(f'pruning_comparison.csv: model digest or configuration differs for {name}')
+    for field in ('train', 'eval'):
+        row = data['bp1', 'mix']
+        sizes = tuple(f"{int(row[field + suffix]):,}" for suffix in ('_docs', '_bytes'))
+        if not any(r[1:3] == sizes for r in table):
+            errors.append(f'docs/benchmarks.md: incorrect {field} size {sizes}')
+
+    gains = []
+    for metric in ('ag020_bpb_inf', 'ag020_cache_bpb_inf'):
+        for scale in ('96', '300', '900'):
+            series = {(r['prune_any_gram'], r['prune_cache']): float(r[metric]) for r in pruning
+                      if r['scale_mb'] == scale and r['max_vocab_size'] == '64000' and r['prune_order'] == 'inf'}
+            if set(series) != {('0.1.3', '0'), ('0.2.0', '0'), ('0.2.0', '1')}:
+                errors.append(f'pruning_comparison.csv: incomplete comparison at {scale} MB')
+                continue
+            base = series['0.1.3', '0']
+            gains.extend(format(1000 * (base - series['0.2.0', c]), '+.2f') for c in ('0', '1'))
+    chart = ElementTree.parse(docs / 'assets/pruning_comparison.svg')
+    labels = [e.text for e in chart.iter('{http://www.w3.org/2000/svg}text') if e.get('class') in ('base', 'cache')]
+    if labels != gains:
+        errors.append('pruning_comparison.svg: bar labels differ from pruning_comparison.csv')
+
+    for row in pruning:
+        version = row['prune_any_gram']
+        if row['scale_mb'] != '900' or row['max_vocab_size'] != '64000' or not version:
+            continue
+        times = []
+        for i in (1, 2):
+            times.append(format(int(row[f'round{i}_candidates']), ','))
+            times.append(format(float(row[f'round{i}_delta_s']), '.2f'))
+        cached = row['prune_cache'] == '1'
+        labels = []
+        if version == '0.2.0':
+            labels.append(row['prune_order'].replace('inf', '∞') + (' + Cache' if cached else ''))
+        if row['prune_order'] == 'inf':
+            labels.append(version + (' + 缓存' if cached else ' 基座'))
+        for label in labels:
+            if (label, *times) not in table:
+                errors.append(f'docs/benchmarks.md: expected pruning_comparison.csv times for {label}')
+    return errors
+
+
 def check_repo(root=REPO):
     errors = []
     parsed, meta_map = {}, {}
@@ -355,6 +511,8 @@ if __name__ == '__main__':
     print(f'PASS doc linter self-test (valid doc + {n_bad} bad patterns)')
     issues, n_docs = check_repo()
     issues.extend(check_core_navigation(REPO))
+    issues.extend(check_release(REPO))
+    issues.extend(check_benchmarks(REPO))
     for msg in issues:
         print('  FAIL', msg)
     if issues:
