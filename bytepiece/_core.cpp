@@ -297,6 +297,14 @@ struct alignas(32) RootEntry {
 };
 static_assert(sizeof(RootEntry) == 32, "RootEntry must be 32 bytes");
 
+// Compact depth-1 view for training Viterbi (score is NEG_INF when the byte is not a piece).
+struct TrainRoot {
+    double score;
+    int32_t node;
+    int32_t base;
+    int32_t has_long;
+};
+
 class DoubleArrayTrie {
 public:
     std::vector<int32_t> base_vec, check_vec;
@@ -305,11 +313,24 @@ public:
     const int32_t* check = nullptr;
     const TrieVal* val = nullptr;
     std::unique_ptr<double[]> fwd_score;
+    BigVec<int32_t> node_id;
+    TrainRoot train_root[kNumBytes];
     size_t size = 0;
     int32_t max_len = 1;
     double min_score = 0.0;
     bool xor_padded = false;
     RootEntry root[kNumBytes];
+
+    // Derived lookup tables for training scans; never serialized.
+    void build_train_accel() {
+        if (empty() || !xor_padded) return;
+        node_id.resize(size);
+        for (size_t i = 0; i < size; ++i) node_id[i] = val[i].id;
+        for (size_t b = 0; b < kNumBytes; ++b) {
+            const RootEntry& r = root[b];
+            train_root[b] = {r.id >= 0 ? r.score : NEG_INF, r.node, r.base, r.has_long};
+        }
+    }
 
     void sync() {
         set_view(base_vec.data(), check_vec.data(), val_vec.data(), base_vec.size(), max_len);
@@ -330,6 +351,7 @@ public:
         check_vec = {};
         val_vec = {};
         fwd_score.reset();
+        node_id = {};
         set_view(nullptr, nullptr, nullptr, 0, 1);
     }
 
@@ -365,6 +387,7 @@ public:
                                   [](const auto& a, const auto& b) { return a.first == b.first; }),
                       entries.end());
         max_len = 1;
+        node_id = {};
         size_t cap = std::max<size_t>(512, entries.size() * 2);
         base_vec.assign(cap, 0);
         check_vec.assign(cap, -1);
@@ -467,14 +490,22 @@ struct SamplePath {
     }
 };
 
+// Packed traceback record (node + tracked byte length) for non-compact training windows.
+struct BestBack {
+    int32_t node;
+    int32_t len;
+};
+static_assert(sizeof(BestBack) == 8, "BestBack must be 8 bytes");
+
 // [2.3] Forward scores and the bounded horizon
 struct Segmentation {
     std::vector<double> ring;
     std::vector<int32_t> best_node;
     std::vector<uint8_t> best_len;
+    std::vector<BestBack> best_back;
     bool compact = false;
 
-    size_t prepare(int32_t n, int32_t max_len) {
+    size_t prepare(int32_t n, int32_t max_len, bool track_len = false) {
         size_t r = 1;
         while (r <= size_t(max_len)) r <<= 1;
         if (ring.size() < r) ring.resize(r);
@@ -482,24 +513,46 @@ struct Segmentation {
         ring[0] = 0.0;
         compact = max_len <= 255 && n > 65536;
         const size_t count = size_t(n) + 1;
+        const bool keep_both = track_len && !compact && max_len <= 255;
+        if (compact || keep_both) {
+            if (best_len.size() < count) best_len.resize(count);
+        }
+        if (!compact || keep_both) {
+            if (best_node.size() < count) best_node.resize(count);
+        }
+        return r - 1;
+    }
+
+    // Ring + training-window buffers (does not touch best_node).
+    size_t prepare_train(int32_t n, int32_t max_len, bool compact_mode) {
+        size_t r = 1;
+        while (r <= size_t(max_len)) r <<= 1;
+        if (ring.size() < r) ring.resize(r);
+        std::fill_n(ring.begin(), r, NEG_INF);
+        ring[0] = 0.0;
+        compact = compact_mode && max_len <= 255;
+        const size_t count = size_t(n) + 1;
         if (compact) {
             if (best_len.size() < count) best_len.resize(count);
-        } else if (best_node.size() < count) {
-            best_node.resize(count);
+        } else {
+            if (best_back.size() < count) best_back.resize(count);
         }
         return r - 1;
     }
 };
 
 // Every piece is an edge s -> e. The live scores span at most max_len + 1 byte boundaries.
-template <bool Checked, class Update>
+// With TrackLen (max_len <= 255), non-compact windows also record piece lengths in best_len,
+// so traceback can step the e -> s chain without dependent trie lookups.
+template <bool Checked, class Update, bool TrackLen = false>
 static bool forward_scores(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n,
                            int32_t max_len, Segmentation& seg, Update update) {
-    const size_t mask = seg.prepare(n, max_len);
+    const size_t mask = seg.prepare(n, max_len, TrackLen);
     double* __restrict ring = seg.ring.data();
     const double* __restrict fwd_score = trie.fwd_score.get();
 
-    uint8_t* __restrict best_len = seg.compact ? seg.best_len.data() : nullptr;
+    const bool keep_len = seg.compact || (TrackLen && max_len <= 255);
+    uint8_t* __restrict best_len = keep_len ? seg.best_len.data() : nullptr;
     int32_t* __restrict best_node = seg.compact ? nullptr : seg.best_node.data();
     for (int32_t s = 0; s < n; ++s) {
         const size_t cur = size_t(s) & mask;
@@ -509,7 +562,7 @@ static bool forward_scores(const DoubleArrayTrie& trie, const uint8_t* text, int
         auto relax = [&](int32_t e, int32_t node, double score) {
             if (!update(ring[size_t(e) & mask], prefix, score)) return;
             if (best_len) best_len[e] = uint8_t(e - s);
-            else best_node[e] = node;
+            if (best_node) best_node[e] = node;
         };
         const RootEntry& r = trie.root[text[s]];
         if (r.id >= 0) relax(s + 1, r.node, r.score);
@@ -523,6 +576,62 @@ static bool forward_scores(const DoubleArrayTrie& trie, const uint8_t* text, int
             if (e == end) break;
             node = trie.step<Checked>(node, text[e]);
             if (node < 0) break;
+        }
+    }
+    return ring[size_t(n) & mask] != NEG_INF;
+}
+
+// Branchless Viterbi forward for training windows (XOR-padded tries, max_len <= 255).
+// Non-piece nodes carry NEG_INF, so prefix + score == NEG_INF never satisfies strict > and leaves
+// best scores/predecessors untouched (value-preserving store). Identical results to forward_scores.
+template <bool Compact>
+static bool forward_scores_train(const DoubleArrayTrie& trie, const uint8_t* __restrict text, int32_t n,
+                                 Segmentation& seg) {
+    const int32_t max_len = trie.max_len;
+    const size_t mask = seg.prepare_train(n, max_len, Compact);
+    double* __restrict ring = seg.ring.data();
+    BestBack* __restrict best = Compact ? nullptr : seg.best_back.data();
+    uint8_t* __restrict best_len = Compact ? seg.best_len.data() : nullptr;
+    const double* __restrict fwd_score = trie.fwd_score.get();
+    const int32_t* __restrict check = trie.check;
+    const int32_t* __restrict base = trie.base;
+    const TrainRoot* __restrict train_root = trie.train_root;
+    const int32_t main_n = n > max_len ? n - max_len : 0;
+    for (int32_t s = 0; s < n; ++s) {
+        const size_t cur = size_t(s) & mask;
+        const double prefix = ring[cur];
+        ring[cur] = NEG_INF;
+        if (prefix == NEG_INF) continue;
+        const int32_t end = s < main_n ? s + max_len : n;
+        auto relax = [&](int32_t e, int32_t node, double score) {
+            const size_t slot = size_t(e) & mask;
+            const double path = prefix + score;
+            const bool win = path > ring[slot];
+            ring[slot] = win ? path : ring[slot];
+            if constexpr (Compact) {
+                if (win) best_len[e] = uint8_t(e - s);
+            } else {
+                const BestBack old = best[e];
+                best[e] = {win ? node : old.node, win ? e - s : old.len};
+            }
+        };
+        const uint8_t b0 = text[s];
+        const TrainRoot& tr = train_root[b0];
+        relax(s + 1, tr.node, tr.score);
+        if (!tr.has_long || s + 1 >= end) continue;
+        const uint32_t first = uint32_t(tr.base) ^ text[s + 1];
+        if (check[first] != tr.node) continue;
+        int32_t node = int32_t(first);
+        double score = fwd_score[first];
+        int32_t nb = base[first];
+        for (int32_t e = s + 2; ; ++e) {
+            relax(e, node, score);
+            if (e == end) break;
+            const uint32_t next = uint32_t(nb) ^ text[e];
+            if (check[next] != node) break;
+            node = int32_t(next);
+            score = fwd_score[next];
+            nb = base[next];
         }
     }
     return ring[size_t(n) & mask] != NEG_INF;
@@ -1592,8 +1701,63 @@ struct alignas(64) TrainingDecoder {
     // Training tries are XOR-padded. Counters consume the backward path directly.
     int32_t window(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n, bool last) {
         ids.clear();
+        if (trie.max_len <= 255) {
+            if (trie.xor_padded && !trie.node_id.empty()) {
+                const bool ok = n > 65536 ? forward_scores_train<true>(trie, text, n, seg)
+                                          : forward_scores_train<false>(trie, text, n, seg);
+                if (!ok) return -1;
+                if (!seg.compact) return traceback_packed(trie, n, last);
+                return traceback<PathOrder::Backward>(trie, text, n, seg, ids, nullptr, 0, last);
+            }
+            if (!forward_scores<false, Viterbi, true>(trie, text, n, trie.max_len, seg, Viterbi{})) return -1;
+            if (!seg.compact) return traceback_by_len(trie, n, last);
+            return traceback<PathOrder::Backward>(trie, text, n, seg, ids, nullptr, 0, last);
+        }
         if (!forward_scores<false>(trie, text, n, trie.max_len, seg, Viterbi{})) return -1;
         return traceback<PathOrder::Backward>(trie, text, n, seg, ids, nullptr, 0, last);
+    }
+
+    // Backward traceback over packed (node, len) records using the compact node->id table.
+    int32_t traceback_packed(const DoubleArrayTrie& trie, int32_t n, bool last) {
+        const BestBack* __restrict best = seg.best_back.data();
+        const int32_t* __restrict node_id = trie.node_id.data();
+        int32_t end_pos = n;
+        if (!last) {
+            const int32_t stop = std::max<int32_t>(1, n - trie.max_len);
+            while (end_pos > stop) {
+                const int32_t step = best[end_pos].len;
+                if (end_pos - step <= 0) break;
+                end_pos -= step;
+            }
+        }
+        for (int32_t e = end_pos; e > 0;) {
+            const BestBack bb = best[e];
+            ids.push_back(node_id[bb.node]);
+            e -= bb.len;
+        }
+        return end_pos;
+    }
+
+    // Backward traceback over tracked lengths: identical endpoints and IDs to
+    // traceback<Backward>, stepping from best_len instead of dependent trie lookups.
+    int32_t traceback_by_len(const DoubleArrayTrie& trie, int32_t n, bool last) {
+        const uint8_t* __restrict best_len = seg.best_len.data();
+        const int32_t* __restrict best_node = seg.best_node.data();
+        const TrieVal* __restrict val = trie.val;
+        int32_t end_pos = n;
+        if (!last) {
+            const int32_t stop = std::max<int32_t>(1, n - trie.max_len);
+            while (end_pos > stop) {
+                const int32_t step = int32_t(best_len[end_pos]);
+                if (end_pos - step <= 0) break;
+                end_pos -= step;
+            }
+        }
+        for (int32_t e = end_pos; e > 0;) {
+            ids.push_back(val[best_node[e]].id);
+            e -= int32_t(best_len[e]);
+        }
+        return end_pos;
     }
 
     const Ids& split(const DoubleArrayTrie& trie, std::string_view piece) {
@@ -1733,6 +1897,7 @@ static void build_vocab_trie(const PieceCounts& vocab, DoubleArrayTrie& trie,
         entries.emplace_back(vocab[id].first, TrieVal{sc, int32_t(id), pl});
     }
     trie.build(std::move(entries));
+    trie.build_train_accel();
 }
 
 struct TokenCounts {
@@ -2036,24 +2201,20 @@ struct MergeRanking {
         append(pairs, kNumBytes, dst);
     }
 
-    PieceCounts select(ShardedPackedPairs& table, size_t need, int workers) const {
-        // The global top k pairs are contained in the union of the top k of each shard.
-        const size_t cap = std::max(need * 3 + 512, size_t(4096));
-        std::vector<Pairs> parts(kNumShards);
-        parallel_for(kNumShards, workers, [&](size_t s, int) {
-            auto& shard = table.shards[s].map;
-            if (shard.empty()) return;
-            auto& part = parts[s];
-            part.reserve(std::min(shard.count, cap));
-            shard.for_each([&](uint64_t key, uint64_t count) {
-                score(part, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), count);
-            });
-            shard = {};
-            if (part.size() > cap) {
-                std::nth_element(part.begin(), part.begin() + cap, part.end(), *this);
-                part.resize(cap);
-            }
+    void score_map(const PackedPairMap& map, Pairs& part) const {
+        map.for_each([&](uint64_t key, uint64_t count) {
+            score(part, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), count);
         });
+    }
+
+    void cap_shard(Pairs& part, size_t cap) const {
+        if (part.size() > cap) {
+            std::nth_element(part.begin(), part.begin() + cap, part.end(), *this);
+            part.resize(cap);
+        }
+    }
+
+    PieceCounts finish_parts(std::vector<Pairs>& parts, size_t need) const {
         size_t size = 0;
         for (const auto& part : parts) size += part.size();
         Pairs pairs;
@@ -2066,11 +2227,33 @@ struct MergeRanking {
         append(pairs, need, result);
         return result;
     }
+
+    PieceCounts select(ShardedPackedPairs& table, size_t need, int workers) const {
+        // The global top k pairs are contained in the union of the top k of each shard.
+        const size_t cap = std::max(need * 3 + 512, size_t(4096));
+        std::vector<Pairs> parts(kNumShards);
+        parallel_for(kNumShards, workers, [&](size_t s, int) {
+            auto& shard = table.shards[s].map;
+            if (shard.empty()) return;
+            auto& part = parts[s];
+            part.reserve(std::min(shard.count, cap));
+            score_map(shard, part);
+            shard = {};
+            cap_shard(part, cap);
+        });
+        return finish_parts(parts, need);
+    }
 };
 
 // [5.3] Re-segment, count and propose one round of additions
 constexpr double kGrowth = 1.5;
 constexpr size_t kMaxPackedVocab = (1u << 20) - 1;
+
+// Per-worker direct dense pair-count slabs (V*V uint32) are used for early rounds with small V,
+// where direct indexing avoids hash-map probes and sharded flushes entirely. Scan savings scale
+// with corpus size while ranking scans V^2 cells, so cap V^2 modestly on small corpora.
+static constexpr size_t kDenseMinCells = size_t(16u) << 20;
+static constexpr size_t kDenseMaxCells = size_t(48u) << 20;
 
 struct Growth {
     struct Worker {
@@ -2084,11 +2267,21 @@ struct Growth {
     DoubleArrayTrie trie{};
     std::unordered_set<std::string> tried{};
     std::vector<Worker> local{};
+    std::vector<BigVec<uint32_t>> dense{};
+    bool use_dense = false;
+    size_t dense_V = 0;
 
+    template <bool Dense>
     void count_pairs(ByteSpan span, int tid, TrainingDecoder& decoder, uint64_t* tcnt,
                      const uint32_t* __restrict meta, ShardedPackedPairs& pair_table) {
         auto& loc = local[tid].pairs;
         auto& scratch = local[tid].scratch;
+        uint32_t* __restrict cells = nullptr;
+        size_t stride = 0;
+        if constexpr (Dense) {
+            cells = dense[tid].data();
+            stride = dense_V;
+        }
         const size_t pair_limit =
             digit_limit > 1 && is_ascii_digit(span.data[0]) ? size_t(std::min<uint64_t>(max_len, digit_limit)) : max_len;
         int32_t prev_tail = -1;
@@ -2099,9 +2292,13 @@ struct Growth {
             if (!run.take(u, v)) return;
             if (size_t(mu >> 3) + size_t(mv >> 3) > pair_limit) return;
             if (ensure_unicode && !utf8_merge_ok(uint8_t(mu & 7u), uint8_t(mv & 7u))) return;
-            if ((++added_since_check & 127) == 0 && loc.count + 512 > loc.grow_limit)
-                pair_table.flush_local(loc, scratch, tid);
-            loc.add((uint64_t(u) << 20) | uint64_t(v), 1, false);
+            if constexpr (Dense) {
+                ++cells[size_t(u) * stride + v];
+            } else {
+                if ((++added_since_check & 127) == 0 && loc.count + 512 > loc.grow_limit)
+                    pair_table.flush_local(loc, scratch, tid);
+                loc.add((uint64_t(u) << 20) | uint64_t(v), 1, false);
+            }
         };
         decoder.decode(trie, span, [&](const Ids& ids) {
             const size_t m = ids.size();
@@ -2123,17 +2320,33 @@ struct Growth {
                 prev_meta = mprev;
             }
         });
-        if (loc.count + 512 > loc.grow_limit) pair_table.flush_local(loc, scratch, tid);
+        if constexpr (!Dense) {
+            if (loc.count + 512 > loc.grow_limit) pair_table.flush_local(loc, scratch, tid);
+        }
     }
 
     bool scan(const CorpusReader& corpus, PieceCounts& vocab, bool expand,
               ShardedPackedPairs& pairs, Progress& prog) {
         constexpr size_t capacity = 1u << 18;
+        const size_t V = vocab.size();
+        const size_t dense_cap = std::clamp<size_t>(size_t(bytes / 16), kDenseMinCells, kDenseMaxCells);
+        use_dense = expand && V > 0 && V <= 65536 && bytes < (uint64_t(1) << 32) && V <= dense_cap / V;
+        dense_V = use_dense ? V : 0;
         if (expand) {
             local.resize(corpus.workers);
-            for (auto& worker : local) {
-                if (worker.pairs.empty()) worker.pairs.init(capacity);
-                else worker.pairs.clear();
+            if (use_dense) {
+                const size_t cells = V * V;
+                dense.resize(corpus.workers);
+                run_threads(corpus.workers, [&](int tid) {
+                    dense[tid].resize(cells);
+                    std::fill_n(dense[tid].data(), cells, uint32_t(0));
+                });
+            } else {
+                if (!dense.empty()) { dense.clear(); dense.shrink_to_fit(); }
+                for (auto& worker : local) {
+                    if (worker.pairs.empty()) worker.pairs.init(capacity);
+                    else worker.pairs.clear();
+                }
             }
         } else {
             local.clear();
@@ -2147,7 +2360,8 @@ struct Growth {
         auto visit = [&](ByteSpan span, int tid, TrainingDecoder& decoder, BigVec<uint32_t>*) {
             auto* counts = frequencies.local[tid].data();
             if (expand) {
-                count_pairs(span, tid, decoder, counts, meta.data(), pairs);
+                if (use_dense) count_pairs<true>(span, tid, decoder, counts, meta.data(), pairs);
+                else count_pairs<false>(span, tid, decoder, counts, meta.data(), pairs);
             } else {
                 decoder.decode(trie, span, [&](const Ids& ids) {
                     for (int32_t w : ids) ++counts[w];
@@ -2156,7 +2370,7 @@ struct Growth {
         };
         if (!corpus.scan(visit, nullptr, &prog)) return false;
         AllowThreads gil;
-        if (expand) {
+        if (expand && !use_dense) {
             run_threads(corpus.workers, [&](int tid) {
                 auto& worker = local[tid];
                 pairs.flush_local(worker.pairs, worker.scratch, tid);
@@ -2164,6 +2378,46 @@ struct Growth {
         }
         frequencies.reduce([&](size_t w, uint64_t count) { vocab[w].second = count; });
         return true;
+    }
+
+    // Reduce per-worker dense slabs into the same per-shard scored, capped ranking used by select().
+    PieceCounts select_dense(size_t need, const MergeRanking& rk) {
+        using Bucket = std::vector<std::pair<uint64_t, uint64_t>>;
+        const size_t V = dense_V, nw = dense.size();
+        const size_t cap = std::max(need * 3 + 512, size_t(4096));
+        std::vector<uint64_t> vcnt(V);
+        for (size_t i = 0; i < V; ++i) vcnt[i] = rk.vocab[i].second;
+        std::vector<std::vector<Bucket>> buckets(nw, std::vector<Bucket>(kNumShards));
+        std::vector<std::vector<uint64_t>> rows(nw, std::vector<uint64_t>(V));
+        parallel_for(V, int(nw), [&](size_t u, int tid) {
+            if (!vcnt[u]) return;
+            auto& row = rows[tid];
+            const size_t base = u * V;
+            const uint32_t* r0 = dense[0].data() + base;
+            for (size_t v = 0; v < V; ++v) row[v] = r0[v];
+            for (size_t w = 1; w < nw; ++w) {
+                const uint32_t* rw = dense[w].data() + base;
+                for (size_t v = 0; v < V; ++v) row[v] += rw[v];
+            }
+            auto& mine = buckets[tid];
+            for (size_t v = 0; v < V; ++v) {
+                const uint64_t c = row[v];
+                if (c < 2 || (u == v ? vcnt[u] < 2 : vcnt[v] == 0)) continue;
+                const uint64_t key = (uint64_t(u) << 20) | uint64_t(v);
+                mine[PackedPairMap::shard_of(key)].emplace_back(key, c);
+            }
+        });
+        std::vector<MergeRanking::Pairs> parts(kNumShards);
+        parallel_for(kNumShards, int(nw), [&](size_t s, int) {
+            auto& part = parts[s];
+            for (auto& tb : buckets) {
+                for (const auto& [key, c] : tb[s])
+                    rk.score(part, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), c);
+                Bucket().swap(tb[s]);
+            }
+            rk.cap_shard(part, cap);
+        });
+        return rk.finish_parts(parts, need);
     }
 
     bool step(const CorpusReader& corpus, PieceCounts& vocab, int round, bool expand,
@@ -2189,7 +2443,9 @@ struct Growth {
         // Rank against the original IDs. Compact only after the last pair lookup.
         if (expand) {
             const size_t cap = std::min(kMaxPackedVocab, size_t(size * kGrowth));
-            additions = MergeRanking{vocab, total, tried}.select(pairs, cap - live, corpus.workers);
+            MergeRanking rk{vocab, total, tried};
+            const size_t need = cap - live;
+            additions = use_dense ? select_dense(need, rk) : rk.select(pairs, need, corpus.workers);
         }
         auto unused = [](const auto& entry) { return !entry.second; };
         vocab.erase(std::remove_if(vocab.begin(), vocab.end(), unused), vocab.end());
@@ -2732,6 +2988,17 @@ static bool unigram_loo(const CorpusReader& corpus, const PieceCounts& vocab,
         }
         TokenCounts frequencies(corpus.workers, vocab.size());
         std::vector<Ids> documents(corpus.workers);
+        // Generation-stamped per-document counts; LOO aggregation is integer-exact, so visit order is irrelevant.
+        struct DocCounts {
+            std::vector<uint64_t> seen, cnt;
+            uint64_t gen = 0;
+            std::vector<uint32_t> touched;
+        };
+        std::vector<DocCounts> docs(corpus.workers);
+        for (auto& d : docs) {
+            d.seen.assign(vocab.size(), 0);
+            d.cnt.assign(vocab.size(), 0);
+        }
         auto observe = [&](ByteSpan span, int tid, TrainingDecoder& decoder, BigVec<uint32_t>*) {
             auto& doc = documents[tid];
             doc.clear();
@@ -2739,14 +3006,23 @@ static bool unigram_loo(const CorpusReader& corpus, const PieceCounts& vocab,
                 doc.insert(doc.end(), ids.begin(), ids.end());
             });
             if (nll && !doc.empty()) ++loo.local[tid].lengths[doc.size()];
-            std::sort(doc.begin(), doc.end());
-            for (size_t i = 0; i < doc.size();) {
-                const uint32_t w = uint32_t(doc[i]);
-                size_t end = i + 1;
-                while (end < doc.size() && doc[end] == doc[i]) ++end;
-                frequencies.local[tid][w] += end - i;
-                loo.record(tid, w, end - i);
-                i = end;
+            auto& d = docs[tid];
+            const uint64_t gen = ++d.gen;
+            d.touched.clear();
+            for (int32_t id : doc) {
+                const uint32_t w = uint32_t(id);
+                if (d.seen[w] != gen) {
+                    d.seen[w] = gen;
+                    d.cnt[w] = 1;
+                    d.touched.push_back(w);
+                } else {
+                    ++d.cnt[w];
+                }
+            }
+            auto& freq = frequencies.local[tid];
+            for (uint32_t w : d.touched) {
+                freq[w] += d.cnt[w];
+                loo.record(tid, w, d.cnt[w]);
             }
         };
         if (!corpus.scan(observe)) return false;

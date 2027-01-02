@@ -9,6 +9,7 @@ The changes below are on `main` and have not been released yet. Published benchm
 ### Training memory and platform compatibility
 
 - **Pair-table allocation.** Switched `MergeRanking::Pairs` to the existing `BigVec` allocator to reclaim large Grow sorting buffers retained in per-thread allocators, lowering higher-order training peak memory with bit-identical exported models.
+- **Training scan and order-1 LOO speedups.** Added branchless Viterbi forward transitions and packed 8-byte traceback records (`TrackLen`) for training scans in `bytepiece/_core.cpp`, per-worker dense `V×V` pair-count slabs for small-vocabulary early Grow rounds, generation-stamped per-document deduplication in `unigram_loo`, and portable `-fno-math-errno -fno-trapping-math` flags on non-Windows builds, speeding up 900 MB Grow and order-1 training by ~13%–15% with byte-identical `.bpk` models.
 - **Integer width handling.** Parsed integer arguments and thread counts as `int64_t` (`PyLong_AsLongLong`) before clamping, fixing Windows LLP64 width differences.
 
 ### Higher-order dependency contract

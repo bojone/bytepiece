@@ -9,6 +9,7 @@
 ### 训练内存与平台兼容
 
 - **候选对表分配。** `MergeRanking::Pairs` 改用项目已有的 `BigVec` 分配器，回收 Grow 排序后滞留在线程分配器中的大块候选表，降低高阶训练峰值内存，导出模型逐字节不变。
+- **训练扫描与一阶 LOO 提速。** 在 `bytepiece/_core.cpp` 中为训练期 Viterbi 前向扫描引入无分支转移与紧凑 8 字节回溯记录（`TrackLen`），早期小词表轮次使用线程内稠密 `V×V` 对计数板，一阶 `unigram_loo` 改用代数戳去重取代逐篇排序，并在非 Windows 构建中启用可移植 `-fno-math-errno -fno-trapping-math`；900 MB 语料 Grow 与一阶训练提速 ~13%–15%，导出 `.bpk` 逐字节完全一致。
 - **整数宽度兼容。** CPython 绑定中的整型参数与线程数改用 `int64_t`（`PyLong_AsLongLong`）解析后再限幅，修复 Windows LLP64 平台的宽度差异。
 
 ### 高阶依赖契约与校验

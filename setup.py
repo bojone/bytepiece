@@ -13,7 +13,7 @@ if sys.platform == 'win32':
     extra_compile_args = ['/O2', '/std:c++17', '/EHsc', '/DNOMINMAX']
     extra_link_args = []
 else:
-    extra_compile_args = ['-O3', '-std=c++17', '-pthread']
+    extra_compile_args = ['-O3', '-std=c++17', '-pthread', '-fno-math-errno', '-fno-trapping-math']
     extra_link_args = ['-pthread']
 
 README = (Path(__file__).resolve().parent / 'README_en.md').read_text(encoding='utf-8')
