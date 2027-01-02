@@ -53,6 +53,7 @@
 #include <new>
 #include <numeric>
 #include <queue>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -497,13 +498,29 @@ struct BestBack {
 };
 static_assert(sizeof(BestBack) == 8, "BestBack must be 8 bytes");
 
+// Branchless selection of {node, len} without cmov chains: identical to win ? {node, len} : old.
+static inline BestBack select_back(BestBack old, int32_t node, int32_t len, bool win) {
+    uint64_t o, c;
+    const BestBack cand{node, len};
+    std::memcpy(&o, &old, sizeof(o));
+    std::memcpy(&c, &cand, sizeof(c));
+    const uint64_t m = uint64_t(0) - uint64_t(win);
+    const uint64_t r = o ^ ((o ^ c) & m);
+    BestBack out;
+    std::memcpy(&out, &r, sizeof(out));
+    return out;
+}
+
 // [2.3] Forward scores and the bounded horizon
 struct Segmentation {
     std::vector<double> ring;
+    std::vector<double> linear;
     std::vector<int32_t> best_node;
     std::vector<uint8_t> best_len;
     std::vector<BestBack> best_back;
+    std::vector<uint32_t> best_pack;
     bool compact = false;
+    bool packed = false;
 
     size_t prepare(int32_t n, int32_t max_len, bool track_len = false) {
         size_t r = 1;
@@ -523,20 +540,36 @@ struct Segmentation {
         return r - 1;
     }
 
-    // Ring + training-window buffers (does not touch best_node).
-    size_t prepare_train(int32_t n, int32_t max_len, bool compact_mode) {
-        size_t r = 1;
-        while (r <= size_t(max_len)) r <<= 1;
-        if (ring.size() < r) ring.resize(r);
-        std::fill_n(ring.begin(), r, NEG_INF);
-        ring[0] = 0.0;
+    // Training-window buffers (does not touch best_node). Compact windows (large n) keep a
+    // bounded ring; smaller windows use a flat score array indexed directly by endpoint.
+    double* prepare_train(int32_t n, int32_t max_len, bool compact_mode, bool pack_mode) {
         compact = compact_mode && max_len <= 255;
+        packed = !compact && pack_mode && max_len <= 255;
         const size_t count = size_t(n) + 1;
         if (compact) {
             if (best_len.size() < count) best_len.resize(count);
+        } else if (packed) {
+            if (best_pack.size() < count) best_pack.resize(count);
         } else {
             if (best_back.size() < count) best_back.resize(count);
         }
+        if (compact) {
+            size_t r = 1;
+            while (r <= size_t(max_len)) r <<= 1;
+            if (ring.size() < r) ring.resize(r);
+            std::fill_n(ring.begin(), r, NEG_INF);
+            ring[0] = 0.0;
+            return ring.data();
+        }
+        if (linear.size() < count) linear.resize(count);
+        std::fill_n(linear.data(), count, NEG_INF);
+        linear[0] = 0.0;
+        return linear.data();
+    }
+
+    size_t ring_mask(int32_t max_len) const {
+        size_t r = 1;
+        while (r <= size_t(max_len)) r <<= 1;
         return r - 1;
     }
 };
@@ -584,35 +617,52 @@ static bool forward_scores(const DoubleArrayTrie& trie, const uint8_t* text, int
 // Branchless Viterbi forward for training windows (XOR-padded tries, max_len <= 255).
 // Non-piece nodes carry NEG_INF, so prefix + score == NEG_INF never satisfies strict > and leaves
 // best scores/predecessors untouched (value-preserving store). Identical results to forward_scores.
-template <bool Compact>
+// When Packed, records (node << 8) | len in a 32-bit array (requires trie.size < 2^24).
+template <bool Compact, bool Packed = false>
 static bool forward_scores_train(const DoubleArrayTrie& trie, const uint8_t* __restrict text, int32_t n,
                                  Segmentation& seg) {
     const int32_t max_len = trie.max_len;
-    const size_t mask = seg.prepare_train(n, max_len, Compact);
-    double* __restrict ring = seg.ring.data();
-    BestBack* __restrict best = Compact ? nullptr : seg.best_back.data();
+    double* __restrict ring = seg.prepare_train(n, max_len, Compact, Packed);
+    const size_t mask = Compact ? seg.ring_mask(max_len) : 0;
+    BestBack* __restrict best = (!Compact && !Packed) ? seg.best_back.data() : nullptr;
+    uint32_t* __restrict pack = Packed ? seg.best_pack.data() : nullptr;
     uint8_t* __restrict best_len = Compact ? seg.best_len.data() : nullptr;
     const double* __restrict fwd_score = trie.fwd_score.get();
     const int32_t* __restrict check = trie.check;
     const int32_t* __restrict base = trie.base;
     const TrainRoot* __restrict train_root = trie.train_root;
     const int32_t main_n = n > max_len ? n - max_len : 0;
+    auto slot_of = [&](int32_t e) -> size_t {
+        if constexpr (Compact) return size_t(e) & mask;
+        return size_t(e);
+    };
     for (int32_t s = 0; s < n; ++s) {
-        const size_t cur = size_t(s) & mask;
+        const size_t cur = slot_of(s);
         const double prefix = ring[cur];
-        ring[cur] = NEG_INF;
+        if constexpr (Compact) ring[cur] = NEG_INF;
         if (prefix == NEG_INF) continue;
         const int32_t end = s < main_n ? s + max_len : n;
         auto relax = [&](int32_t e, int32_t node, double score) {
-            const size_t slot = size_t(e) & mask;
+            double* slot = ring + slot_of(e);
             const double path = prefix + score;
-            const bool win = path > ring[slot];
-            ring[slot] = win ? path : ring[slot];
+            const double cur_best = *slot;
+            const bool win = path > cur_best;
+            if constexpr (Packed) {
+                const uint32_t m = 0u - uint32_t(win);
+                const uint32_t rec = (uint32_t(node) << 8) | uint32_t(e - s);
+                const uint32_t old = pack[e];
+                pack[e] = old ^ ((old ^ rec) & m);
+                *slot = win ? path : cur_best;
+                return;
+            }
+            *slot = win ? path : cur_best;
             if constexpr (Compact) {
-                if (win) best_len[e] = uint8_t(e - s);
+                const uint8_t m = uint8_t(0u - uint32_t(win));
+                const uint8_t l = uint8_t(e - s);
+                const uint8_t old = best_len[e];
+                best_len[e] = old ^ ((old ^ l) & m);
             } else {
-                const BestBack old = best[e];
-                best[e] = {win ? node : old.node, win ? e - s : old.len};
+                best[e] = select_back(best[e], node, e - s, win);
             }
         };
         const uint8_t b0 = text[s];
@@ -634,7 +684,15 @@ static bool forward_scores_train(const DoubleArrayTrie& trie, const uint8_t* __r
             nb = base[next];
         }
     }
-    return ring[size_t(n) & mask] != NEG_INF;
+    return ring[slot_of(n)] != NEG_INF;
+}
+
+// Dispatch to packed 32-bit backtrace records when node indices fit (falls back to BestBack).
+static bool forward_scores_train_adaptive(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n,
+                                          Segmentation& seg) {
+    if (trie.max_len <= 255 && trie.size < (size_t(1) << 24))
+        return forward_scores_train<false, true>(trie, text, n, seg);
+    return forward_scores_train<false, false>(trie, text, n, seg);
 }
 
 // [2.4] Recover a path, optionally keeping the last window open
@@ -1289,24 +1347,826 @@ static inline bool is_utf8_continuation(uint8_t b) { return (b & 0xC0) == 0x80; 
 
 static inline bool is_ascii_digit(uint8_t b) { return b >= '0' && b <= '9'; }
 
-// isolate_digits: 0 = off, 1 = one chunk per ASCII digit, >= 2 (UINT64_MAX = inf) = maximal digit runs.
-static void split_training_chunks(const char* text, size_t len, uint64_t isolate_digits,
-                                  std::vector<std::string>& out) {
-    if (!isolate_digits) {
-        if (len) out.emplace_back(text, len);
-        return;
+// Byte buffer with uninitialized storage (BigAlloc-backed) so large appends skip zero-filling.
+struct OwnedBytes {
+    uint8_t* ptr = nullptr;
+    size_t len = 0, cap = 0;
+
+    OwnedBytes() = default;
+    OwnedBytes(const OwnedBytes&) = delete;
+    OwnedBytes& operator=(const OwnedBytes&) = delete;
+    OwnedBytes(OwnedBytes&& o) noexcept : ptr(o.ptr), len(o.len), cap(o.cap) {
+        o.ptr = nullptr;
+        o.len = o.cap = 0;
     }
-    for (size_t pos = 0; pos < len;) {
-        size_t end = pos + 1;
-        if (is_ascii_digit(uint8_t(text[pos]))) {
-            while (isolate_digits > 1 && end < len && is_ascii_digit(uint8_t(text[end]))) ++end;
-        } else {
-            while (end < len && !is_ascii_digit(uint8_t(text[end]))) ++end;
+    OwnedBytes& operator=(OwnedBytes&& o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            len = o.len;
+            cap = o.cap;
+            o.ptr = nullptr;
+            o.len = o.cap = 0;
         }
-        out.emplace_back(text + pos, end - pos);
-        pos = end;
+        return *this;
+    }
+    ~OwnedBytes() { reset(); }
+
+    void reset() {
+        if (ptr) BigAlloc<uint8_t>{}.deallocate(ptr, cap);
+        ptr = nullptr;
+        len = cap = 0;
+    }
+    void swap(OwnedBytes& o) noexcept {
+        std::swap(ptr, o.ptr);
+        std::swap(len, o.len);
+        std::swap(cap, o.cap);
+    }
+    uint8_t* data() { return ptr; }
+    const uint8_t* data() const { return ptr; }
+    size_t size() const { return len; }
+    bool empty() const { return len == 0; }
+
+    void reserve(size_t want) {
+        if (want <= cap) return;
+        const size_t ncap = std::max(want, std::max<size_t>(cap * 2, 4096));
+        BigAlloc<uint8_t> alloc;
+        uint8_t* np = alloc.allocate(ncap);
+        if (len) std::memcpy(np, ptr, len);
+        if (ptr) alloc.deallocate(ptr, cap);
+        ptr = np;
+        cap = ncap;
+    }
+    // Returns a writable pointer with `extra` spare bytes reserved at data() + size().
+    uint8_t* ensure(size_t extra) {
+        reserve(len + extra);
+        return ptr + len;
+    }
+    void append(const void* src, size_t n) {
+        if (!n) return;
+        std::memcpy(ensure(n), src, n);
+        len += n;
+    }
+};
+
+// Conservative NFC identity check for UCD 15.0.0 (disabled on any other UCD version).
+// A string of "clean starters" (CCC == 0, NFC(c) == c, and the first element of NFD(c) has CCC == 0)
+// with no adjacent primary canonical composition pair (L = previous char, first element of NFD(c) =
+// current char's first NFD element) is already NFC: NFD leaves every segment canonically ordered,
+// each segment recomposes to its single starter, and no cross-boundary composition can fire.
+struct CpRange { uint32_t lo, hi; };
+struct CpPair { uint32_t a, b; };
+
+// UCD 15.0.0: 256 ranges (non-clean starters), 41 starter+starter composition pairs, 2061 NFD-first entries.
+static constexpr CpRange kNfcNotCleanRanges[] = {
+    {0x300, 0x34E}, {0x350, 0x36F}, {0x374, 0x374}, {0x37E, 0x37E},
+    {0x387, 0x387}, {0x483, 0x487}, {0x591, 0x5BD}, {0x5BF, 0x5BF},
+    {0x5C1, 0x5C2}, {0x5C4, 0x5C5}, {0x5C7, 0x5C7}, {0x610, 0x61A},
+    {0x64B, 0x65F}, {0x670, 0x670}, {0x6D6, 0x6DC}, {0x6DF, 0x6E4},
+    {0x6E7, 0x6E8}, {0x6EA, 0x6ED}, {0x711, 0x711}, {0x730, 0x74A},
+    {0x7EB, 0x7F3}, {0x7FD, 0x7FD}, {0x816, 0x819}, {0x81B, 0x823},
+    {0x825, 0x827}, {0x829, 0x82D}, {0x859, 0x85B}, {0x898, 0x89F},
+    {0x8CA, 0x8E1}, {0x8E3, 0x8FF}, {0x93C, 0x93C}, {0x94D, 0x94D},
+    {0x951, 0x954}, {0x958, 0x95F}, {0x9BC, 0x9BC}, {0x9CD, 0x9CD},
+    {0x9DC, 0x9DD}, {0x9DF, 0x9DF}, {0x9FE, 0x9FE}, {0xA33, 0xA33},
+    {0xA36, 0xA36}, {0xA3C, 0xA3C}, {0xA4D, 0xA4D}, {0xA59, 0xA5B},
+    {0xA5E, 0xA5E}, {0xABC, 0xABC}, {0xACD, 0xACD}, {0xB3C, 0xB3C},
+    {0xB4D, 0xB4D}, {0xB5C, 0xB5D}, {0xBCD, 0xBCD}, {0xC3C, 0xC3C},
+    {0xC4D, 0xC4D}, {0xC55, 0xC56}, {0xCBC, 0xCBC}, {0xCCD, 0xCCD},
+    {0xD3B, 0xD3C}, {0xD4D, 0xD4D}, {0xDCA, 0xDCA}, {0xE38, 0xE3A},
+    {0xE48, 0xE4B}, {0xEB8, 0xEBA}, {0xEC8, 0xECB}, {0xF18, 0xF19},
+    {0xF35, 0xF35}, {0xF37, 0xF37}, {0xF39, 0xF39}, {0xF43, 0xF43},
+    {0xF4D, 0xF4D}, {0xF52, 0xF52}, {0xF57, 0xF57}, {0xF5C, 0xF5C},
+    {0xF69, 0xF69}, {0xF71, 0xF76}, {0xF78, 0xF78}, {0xF7A, 0xF7D},
+    {0xF80, 0xF84}, {0xF86, 0xF87}, {0xF93, 0xF93}, {0xF9D, 0xF9D},
+    {0xFA2, 0xFA2}, {0xFA7, 0xFA7}, {0xFAC, 0xFAC}, {0xFB9, 0xFB9},
+    {0xFC6, 0xFC6}, {0x1037, 0x1037}, {0x1039, 0x103A}, {0x108D, 0x108D},
+    {0x135D, 0x135F}, {0x1714, 0x1715}, {0x1734, 0x1734}, {0x17D2, 0x17D2},
+    {0x17DD, 0x17DD}, {0x18A9, 0x18A9}, {0x1939, 0x193B}, {0x1A17, 0x1A18},
+    {0x1A60, 0x1A60}, {0x1A75, 0x1A7C}, {0x1A7F, 0x1A7F}, {0x1AB0, 0x1ABD},
+    {0x1ABF, 0x1ACE}, {0x1B34, 0x1B34}, {0x1B44, 0x1B44}, {0x1B6B, 0x1B73},
+    {0x1BAA, 0x1BAB}, {0x1BE6, 0x1BE6}, {0x1BF2, 0x1BF3}, {0x1C37, 0x1C37},
+    {0x1CD0, 0x1CD2}, {0x1CD4, 0x1CE0}, {0x1CE2, 0x1CE8}, {0x1CED, 0x1CED},
+    {0x1CF4, 0x1CF4}, {0x1CF8, 0x1CF9}, {0x1DC0, 0x1DFF}, {0x1F71, 0x1F71},
+    {0x1F73, 0x1F73}, {0x1F75, 0x1F75}, {0x1F77, 0x1F77}, {0x1F79, 0x1F79},
+    {0x1F7B, 0x1F7B}, {0x1F7D, 0x1F7D}, {0x1FBB, 0x1FBB}, {0x1FBE, 0x1FBE},
+    {0x1FC9, 0x1FC9}, {0x1FCB, 0x1FCB}, {0x1FD3, 0x1FD3}, {0x1FDB, 0x1FDB},
+    {0x1FE3, 0x1FE3}, {0x1FEB, 0x1FEB}, {0x1FEE, 0x1FEF}, {0x1FF9, 0x1FF9},
+    {0x1FFB, 0x1FFB}, {0x1FFD, 0x1FFD}, {0x2000, 0x2001}, {0x20D0, 0x20DC},
+    {0x20E1, 0x20E1}, {0x20E5, 0x20F0}, {0x2126, 0x2126}, {0x212A, 0x212B},
+    {0x2329, 0x232A}, {0x2ADC, 0x2ADC}, {0x2CEF, 0x2CF1}, {0x2D7F, 0x2D7F},
+    {0x2DE0, 0x2DFF}, {0x302A, 0x302F}, {0x3099, 0x309A}, {0xA66F, 0xA66F},
+    {0xA674, 0xA67D}, {0xA69E, 0xA69F}, {0xA6F0, 0xA6F1}, {0xA806, 0xA806},
+    {0xA82C, 0xA82C}, {0xA8C4, 0xA8C4}, {0xA8E0, 0xA8F1}, {0xA92B, 0xA92D},
+    {0xA953, 0xA953}, {0xA9B3, 0xA9B3}, {0xA9C0, 0xA9C0}, {0xAAB0, 0xAAB0},
+    {0xAAB2, 0xAAB4}, {0xAAB7, 0xAAB8}, {0xAABE, 0xAABF}, {0xAAC1, 0xAAC1},
+    {0xAAF6, 0xAAF6}, {0xABED, 0xABED}, {0xD800, 0xDFFF}, {0xF900, 0xFA0D},
+    {0xFA10, 0xFA10}, {0xFA12, 0xFA12}, {0xFA15, 0xFA1E}, {0xFA20, 0xFA20},
+    {0xFA22, 0xFA22}, {0xFA25, 0xFA26}, {0xFA2A, 0xFA6D}, {0xFA70, 0xFAD9},
+    {0xFB1D, 0xFB1F}, {0xFB2A, 0xFB36}, {0xFB38, 0xFB3C}, {0xFB3E, 0xFB3E},
+    {0xFB40, 0xFB41}, {0xFB43, 0xFB44}, {0xFB46, 0xFB4E}, {0xFE20, 0xFE2F},
+    {0x101FD, 0x101FD}, {0x102E0, 0x102E0}, {0x10376, 0x1037A}, {0x10A0D, 0x10A0D},
+    {0x10A0F, 0x10A0F}, {0x10A38, 0x10A3A}, {0x10A3F, 0x10A3F}, {0x10AE5, 0x10AE6},
+    {0x10D24, 0x10D27}, {0x10EAB, 0x10EAC}, {0x10EFD, 0x10EFF}, {0x10F46, 0x10F50},
+    {0x10F82, 0x10F85}, {0x11046, 0x11046}, {0x11070, 0x11070}, {0x1107F, 0x1107F},
+    {0x110B9, 0x110BA}, {0x11100, 0x11102}, {0x11133, 0x11134}, {0x11173, 0x11173},
+    {0x111C0, 0x111C0}, {0x111CA, 0x111CA}, {0x11235, 0x11236}, {0x112E9, 0x112EA},
+    {0x1133B, 0x1133C}, {0x1134D, 0x1134D}, {0x11366, 0x1136C}, {0x11370, 0x11374},
+    {0x11442, 0x11442}, {0x11446, 0x11446}, {0x1145E, 0x1145E}, {0x114C2, 0x114C3},
+    {0x115BF, 0x115C0}, {0x1163F, 0x1163F}, {0x116B6, 0x116B7}, {0x1172B, 0x1172B},
+    {0x11839, 0x1183A}, {0x1193D, 0x1193E}, {0x11943, 0x11943}, {0x119E0, 0x119E0},
+    {0x11A34, 0x11A34}, {0x11A47, 0x11A47}, {0x11A99, 0x11A99}, {0x11C3F, 0x11C3F},
+    {0x11D42, 0x11D42}, {0x11D44, 0x11D45}, {0x11D97, 0x11D97}, {0x11F41, 0x11F42},
+    {0x16AF0, 0x16AF4}, {0x16B30, 0x16B36}, {0x16FF0, 0x16FF1}, {0x1BC9E, 0x1BC9E},
+    {0x1D15E, 0x1D169}, {0x1D16D, 0x1D172}, {0x1D17B, 0x1D182}, {0x1D185, 0x1D18B},
+    {0x1D1AA, 0x1D1AD}, {0x1D1BB, 0x1D1C0}, {0x1D242, 0x1D244}, {0x1E000, 0x1E006},
+    {0x1E008, 0x1E018}, {0x1E01B, 0x1E021}, {0x1E023, 0x1E024}, {0x1E026, 0x1E02A},
+    {0x1E08F, 0x1E08F}, {0x1E130, 0x1E136}, {0x1E2AE, 0x1E2AE}, {0x1E2EC, 0x1E2EF},
+    {0x1E4EC, 0x1E4EF}, {0x1E8D0, 0x1E8D6}, {0x1E944, 0x1E94A}, {0x2F800, 0x2FA1D},
+};
+static constexpr CpPair kNfcSsPairs[] = {
+    {0x9C7, 0x9BE}, {0x9C7, 0x9D7}, {0xB47, 0xB3E}, {0xB47, 0xB56},
+    {0xB47, 0xB57}, {0xB92, 0xBD7}, {0xBC6, 0xBBE}, {0xBC6, 0xBD7},
+    {0xBC7, 0xBBE}, {0xCBF, 0xCD5}, {0xCC6, 0xCC2}, {0xCC6, 0xCD5},
+    {0xCC6, 0xCD6}, {0xCCA, 0xCD5}, {0xD46, 0xD3E}, {0xD46, 0xD57},
+    {0xD47, 0xD3E}, {0xDD9, 0xDCF}, {0xDD9, 0xDDF}, {0x1025, 0x102E},
+    {0x1B05, 0x1B35}, {0x1B07, 0x1B35}, {0x1B09, 0x1B35}, {0x1B0B, 0x1B35},
+    {0x1B0D, 0x1B35}, {0x1B11, 0x1B35}, {0x1B3A, 0x1B35}, {0x1B3C, 0x1B35},
+    {0x1B3E, 0x1B35}, {0x1B3F, 0x1B35}, {0x1B42, 0x1B35}, {0x11131, 0x11127},
+    {0x11132, 0x11127}, {0x11347, 0x1133E}, {0x11347, 0x11357}, {0x114B9, 0x114B0},
+    {0x114B9, 0x114BA}, {0x114B9, 0x114BD}, {0x115B8, 0x115AF}, {0x115B9, 0x115AF},
+    {0x11935, 0x11930},
+};
+static constexpr CpPair kNfcFirstNfd[] = {
+    {0xC0, 0x41}, {0xC1, 0x41}, {0xC2, 0x41}, {0xC3, 0x41}, {0xC4, 0x41}, {0xC5, 0x41},
+    {0xC7, 0x43}, {0xC8, 0x45}, {0xC9, 0x45}, {0xCA, 0x45}, {0xCB, 0x45}, {0xCC, 0x49},
+    {0xCD, 0x49}, {0xCE, 0x49}, {0xCF, 0x49}, {0xD1, 0x4E}, {0xD2, 0x4F}, {0xD3, 0x4F},
+    {0xD4, 0x4F}, {0xD5, 0x4F}, {0xD6, 0x4F}, {0xD9, 0x55}, {0xDA, 0x55}, {0xDB, 0x55},
+    {0xDC, 0x55}, {0xDD, 0x59}, {0xE0, 0x61}, {0xE1, 0x61}, {0xE2, 0x61}, {0xE3, 0x61},
+    {0xE4, 0x61}, {0xE5, 0x61}, {0xE7, 0x63}, {0xE8, 0x65}, {0xE9, 0x65}, {0xEA, 0x65},
+    {0xEB, 0x65}, {0xEC, 0x69}, {0xED, 0x69}, {0xEE, 0x69}, {0xEF, 0x69}, {0xF1, 0x6E},
+    {0xF2, 0x6F}, {0xF3, 0x6F}, {0xF4, 0x6F}, {0xF5, 0x6F}, {0xF6, 0x6F}, {0xF9, 0x75},
+    {0xFA, 0x75}, {0xFB, 0x75}, {0xFC, 0x75}, {0xFD, 0x79}, {0xFF, 0x79}, {0x100, 0x41},
+    {0x101, 0x61}, {0x102, 0x41}, {0x103, 0x61}, {0x104, 0x41}, {0x105, 0x61}, {0x106, 0x43},
+    {0x107, 0x63}, {0x108, 0x43}, {0x109, 0x63}, {0x10A, 0x43}, {0x10B, 0x63}, {0x10C, 0x43},
+    {0x10D, 0x63}, {0x10E, 0x44}, {0x10F, 0x64}, {0x112, 0x45}, {0x113, 0x65}, {0x114, 0x45},
+    {0x115, 0x65}, {0x116, 0x45}, {0x117, 0x65}, {0x118, 0x45}, {0x119, 0x65}, {0x11A, 0x45},
+    {0x11B, 0x65}, {0x11C, 0x47}, {0x11D, 0x67}, {0x11E, 0x47}, {0x11F, 0x67}, {0x120, 0x47},
+    {0x121, 0x67}, {0x122, 0x47}, {0x123, 0x67}, {0x124, 0x48}, {0x125, 0x68}, {0x128, 0x49},
+    {0x129, 0x69}, {0x12A, 0x49}, {0x12B, 0x69}, {0x12C, 0x49}, {0x12D, 0x69}, {0x12E, 0x49},
+    {0x12F, 0x69}, {0x130, 0x49}, {0x134, 0x4A}, {0x135, 0x6A}, {0x136, 0x4B}, {0x137, 0x6B},
+    {0x139, 0x4C}, {0x13A, 0x6C}, {0x13B, 0x4C}, {0x13C, 0x6C}, {0x13D, 0x4C}, {0x13E, 0x6C},
+    {0x143, 0x4E}, {0x144, 0x6E}, {0x145, 0x4E}, {0x146, 0x6E}, {0x147, 0x4E}, {0x148, 0x6E},
+    {0x14C, 0x4F}, {0x14D, 0x6F}, {0x14E, 0x4F}, {0x14F, 0x6F}, {0x150, 0x4F}, {0x151, 0x6F},
+    {0x154, 0x52}, {0x155, 0x72}, {0x156, 0x52}, {0x157, 0x72}, {0x158, 0x52}, {0x159, 0x72},
+    {0x15A, 0x53}, {0x15B, 0x73}, {0x15C, 0x53}, {0x15D, 0x73}, {0x15E, 0x53}, {0x15F, 0x73},
+    {0x160, 0x53}, {0x161, 0x73}, {0x162, 0x54}, {0x163, 0x74}, {0x164, 0x54}, {0x165, 0x74},
+    {0x168, 0x55}, {0x169, 0x75}, {0x16A, 0x55}, {0x16B, 0x75}, {0x16C, 0x55}, {0x16D, 0x75},
+    {0x16E, 0x55}, {0x16F, 0x75}, {0x170, 0x55}, {0x171, 0x75}, {0x172, 0x55}, {0x173, 0x75},
+    {0x174, 0x57}, {0x175, 0x77}, {0x176, 0x59}, {0x177, 0x79}, {0x178, 0x59}, {0x179, 0x5A},
+    {0x17A, 0x7A}, {0x17B, 0x5A}, {0x17C, 0x7A}, {0x17D, 0x5A}, {0x17E, 0x7A}, {0x1A0, 0x4F},
+    {0x1A1, 0x6F}, {0x1AF, 0x55}, {0x1B0, 0x75}, {0x1CD, 0x41}, {0x1CE, 0x61}, {0x1CF, 0x49},
+    {0x1D0, 0x69}, {0x1D1, 0x4F}, {0x1D2, 0x6F}, {0x1D3, 0x55}, {0x1D4, 0x75}, {0x1D5, 0x55},
+    {0x1D6, 0x75}, {0x1D7, 0x55}, {0x1D8, 0x75}, {0x1D9, 0x55}, {0x1DA, 0x75}, {0x1DB, 0x55},
+    {0x1DC, 0x75}, {0x1DE, 0x41}, {0x1DF, 0x61}, {0x1E0, 0x41}, {0x1E1, 0x61}, {0x1E2, 0xC6},
+    {0x1E3, 0xE6}, {0x1E6, 0x47}, {0x1E7, 0x67}, {0x1E8, 0x4B}, {0x1E9, 0x6B}, {0x1EA, 0x4F},
+    {0x1EB, 0x6F}, {0x1EC, 0x4F}, {0x1ED, 0x6F}, {0x1EE, 0x1B7}, {0x1EF, 0x292}, {0x1F0, 0x6A},
+    {0x1F4, 0x47}, {0x1F5, 0x67}, {0x1F8, 0x4E}, {0x1F9, 0x6E}, {0x1FA, 0x41}, {0x1FB, 0x61},
+    {0x1FC, 0xC6}, {0x1FD, 0xE6}, {0x1FE, 0xD8}, {0x1FF, 0xF8}, {0x200, 0x41}, {0x201, 0x61},
+    {0x202, 0x41}, {0x203, 0x61}, {0x204, 0x45}, {0x205, 0x65}, {0x206, 0x45}, {0x207, 0x65},
+    {0x208, 0x49}, {0x209, 0x69}, {0x20A, 0x49}, {0x20B, 0x69}, {0x20C, 0x4F}, {0x20D, 0x6F},
+    {0x20E, 0x4F}, {0x20F, 0x6F}, {0x210, 0x52}, {0x211, 0x72}, {0x212, 0x52}, {0x213, 0x72},
+    {0x214, 0x55}, {0x215, 0x75}, {0x216, 0x55}, {0x217, 0x75}, {0x218, 0x53}, {0x219, 0x73},
+    {0x21A, 0x54}, {0x21B, 0x74}, {0x21E, 0x48}, {0x21F, 0x68}, {0x226, 0x41}, {0x227, 0x61},
+    {0x228, 0x45}, {0x229, 0x65}, {0x22A, 0x4F}, {0x22B, 0x6F}, {0x22C, 0x4F}, {0x22D, 0x6F},
+    {0x22E, 0x4F}, {0x22F, 0x6F}, {0x230, 0x4F}, {0x231, 0x6F}, {0x232, 0x59}, {0x233, 0x79},
+    {0x340, 0x300}, {0x341, 0x301}, {0x343, 0x313}, {0x344, 0x308}, {0x374, 0x2B9}, {0x37E, 0x3B},
+    {0x385, 0xA8}, {0x386, 0x391}, {0x387, 0xB7}, {0x388, 0x395}, {0x389, 0x397}, {0x38A, 0x399},
+    {0x38C, 0x39F}, {0x38E, 0x3A5}, {0x38F, 0x3A9}, {0x390, 0x3B9}, {0x3AA, 0x399}, {0x3AB, 0x3A5},
+    {0x3AC, 0x3B1}, {0x3AD, 0x3B5}, {0x3AE, 0x3B7}, {0x3AF, 0x3B9}, {0x3B0, 0x3C5}, {0x3CA, 0x3B9},
+    {0x3CB, 0x3C5}, {0x3CC, 0x3BF}, {0x3CD, 0x3C5}, {0x3CE, 0x3C9}, {0x3D3, 0x3D2}, {0x3D4, 0x3D2},
+    {0x400, 0x415}, {0x401, 0x415}, {0x403, 0x413}, {0x407, 0x406}, {0x40C, 0x41A}, {0x40D, 0x418},
+    {0x40E, 0x423}, {0x419, 0x418}, {0x439, 0x438}, {0x450, 0x435}, {0x451, 0x435}, {0x453, 0x433},
+    {0x457, 0x456}, {0x45C, 0x43A}, {0x45D, 0x438}, {0x45E, 0x443}, {0x476, 0x474}, {0x477, 0x475},
+    {0x4C1, 0x416}, {0x4C2, 0x436}, {0x4D0, 0x410}, {0x4D1, 0x430}, {0x4D2, 0x410}, {0x4D3, 0x430},
+    {0x4D6, 0x415}, {0x4D7, 0x435}, {0x4DA, 0x4D8}, {0x4DB, 0x4D9}, {0x4DC, 0x416}, {0x4DD, 0x436},
+    {0x4DE, 0x417}, {0x4DF, 0x437}, {0x4E2, 0x418}, {0x4E3, 0x438}, {0x4E4, 0x418}, {0x4E5, 0x438},
+    {0x4E6, 0x41E}, {0x4E7, 0x43E}, {0x4EA, 0x4E8}, {0x4EB, 0x4E9}, {0x4EC, 0x42D}, {0x4ED, 0x44D},
+    {0x4EE, 0x423}, {0x4EF, 0x443}, {0x4F0, 0x423}, {0x4F1, 0x443}, {0x4F2, 0x423}, {0x4F3, 0x443},
+    {0x4F4, 0x427}, {0x4F5, 0x447}, {0x4F8, 0x42B}, {0x4F9, 0x44B}, {0x622, 0x627}, {0x623, 0x627},
+    {0x624, 0x648}, {0x625, 0x627}, {0x626, 0x64A}, {0x6C0, 0x6D5}, {0x6C2, 0x6C1}, {0x6D3, 0x6D2},
+    {0x929, 0x928}, {0x931, 0x930}, {0x934, 0x933}, {0x958, 0x915}, {0x959, 0x916}, {0x95A, 0x917},
+    {0x95B, 0x91C}, {0x95C, 0x921}, {0x95D, 0x922}, {0x95E, 0x92B}, {0x95F, 0x92F}, {0x9CB, 0x9C7},
+    {0x9CC, 0x9C7}, {0x9DC, 0x9A1}, {0x9DD, 0x9A2}, {0x9DF, 0x9AF}, {0xA33, 0xA32}, {0xA36, 0xA38},
+    {0xA59, 0xA16}, {0xA5A, 0xA17}, {0xA5B, 0xA1C}, {0xA5E, 0xA2B}, {0xB48, 0xB47}, {0xB4B, 0xB47},
+    {0xB4C, 0xB47}, {0xB5C, 0xB21}, {0xB5D, 0xB22}, {0xB94, 0xB92}, {0xBCA, 0xBC6}, {0xBCB, 0xBC7},
+    {0xBCC, 0xBC6}, {0xC48, 0xC46}, {0xCC0, 0xCBF}, {0xCC7, 0xCC6}, {0xCC8, 0xCC6}, {0xCCA, 0xCC6},
+    {0xCCB, 0xCC6}, {0xD4A, 0xD46}, {0xD4B, 0xD47}, {0xD4C, 0xD46}, {0xDDA, 0xDD9}, {0xDDC, 0xDD9},
+    {0xDDD, 0xDD9}, {0xDDE, 0xDD9}, {0xF43, 0xF42}, {0xF4D, 0xF4C}, {0xF52, 0xF51}, {0xF57, 0xF56},
+    {0xF5C, 0xF5B}, {0xF69, 0xF40}, {0xF73, 0xF71}, {0xF75, 0xF71}, {0xF76, 0xFB2}, {0xF78, 0xFB3},
+    {0xF81, 0xF71}, {0xF93, 0xF92}, {0xF9D, 0xF9C}, {0xFA2, 0xFA1}, {0xFA7, 0xFA6}, {0xFAC, 0xFAB},
+    {0xFB9, 0xF90}, {0x1026, 0x1025}, {0x1B06, 0x1B05}, {0x1B08, 0x1B07}, {0x1B0A, 0x1B09}, {0x1B0C, 0x1B0B},
+    {0x1B0E, 0x1B0D}, {0x1B12, 0x1B11}, {0x1B3B, 0x1B3A}, {0x1B3D, 0x1B3C}, {0x1B40, 0x1B3E}, {0x1B41, 0x1B3F},
+    {0x1B43, 0x1B42}, {0x1E00, 0x41}, {0x1E01, 0x61}, {0x1E02, 0x42}, {0x1E03, 0x62}, {0x1E04, 0x42},
+    {0x1E05, 0x62}, {0x1E06, 0x42}, {0x1E07, 0x62}, {0x1E08, 0x43}, {0x1E09, 0x63}, {0x1E0A, 0x44},
+    {0x1E0B, 0x64}, {0x1E0C, 0x44}, {0x1E0D, 0x64}, {0x1E0E, 0x44}, {0x1E0F, 0x64}, {0x1E10, 0x44},
+    {0x1E11, 0x64}, {0x1E12, 0x44}, {0x1E13, 0x64}, {0x1E14, 0x45}, {0x1E15, 0x65}, {0x1E16, 0x45},
+    {0x1E17, 0x65}, {0x1E18, 0x45}, {0x1E19, 0x65}, {0x1E1A, 0x45}, {0x1E1B, 0x65}, {0x1E1C, 0x45},
+    {0x1E1D, 0x65}, {0x1E1E, 0x46}, {0x1E1F, 0x66}, {0x1E20, 0x47}, {0x1E21, 0x67}, {0x1E22, 0x48},
+    {0x1E23, 0x68}, {0x1E24, 0x48}, {0x1E25, 0x68}, {0x1E26, 0x48}, {0x1E27, 0x68}, {0x1E28, 0x48},
+    {0x1E29, 0x68}, {0x1E2A, 0x48}, {0x1E2B, 0x68}, {0x1E2C, 0x49}, {0x1E2D, 0x69}, {0x1E2E, 0x49},
+    {0x1E2F, 0x69}, {0x1E30, 0x4B}, {0x1E31, 0x6B}, {0x1E32, 0x4B}, {0x1E33, 0x6B}, {0x1E34, 0x4B},
+    {0x1E35, 0x6B}, {0x1E36, 0x4C}, {0x1E37, 0x6C}, {0x1E38, 0x4C}, {0x1E39, 0x6C}, {0x1E3A, 0x4C},
+    {0x1E3B, 0x6C}, {0x1E3C, 0x4C}, {0x1E3D, 0x6C}, {0x1E3E, 0x4D}, {0x1E3F, 0x6D}, {0x1E40, 0x4D},
+    {0x1E41, 0x6D}, {0x1E42, 0x4D}, {0x1E43, 0x6D}, {0x1E44, 0x4E}, {0x1E45, 0x6E}, {0x1E46, 0x4E},
+    {0x1E47, 0x6E}, {0x1E48, 0x4E}, {0x1E49, 0x6E}, {0x1E4A, 0x4E}, {0x1E4B, 0x6E}, {0x1E4C, 0x4F},
+    {0x1E4D, 0x6F}, {0x1E4E, 0x4F}, {0x1E4F, 0x6F}, {0x1E50, 0x4F}, {0x1E51, 0x6F}, {0x1E52, 0x4F},
+    {0x1E53, 0x6F}, {0x1E54, 0x50}, {0x1E55, 0x70}, {0x1E56, 0x50}, {0x1E57, 0x70}, {0x1E58, 0x52},
+    {0x1E59, 0x72}, {0x1E5A, 0x52}, {0x1E5B, 0x72}, {0x1E5C, 0x52}, {0x1E5D, 0x72}, {0x1E5E, 0x52},
+    {0x1E5F, 0x72}, {0x1E60, 0x53}, {0x1E61, 0x73}, {0x1E62, 0x53}, {0x1E63, 0x73}, {0x1E64, 0x53},
+    {0x1E65, 0x73}, {0x1E66, 0x53}, {0x1E67, 0x73}, {0x1E68, 0x53}, {0x1E69, 0x73}, {0x1E6A, 0x54},
+    {0x1E6B, 0x74}, {0x1E6C, 0x54}, {0x1E6D, 0x74}, {0x1E6E, 0x54}, {0x1E6F, 0x74}, {0x1E70, 0x54},
+    {0x1E71, 0x74}, {0x1E72, 0x55}, {0x1E73, 0x75}, {0x1E74, 0x55}, {0x1E75, 0x75}, {0x1E76, 0x55},
+    {0x1E77, 0x75}, {0x1E78, 0x55}, {0x1E79, 0x75}, {0x1E7A, 0x55}, {0x1E7B, 0x75}, {0x1E7C, 0x56},
+    {0x1E7D, 0x76}, {0x1E7E, 0x56}, {0x1E7F, 0x76}, {0x1E80, 0x57}, {0x1E81, 0x77}, {0x1E82, 0x57},
+    {0x1E83, 0x77}, {0x1E84, 0x57}, {0x1E85, 0x77}, {0x1E86, 0x57}, {0x1E87, 0x77}, {0x1E88, 0x57},
+    {0x1E89, 0x77}, {0x1E8A, 0x58}, {0x1E8B, 0x78}, {0x1E8C, 0x58}, {0x1E8D, 0x78}, {0x1E8E, 0x59},
+    {0x1E8F, 0x79}, {0x1E90, 0x5A}, {0x1E91, 0x7A}, {0x1E92, 0x5A}, {0x1E93, 0x7A}, {0x1E94, 0x5A},
+    {0x1E95, 0x7A}, {0x1E96, 0x68}, {0x1E97, 0x74}, {0x1E98, 0x77}, {0x1E99, 0x79}, {0x1E9B, 0x17F},
+    {0x1EA0, 0x41}, {0x1EA1, 0x61}, {0x1EA2, 0x41}, {0x1EA3, 0x61}, {0x1EA4, 0x41}, {0x1EA5, 0x61},
+    {0x1EA6, 0x41}, {0x1EA7, 0x61}, {0x1EA8, 0x41}, {0x1EA9, 0x61}, {0x1EAA, 0x41}, {0x1EAB, 0x61},
+    {0x1EAC, 0x41}, {0x1EAD, 0x61}, {0x1EAE, 0x41}, {0x1EAF, 0x61}, {0x1EB0, 0x41}, {0x1EB1, 0x61},
+    {0x1EB2, 0x41}, {0x1EB3, 0x61}, {0x1EB4, 0x41}, {0x1EB5, 0x61}, {0x1EB6, 0x41}, {0x1EB7, 0x61},
+    {0x1EB8, 0x45}, {0x1EB9, 0x65}, {0x1EBA, 0x45}, {0x1EBB, 0x65}, {0x1EBC, 0x45}, {0x1EBD, 0x65},
+    {0x1EBE, 0x45}, {0x1EBF, 0x65}, {0x1EC0, 0x45}, {0x1EC1, 0x65}, {0x1EC2, 0x45}, {0x1EC3, 0x65},
+    {0x1EC4, 0x45}, {0x1EC5, 0x65}, {0x1EC6, 0x45}, {0x1EC7, 0x65}, {0x1EC8, 0x49}, {0x1EC9, 0x69},
+    {0x1ECA, 0x49}, {0x1ECB, 0x69}, {0x1ECC, 0x4F}, {0x1ECD, 0x6F}, {0x1ECE, 0x4F}, {0x1ECF, 0x6F},
+    {0x1ED0, 0x4F}, {0x1ED1, 0x6F}, {0x1ED2, 0x4F}, {0x1ED3, 0x6F}, {0x1ED4, 0x4F}, {0x1ED5, 0x6F},
+    {0x1ED6, 0x4F}, {0x1ED7, 0x6F}, {0x1ED8, 0x4F}, {0x1ED9, 0x6F}, {0x1EDA, 0x4F}, {0x1EDB, 0x6F},
+    {0x1EDC, 0x4F}, {0x1EDD, 0x6F}, {0x1EDE, 0x4F}, {0x1EDF, 0x6F}, {0x1EE0, 0x4F}, {0x1EE1, 0x6F},
+    {0x1EE2, 0x4F}, {0x1EE3, 0x6F}, {0x1EE4, 0x55}, {0x1EE5, 0x75}, {0x1EE6, 0x55}, {0x1EE7, 0x75},
+    {0x1EE8, 0x55}, {0x1EE9, 0x75}, {0x1EEA, 0x55}, {0x1EEB, 0x75}, {0x1EEC, 0x55}, {0x1EED, 0x75},
+    {0x1EEE, 0x55}, {0x1EEF, 0x75}, {0x1EF0, 0x55}, {0x1EF1, 0x75}, {0x1EF2, 0x59}, {0x1EF3, 0x79},
+    {0x1EF4, 0x59}, {0x1EF5, 0x79}, {0x1EF6, 0x59}, {0x1EF7, 0x79}, {0x1EF8, 0x59}, {0x1EF9, 0x79},
+    {0x1F00, 0x3B1}, {0x1F01, 0x3B1}, {0x1F02, 0x3B1}, {0x1F03, 0x3B1}, {0x1F04, 0x3B1}, {0x1F05, 0x3B1},
+    {0x1F06, 0x3B1}, {0x1F07, 0x3B1}, {0x1F08, 0x391}, {0x1F09, 0x391}, {0x1F0A, 0x391}, {0x1F0B, 0x391},
+    {0x1F0C, 0x391}, {0x1F0D, 0x391}, {0x1F0E, 0x391}, {0x1F0F, 0x391}, {0x1F10, 0x3B5}, {0x1F11, 0x3B5},
+    {0x1F12, 0x3B5}, {0x1F13, 0x3B5}, {0x1F14, 0x3B5}, {0x1F15, 0x3B5}, {0x1F18, 0x395}, {0x1F19, 0x395},
+    {0x1F1A, 0x395}, {0x1F1B, 0x395}, {0x1F1C, 0x395}, {0x1F1D, 0x395}, {0x1F20, 0x3B7}, {0x1F21, 0x3B7},
+    {0x1F22, 0x3B7}, {0x1F23, 0x3B7}, {0x1F24, 0x3B7}, {0x1F25, 0x3B7}, {0x1F26, 0x3B7}, {0x1F27, 0x3B7},
+    {0x1F28, 0x397}, {0x1F29, 0x397}, {0x1F2A, 0x397}, {0x1F2B, 0x397}, {0x1F2C, 0x397}, {0x1F2D, 0x397},
+    {0x1F2E, 0x397}, {0x1F2F, 0x397}, {0x1F30, 0x3B9}, {0x1F31, 0x3B9}, {0x1F32, 0x3B9}, {0x1F33, 0x3B9},
+    {0x1F34, 0x3B9}, {0x1F35, 0x3B9}, {0x1F36, 0x3B9}, {0x1F37, 0x3B9}, {0x1F38, 0x399}, {0x1F39, 0x399},
+    {0x1F3A, 0x399}, {0x1F3B, 0x399}, {0x1F3C, 0x399}, {0x1F3D, 0x399}, {0x1F3E, 0x399}, {0x1F3F, 0x399},
+    {0x1F40, 0x3BF}, {0x1F41, 0x3BF}, {0x1F42, 0x3BF}, {0x1F43, 0x3BF}, {0x1F44, 0x3BF}, {0x1F45, 0x3BF},
+    {0x1F48, 0x39F}, {0x1F49, 0x39F}, {0x1F4A, 0x39F}, {0x1F4B, 0x39F}, {0x1F4C, 0x39F}, {0x1F4D, 0x39F},
+    {0x1F50, 0x3C5}, {0x1F51, 0x3C5}, {0x1F52, 0x3C5}, {0x1F53, 0x3C5}, {0x1F54, 0x3C5}, {0x1F55, 0x3C5},
+    {0x1F56, 0x3C5}, {0x1F57, 0x3C5}, {0x1F59, 0x3A5}, {0x1F5B, 0x3A5}, {0x1F5D, 0x3A5}, {0x1F5F, 0x3A5},
+    {0x1F60, 0x3C9}, {0x1F61, 0x3C9}, {0x1F62, 0x3C9}, {0x1F63, 0x3C9}, {0x1F64, 0x3C9}, {0x1F65, 0x3C9},
+    {0x1F66, 0x3C9}, {0x1F67, 0x3C9}, {0x1F68, 0x3A9}, {0x1F69, 0x3A9}, {0x1F6A, 0x3A9}, {0x1F6B, 0x3A9},
+    {0x1F6C, 0x3A9}, {0x1F6D, 0x3A9}, {0x1F6E, 0x3A9}, {0x1F6F, 0x3A9}, {0x1F70, 0x3B1}, {0x1F71, 0x3B1},
+    {0x1F72, 0x3B5}, {0x1F73, 0x3B5}, {0x1F74, 0x3B7}, {0x1F75, 0x3B7}, {0x1F76, 0x3B9}, {0x1F77, 0x3B9},
+    {0x1F78, 0x3BF}, {0x1F79, 0x3BF}, {0x1F7A, 0x3C5}, {0x1F7B, 0x3C5}, {0x1F7C, 0x3C9}, {0x1F7D, 0x3C9},
+    {0x1F80, 0x3B1}, {0x1F81, 0x3B1}, {0x1F82, 0x3B1}, {0x1F83, 0x3B1}, {0x1F84, 0x3B1}, {0x1F85, 0x3B1},
+    {0x1F86, 0x3B1}, {0x1F87, 0x3B1}, {0x1F88, 0x391}, {0x1F89, 0x391}, {0x1F8A, 0x391}, {0x1F8B, 0x391},
+    {0x1F8C, 0x391}, {0x1F8D, 0x391}, {0x1F8E, 0x391}, {0x1F8F, 0x391}, {0x1F90, 0x3B7}, {0x1F91, 0x3B7},
+    {0x1F92, 0x3B7}, {0x1F93, 0x3B7}, {0x1F94, 0x3B7}, {0x1F95, 0x3B7}, {0x1F96, 0x3B7}, {0x1F97, 0x3B7},
+    {0x1F98, 0x397}, {0x1F99, 0x397}, {0x1F9A, 0x397}, {0x1F9B, 0x397}, {0x1F9C, 0x397}, {0x1F9D, 0x397},
+    {0x1F9E, 0x397}, {0x1F9F, 0x397}, {0x1FA0, 0x3C9}, {0x1FA1, 0x3C9}, {0x1FA2, 0x3C9}, {0x1FA3, 0x3C9},
+    {0x1FA4, 0x3C9}, {0x1FA5, 0x3C9}, {0x1FA6, 0x3C9}, {0x1FA7, 0x3C9}, {0x1FA8, 0x3A9}, {0x1FA9, 0x3A9},
+    {0x1FAA, 0x3A9}, {0x1FAB, 0x3A9}, {0x1FAC, 0x3A9}, {0x1FAD, 0x3A9}, {0x1FAE, 0x3A9}, {0x1FAF, 0x3A9},
+    {0x1FB0, 0x3B1}, {0x1FB1, 0x3B1}, {0x1FB2, 0x3B1}, {0x1FB3, 0x3B1}, {0x1FB4, 0x3B1}, {0x1FB6, 0x3B1},
+    {0x1FB7, 0x3B1}, {0x1FB8, 0x391}, {0x1FB9, 0x391}, {0x1FBA, 0x391}, {0x1FBB, 0x391}, {0x1FBC, 0x391},
+    {0x1FBE, 0x3B9}, {0x1FC1, 0xA8}, {0x1FC2, 0x3B7}, {0x1FC3, 0x3B7}, {0x1FC4, 0x3B7}, {0x1FC6, 0x3B7},
+    {0x1FC7, 0x3B7}, {0x1FC8, 0x395}, {0x1FC9, 0x395}, {0x1FCA, 0x397}, {0x1FCB, 0x397}, {0x1FCC, 0x397},
+    {0x1FCD, 0x1FBF}, {0x1FCE, 0x1FBF}, {0x1FCF, 0x1FBF}, {0x1FD0, 0x3B9}, {0x1FD1, 0x3B9}, {0x1FD2, 0x3B9},
+    {0x1FD3, 0x3B9}, {0x1FD6, 0x3B9}, {0x1FD7, 0x3B9}, {0x1FD8, 0x399}, {0x1FD9, 0x399}, {0x1FDA, 0x399},
+    {0x1FDB, 0x399}, {0x1FDD, 0x1FFE}, {0x1FDE, 0x1FFE}, {0x1FDF, 0x1FFE}, {0x1FE0, 0x3C5}, {0x1FE1, 0x3C5},
+    {0x1FE2, 0x3C5}, {0x1FE3, 0x3C5}, {0x1FE4, 0x3C1}, {0x1FE5, 0x3C1}, {0x1FE6, 0x3C5}, {0x1FE7, 0x3C5},
+    {0x1FE8, 0x3A5}, {0x1FE9, 0x3A5}, {0x1FEA, 0x3A5}, {0x1FEB, 0x3A5}, {0x1FEC, 0x3A1}, {0x1FED, 0xA8},
+    {0x1FEE, 0xA8}, {0x1FEF, 0x60}, {0x1FF2, 0x3C9}, {0x1FF3, 0x3C9}, {0x1FF4, 0x3C9}, {0x1FF6, 0x3C9},
+    {0x1FF7, 0x3C9}, {0x1FF8, 0x39F}, {0x1FF9, 0x39F}, {0x1FFA, 0x3A9}, {0x1FFB, 0x3A9}, {0x1FFC, 0x3A9},
+    {0x1FFD, 0xB4}, {0x2000, 0x2002}, {0x2001, 0x2003}, {0x2126, 0x3A9}, {0x212A, 0x4B}, {0x212B, 0x41},
+    {0x219A, 0x2190}, {0x219B, 0x2192}, {0x21AE, 0x2194}, {0x21CD, 0x21D0}, {0x21CE, 0x21D4}, {0x21CF, 0x21D2},
+    {0x2204, 0x2203}, {0x2209, 0x2208}, {0x220C, 0x220B}, {0x2224, 0x2223}, {0x2226, 0x2225}, {0x2241, 0x223C},
+    {0x2244, 0x2243}, {0x2247, 0x2245}, {0x2249, 0x2248}, {0x2260, 0x3D}, {0x2262, 0x2261}, {0x226D, 0x224D},
+    {0x226E, 0x3C}, {0x226F, 0x3E}, {0x2270, 0x2264}, {0x2271, 0x2265}, {0x2274, 0x2272}, {0x2275, 0x2273},
+    {0x2278, 0x2276}, {0x2279, 0x2277}, {0x2280, 0x227A}, {0x2281, 0x227B}, {0x2284, 0x2282}, {0x2285, 0x2283},
+    {0x2288, 0x2286}, {0x2289, 0x2287}, {0x22AC, 0x22A2}, {0x22AD, 0x22A8}, {0x22AE, 0x22A9}, {0x22AF, 0x22AB},
+    {0x22E0, 0x227C}, {0x22E1, 0x227D}, {0x22E2, 0x2291}, {0x22E3, 0x2292}, {0x22EA, 0x22B2}, {0x22EB, 0x22B3},
+    {0x22EC, 0x22B4}, {0x22ED, 0x22B5}, {0x2329, 0x3008}, {0x232A, 0x3009}, {0x2ADC, 0x2ADD}, {0x304C, 0x304B},
+    {0x304E, 0x304D}, {0x3050, 0x304F}, {0x3052, 0x3051}, {0x3054, 0x3053}, {0x3056, 0x3055}, {0x3058, 0x3057},
+    {0x305A, 0x3059}, {0x305C, 0x305B}, {0x305E, 0x305D}, {0x3060, 0x305F}, {0x3062, 0x3061}, {0x3065, 0x3064},
+    {0x3067, 0x3066}, {0x3069, 0x3068}, {0x3070, 0x306F}, {0x3071, 0x306F}, {0x3073, 0x3072}, {0x3074, 0x3072},
+    {0x3076, 0x3075}, {0x3077, 0x3075}, {0x3079, 0x3078}, {0x307A, 0x3078}, {0x307C, 0x307B}, {0x307D, 0x307B},
+    {0x3094, 0x3046}, {0x309E, 0x309D}, {0x30AC, 0x30AB}, {0x30AE, 0x30AD}, {0x30B0, 0x30AF}, {0x30B2, 0x30B1},
+    {0x30B4, 0x30B3}, {0x30B6, 0x30B5}, {0x30B8, 0x30B7}, {0x30BA, 0x30B9}, {0x30BC, 0x30BB}, {0x30BE, 0x30BD},
+    {0x30C0, 0x30BF}, {0x30C2, 0x30C1}, {0x30C5, 0x30C4}, {0x30C7, 0x30C6}, {0x30C9, 0x30C8}, {0x30D0, 0x30CF},
+    {0x30D1, 0x30CF}, {0x30D3, 0x30D2}, {0x30D4, 0x30D2}, {0x30D6, 0x30D5}, {0x30D7, 0x30D5}, {0x30D9, 0x30D8},
+    {0x30DA, 0x30D8}, {0x30DC, 0x30DB}, {0x30DD, 0x30DB}, {0x30F4, 0x30A6}, {0x30F7, 0x30EF}, {0x30F8, 0x30F0},
+    {0x30F9, 0x30F1}, {0x30FA, 0x30F2}, {0x30FE, 0x30FD}, {0xF900, 0x8C48}, {0xF901, 0x66F4}, {0xF902, 0x8ECA},
+    {0xF903, 0x8CC8}, {0xF904, 0x6ED1}, {0xF905, 0x4E32}, {0xF906, 0x53E5}, {0xF907, 0x9F9C}, {0xF908, 0x9F9C},
+    {0xF909, 0x5951}, {0xF90A, 0x91D1}, {0xF90B, 0x5587}, {0xF90C, 0x5948}, {0xF90D, 0x61F6}, {0xF90E, 0x7669},
+    {0xF90F, 0x7F85}, {0xF910, 0x863F}, {0xF911, 0x87BA}, {0xF912, 0x88F8}, {0xF913, 0x908F}, {0xF914, 0x6A02},
+    {0xF915, 0x6D1B}, {0xF916, 0x70D9}, {0xF917, 0x73DE}, {0xF918, 0x843D}, {0xF919, 0x916A}, {0xF91A, 0x99F1},
+    {0xF91B, 0x4E82}, {0xF91C, 0x5375}, {0xF91D, 0x6B04}, {0xF91E, 0x721B}, {0xF91F, 0x862D}, {0xF920, 0x9E1E},
+    {0xF921, 0x5D50}, {0xF922, 0x6FEB}, {0xF923, 0x85CD}, {0xF924, 0x8964}, {0xF925, 0x62C9}, {0xF926, 0x81D8},
+    {0xF927, 0x881F}, {0xF928, 0x5ECA}, {0xF929, 0x6717}, {0xF92A, 0x6D6A}, {0xF92B, 0x72FC}, {0xF92C, 0x90CE},
+    {0xF92D, 0x4F86}, {0xF92E, 0x51B7}, {0xF92F, 0x52DE}, {0xF930, 0x64C4}, {0xF931, 0x6AD3}, {0xF932, 0x7210},
+    {0xF933, 0x76E7}, {0xF934, 0x8001}, {0xF935, 0x8606}, {0xF936, 0x865C}, {0xF937, 0x8DEF}, {0xF938, 0x9732},
+    {0xF939, 0x9B6F}, {0xF93A, 0x9DFA}, {0xF93B, 0x788C}, {0xF93C, 0x797F}, {0xF93D, 0x7DA0}, {0xF93E, 0x83C9},
+    {0xF93F, 0x9304}, {0xF940, 0x9E7F}, {0xF941, 0x8AD6}, {0xF942, 0x58DF}, {0xF943, 0x5F04}, {0xF944, 0x7C60},
+    {0xF945, 0x807E}, {0xF946, 0x7262}, {0xF947, 0x78CA}, {0xF948, 0x8CC2}, {0xF949, 0x96F7}, {0xF94A, 0x58D8},
+    {0xF94B, 0x5C62}, {0xF94C, 0x6A13}, {0xF94D, 0x6DDA}, {0xF94E, 0x6F0F}, {0xF94F, 0x7D2F}, {0xF950, 0x7E37},
+    {0xF951, 0x964B}, {0xF952, 0x52D2}, {0xF953, 0x808B}, {0xF954, 0x51DC}, {0xF955, 0x51CC}, {0xF956, 0x7A1C},
+    {0xF957, 0x7DBE}, {0xF958, 0x83F1}, {0xF959, 0x9675}, {0xF95A, 0x8B80}, {0xF95B, 0x62CF}, {0xF95C, 0x6A02},
+    {0xF95D, 0x8AFE}, {0xF95E, 0x4E39}, {0xF95F, 0x5BE7}, {0xF960, 0x6012}, {0xF961, 0x7387}, {0xF962, 0x7570},
+    {0xF963, 0x5317}, {0xF964, 0x78FB}, {0xF965, 0x4FBF}, {0xF966, 0x5FA9}, {0xF967, 0x4E0D}, {0xF968, 0x6CCC},
+    {0xF969, 0x6578}, {0xF96A, 0x7D22}, {0xF96B, 0x53C3}, {0xF96C, 0x585E}, {0xF96D, 0x7701}, {0xF96E, 0x8449},
+    {0xF96F, 0x8AAA}, {0xF970, 0x6BBA}, {0xF971, 0x8FB0}, {0xF972, 0x6C88}, {0xF973, 0x62FE}, {0xF974, 0x82E5},
+    {0xF975, 0x63A0}, {0xF976, 0x7565}, {0xF977, 0x4EAE}, {0xF978, 0x5169}, {0xF979, 0x51C9}, {0xF97A, 0x6881},
+    {0xF97B, 0x7CE7}, {0xF97C, 0x826F}, {0xF97D, 0x8AD2}, {0xF97E, 0x91CF}, {0xF97F, 0x52F5}, {0xF980, 0x5442},
+    {0xF981, 0x5973}, {0xF982, 0x5EEC}, {0xF983, 0x65C5}, {0xF984, 0x6FFE}, {0xF985, 0x792A}, {0xF986, 0x95AD},
+    {0xF987, 0x9A6A}, {0xF988, 0x9E97}, {0xF989, 0x9ECE}, {0xF98A, 0x529B}, {0xF98B, 0x66C6}, {0xF98C, 0x6B77},
+    {0xF98D, 0x8F62}, {0xF98E, 0x5E74}, {0xF98F, 0x6190}, {0xF990, 0x6200}, {0xF991, 0x649A}, {0xF992, 0x6F23},
+    {0xF993, 0x7149}, {0xF994, 0x7489}, {0xF995, 0x79CA}, {0xF996, 0x7DF4}, {0xF997, 0x806F}, {0xF998, 0x8F26},
+    {0xF999, 0x84EE}, {0xF99A, 0x9023}, {0xF99B, 0x934A}, {0xF99C, 0x5217}, {0xF99D, 0x52A3}, {0xF99E, 0x54BD},
+    {0xF99F, 0x70C8}, {0xF9A0, 0x88C2}, {0xF9A1, 0x8AAA}, {0xF9A2, 0x5EC9}, {0xF9A3, 0x5FF5}, {0xF9A4, 0x637B},
+    {0xF9A5, 0x6BAE}, {0xF9A6, 0x7C3E}, {0xF9A7, 0x7375}, {0xF9A8, 0x4EE4}, {0xF9A9, 0x56F9}, {0xF9AA, 0x5BE7},
+    {0xF9AB, 0x5DBA}, {0xF9AC, 0x601C}, {0xF9AD, 0x73B2}, {0xF9AE, 0x7469}, {0xF9AF, 0x7F9A}, {0xF9B0, 0x8046},
+    {0xF9B1, 0x9234}, {0xF9B2, 0x96F6}, {0xF9B3, 0x9748}, {0xF9B4, 0x9818}, {0xF9B5, 0x4F8B}, {0xF9B6, 0x79AE},
+    {0xF9B7, 0x91B4}, {0xF9B8, 0x96B8}, {0xF9B9, 0x60E1}, {0xF9BA, 0x4E86}, {0xF9BB, 0x50DA}, {0xF9BC, 0x5BEE},
+    {0xF9BD, 0x5C3F}, {0xF9BE, 0x6599}, {0xF9BF, 0x6A02}, {0xF9C0, 0x71CE}, {0xF9C1, 0x7642}, {0xF9C2, 0x84FC},
+    {0xF9C3, 0x907C}, {0xF9C4, 0x9F8D}, {0xF9C5, 0x6688}, {0xF9C6, 0x962E}, {0xF9C7, 0x5289}, {0xF9C8, 0x677B},
+    {0xF9C9, 0x67F3}, {0xF9CA, 0x6D41}, {0xF9CB, 0x6E9C}, {0xF9CC, 0x7409}, {0xF9CD, 0x7559}, {0xF9CE, 0x786B},
+    {0xF9CF, 0x7D10}, {0xF9D0, 0x985E}, {0xF9D1, 0x516D}, {0xF9D2, 0x622E}, {0xF9D3, 0x9678}, {0xF9D4, 0x502B},
+    {0xF9D5, 0x5D19}, {0xF9D6, 0x6DEA}, {0xF9D7, 0x8F2A}, {0xF9D8, 0x5F8B}, {0xF9D9, 0x6144}, {0xF9DA, 0x6817},
+    {0xF9DB, 0x7387}, {0xF9DC, 0x9686}, {0xF9DD, 0x5229}, {0xF9DE, 0x540F}, {0xF9DF, 0x5C65}, {0xF9E0, 0x6613},
+    {0xF9E1, 0x674E}, {0xF9E2, 0x68A8}, {0xF9E3, 0x6CE5}, {0xF9E4, 0x7406}, {0xF9E5, 0x75E2}, {0xF9E6, 0x7F79},
+    {0xF9E7, 0x88CF}, {0xF9E8, 0x88E1}, {0xF9E9, 0x91CC}, {0xF9EA, 0x96E2}, {0xF9EB, 0x533F}, {0xF9EC, 0x6EBA},
+    {0xF9ED, 0x541D}, {0xF9EE, 0x71D0}, {0xF9EF, 0x7498}, {0xF9F0, 0x85FA}, {0xF9F1, 0x96A3}, {0xF9F2, 0x9C57},
+    {0xF9F3, 0x9E9F}, {0xF9F4, 0x6797}, {0xF9F5, 0x6DCB}, {0xF9F6, 0x81E8}, {0xF9F7, 0x7ACB}, {0xF9F8, 0x7B20},
+    {0xF9F9, 0x7C92}, {0xF9FA, 0x72C0}, {0xF9FB, 0x7099}, {0xF9FC, 0x8B58}, {0xF9FD, 0x4EC0}, {0xF9FE, 0x8336},
+    {0xF9FF, 0x523A}, {0xFA00, 0x5207}, {0xFA01, 0x5EA6}, {0xFA02, 0x62D3}, {0xFA03, 0x7CD6}, {0xFA04, 0x5B85},
+    {0xFA05, 0x6D1E}, {0xFA06, 0x66B4}, {0xFA07, 0x8F3B}, {0xFA08, 0x884C}, {0xFA09, 0x964D}, {0xFA0A, 0x898B},
+    {0xFA0B, 0x5ED3}, {0xFA0C, 0x5140}, {0xFA0D, 0x55C0}, {0xFA10, 0x585A}, {0xFA12, 0x6674}, {0xFA15, 0x51DE},
+    {0xFA16, 0x732A}, {0xFA17, 0x76CA}, {0xFA18, 0x793C}, {0xFA19, 0x795E}, {0xFA1A, 0x7965}, {0xFA1B, 0x798F},
+    {0xFA1C, 0x9756}, {0xFA1D, 0x7CBE}, {0xFA1E, 0x7FBD}, {0xFA20, 0x8612}, {0xFA22, 0x8AF8}, {0xFA25, 0x9038},
+    {0xFA26, 0x90FD}, {0xFA2A, 0x98EF}, {0xFA2B, 0x98FC}, {0xFA2C, 0x9928}, {0xFA2D, 0x9DB4}, {0xFA2E, 0x90DE},
+    {0xFA2F, 0x96B7}, {0xFA30, 0x4FAE}, {0xFA31, 0x50E7}, {0xFA32, 0x514D}, {0xFA33, 0x52C9}, {0xFA34, 0x52E4},
+    {0xFA35, 0x5351}, {0xFA36, 0x559D}, {0xFA37, 0x5606}, {0xFA38, 0x5668}, {0xFA39, 0x5840}, {0xFA3A, 0x58A8},
+    {0xFA3B, 0x5C64}, {0xFA3C, 0x5C6E}, {0xFA3D, 0x6094}, {0xFA3E, 0x6168}, {0xFA3F, 0x618E}, {0xFA40, 0x61F2},
+    {0xFA41, 0x654F}, {0xFA42, 0x65E2}, {0xFA43, 0x6691}, {0xFA44, 0x6885}, {0xFA45, 0x6D77}, {0xFA46, 0x6E1A},
+    {0xFA47, 0x6F22}, {0xFA48, 0x716E}, {0xFA49, 0x722B}, {0xFA4A, 0x7422}, {0xFA4B, 0x7891}, {0xFA4C, 0x793E},
+    {0xFA4D, 0x7949}, {0xFA4E, 0x7948}, {0xFA4F, 0x7950}, {0xFA50, 0x7956}, {0xFA51, 0x795D}, {0xFA52, 0x798D},
+    {0xFA53, 0x798E}, {0xFA54, 0x7A40}, {0xFA55, 0x7A81}, {0xFA56, 0x7BC0}, {0xFA57, 0x7DF4}, {0xFA58, 0x7E09},
+    {0xFA59, 0x7E41}, {0xFA5A, 0x7F72}, {0xFA5B, 0x8005}, {0xFA5C, 0x81ED}, {0xFA5D, 0x8279}, {0xFA5E, 0x8279},
+    {0xFA5F, 0x8457}, {0xFA60, 0x8910}, {0xFA61, 0x8996}, {0xFA62, 0x8B01}, {0xFA63, 0x8B39}, {0xFA64, 0x8CD3},
+    {0xFA65, 0x8D08}, {0xFA66, 0x8FB6}, {0xFA67, 0x9038}, {0xFA68, 0x96E3}, {0xFA69, 0x97FF}, {0xFA6A, 0x983B},
+    {0xFA6B, 0x6075}, {0xFA6C, 0x242EE}, {0xFA6D, 0x8218}, {0xFA70, 0x4E26}, {0xFA71, 0x51B5}, {0xFA72, 0x5168},
+    {0xFA73, 0x4F80}, {0xFA74, 0x5145}, {0xFA75, 0x5180}, {0xFA76, 0x52C7}, {0xFA77, 0x52FA}, {0xFA78, 0x559D},
+    {0xFA79, 0x5555}, {0xFA7A, 0x5599}, {0xFA7B, 0x55E2}, {0xFA7C, 0x585A}, {0xFA7D, 0x58B3}, {0xFA7E, 0x5944},
+    {0xFA7F, 0x5954}, {0xFA80, 0x5A62}, {0xFA81, 0x5B28}, {0xFA82, 0x5ED2}, {0xFA83, 0x5ED9}, {0xFA84, 0x5F69},
+    {0xFA85, 0x5FAD}, {0xFA86, 0x60D8}, {0xFA87, 0x614E}, {0xFA88, 0x6108}, {0xFA89, 0x618E}, {0xFA8A, 0x6160},
+    {0xFA8B, 0x61F2}, {0xFA8C, 0x6234}, {0xFA8D, 0x63C4}, {0xFA8E, 0x641C}, {0xFA8F, 0x6452}, {0xFA90, 0x6556},
+    {0xFA91, 0x6674}, {0xFA92, 0x6717}, {0xFA93, 0x671B}, {0xFA94, 0x6756}, {0xFA95, 0x6B79}, {0xFA96, 0x6BBA},
+    {0xFA97, 0x6D41}, {0xFA98, 0x6EDB}, {0xFA99, 0x6ECB}, {0xFA9A, 0x6F22}, {0xFA9B, 0x701E}, {0xFA9C, 0x716E},
+    {0xFA9D, 0x77A7}, {0xFA9E, 0x7235}, {0xFA9F, 0x72AF}, {0xFAA0, 0x732A}, {0xFAA1, 0x7471}, {0xFAA2, 0x7506},
+    {0xFAA3, 0x753B}, {0xFAA4, 0x761D}, {0xFAA5, 0x761F}, {0xFAA6, 0x76CA}, {0xFAA7, 0x76DB}, {0xFAA8, 0x76F4},
+    {0xFAA9, 0x774A}, {0xFAAA, 0x7740}, {0xFAAB, 0x78CC}, {0xFAAC, 0x7AB1}, {0xFAAD, 0x7BC0}, {0xFAAE, 0x7C7B},
+    {0xFAAF, 0x7D5B}, {0xFAB0, 0x7DF4}, {0xFAB1, 0x7F3E}, {0xFAB2, 0x8005}, {0xFAB3, 0x8352}, {0xFAB4, 0x83EF},
+    {0xFAB5, 0x8779}, {0xFAB6, 0x8941}, {0xFAB7, 0x8986}, {0xFAB8, 0x8996}, {0xFAB9, 0x8ABF}, {0xFABA, 0x8AF8},
+    {0xFABB, 0x8ACB}, {0xFABC, 0x8B01}, {0xFABD, 0x8AFE}, {0xFABE, 0x8AED}, {0xFABF, 0x8B39}, {0xFAC0, 0x8B8A},
+    {0xFAC1, 0x8D08}, {0xFAC2, 0x8F38}, {0xFAC3, 0x9072}, {0xFAC4, 0x9199}, {0xFAC5, 0x9276}, {0xFAC6, 0x967C},
+    {0xFAC7, 0x96E3}, {0xFAC8, 0x9756}, {0xFAC9, 0x97DB}, {0xFACA, 0x97FF}, {0xFACB, 0x980B}, {0xFACC, 0x983B},
+    {0xFACD, 0x9B12}, {0xFACE, 0x9F9C}, {0xFACF, 0x2284A}, {0xFAD0, 0x22844}, {0xFAD1, 0x233D5}, {0xFAD2, 0x3B9D},
+    {0xFAD3, 0x4018}, {0xFAD4, 0x4039}, {0xFAD5, 0x25249}, {0xFAD6, 0x25CD0}, {0xFAD7, 0x27ED3}, {0xFAD8, 0x9F43},
+    {0xFAD9, 0x9F8E}, {0xFB1D, 0x5D9}, {0xFB1F, 0x5F2}, {0xFB2A, 0x5E9}, {0xFB2B, 0x5E9}, {0xFB2C, 0x5E9},
+    {0xFB2D, 0x5E9}, {0xFB2E, 0x5D0}, {0xFB2F, 0x5D0}, {0xFB30, 0x5D0}, {0xFB31, 0x5D1}, {0xFB32, 0x5D2},
+    {0xFB33, 0x5D3}, {0xFB34, 0x5D4}, {0xFB35, 0x5D5}, {0xFB36, 0x5D6}, {0xFB38, 0x5D8}, {0xFB39, 0x5D9},
+    {0xFB3A, 0x5DA}, {0xFB3B, 0x5DB}, {0xFB3C, 0x5DC}, {0xFB3E, 0x5DE}, {0xFB40, 0x5E0}, {0xFB41, 0x5E1},
+    {0xFB43, 0x5E3}, {0xFB44, 0x5E4}, {0xFB46, 0x5E6}, {0xFB47, 0x5E7}, {0xFB48, 0x5E8}, {0xFB49, 0x5E9},
+    {0xFB4A, 0x5EA}, {0xFB4B, 0x5D5}, {0xFB4C, 0x5D1}, {0xFB4D, 0x5DB}, {0xFB4E, 0x5E4}, {0x1109A, 0x11099},
+    {0x1109C, 0x1109B}, {0x110AB, 0x110A5}, {0x1112E, 0x11131}, {0x1112F, 0x11132}, {0x1134B, 0x11347}, {0x1134C, 0x11347},
+    {0x114BB, 0x114B9}, {0x114BC, 0x114B9}, {0x114BE, 0x114B9}, {0x115BA, 0x115B8}, {0x115BB, 0x115B9}, {0x11938, 0x11935},
+    {0x1D15E, 0x1D157}, {0x1D15F, 0x1D158}, {0x1D160, 0x1D158}, {0x1D161, 0x1D158}, {0x1D162, 0x1D158}, {0x1D163, 0x1D158},
+    {0x1D164, 0x1D158}, {0x1D1BB, 0x1D1B9}, {0x1D1BC, 0x1D1BA}, {0x1D1BD, 0x1D1B9}, {0x1D1BE, 0x1D1BA}, {0x1D1BF, 0x1D1B9},
+    {0x1D1C0, 0x1D1BA}, {0x2F800, 0x4E3D}, {0x2F801, 0x4E38}, {0x2F802, 0x4E41}, {0x2F803, 0x20122}, {0x2F804, 0x4F60},
+    {0x2F805, 0x4FAE}, {0x2F806, 0x4FBB}, {0x2F807, 0x5002}, {0x2F808, 0x507A}, {0x2F809, 0x5099}, {0x2F80A, 0x50E7},
+    {0x2F80B, 0x50CF}, {0x2F80C, 0x349E}, {0x2F80D, 0x2063A}, {0x2F80E, 0x514D}, {0x2F80F, 0x5154}, {0x2F810, 0x5164},
+    {0x2F811, 0x5177}, {0x2F812, 0x2051C}, {0x2F813, 0x34B9}, {0x2F814, 0x5167}, {0x2F815, 0x518D}, {0x2F816, 0x2054B},
+    {0x2F817, 0x5197}, {0x2F818, 0x51A4}, {0x2F819, 0x4ECC}, {0x2F81A, 0x51AC}, {0x2F81B, 0x51B5}, {0x2F81C, 0x291DF},
+    {0x2F81D, 0x51F5}, {0x2F81E, 0x5203}, {0x2F81F, 0x34DF}, {0x2F820, 0x523B}, {0x2F821, 0x5246}, {0x2F822, 0x5272},
+    {0x2F823, 0x5277}, {0x2F824, 0x3515}, {0x2F825, 0x52C7}, {0x2F826, 0x52C9}, {0x2F827, 0x52E4}, {0x2F828, 0x52FA},
+    {0x2F829, 0x5305}, {0x2F82A, 0x5306}, {0x2F82B, 0x5317}, {0x2F82C, 0x5349}, {0x2F82D, 0x5351}, {0x2F82E, 0x535A},
+    {0x2F82F, 0x5373}, {0x2F830, 0x537D}, {0x2F831, 0x537F}, {0x2F832, 0x537F}, {0x2F833, 0x537F}, {0x2F834, 0x20A2C},
+    {0x2F835, 0x7070}, {0x2F836, 0x53CA}, {0x2F837, 0x53DF}, {0x2F838, 0x20B63}, {0x2F839, 0x53EB}, {0x2F83A, 0x53F1},
+    {0x2F83B, 0x5406}, {0x2F83C, 0x549E}, {0x2F83D, 0x5438}, {0x2F83E, 0x5448}, {0x2F83F, 0x5468}, {0x2F840, 0x54A2},
+    {0x2F841, 0x54F6}, {0x2F842, 0x5510}, {0x2F843, 0x5553}, {0x2F844, 0x5563}, {0x2F845, 0x5584}, {0x2F846, 0x5584},
+    {0x2F847, 0x5599}, {0x2F848, 0x55AB}, {0x2F849, 0x55B3}, {0x2F84A, 0x55C2}, {0x2F84B, 0x5716}, {0x2F84C, 0x5606},
+    {0x2F84D, 0x5717}, {0x2F84E, 0x5651}, {0x2F84F, 0x5674}, {0x2F850, 0x5207}, {0x2F851, 0x58EE}, {0x2F852, 0x57CE},
+    {0x2F853, 0x57F4}, {0x2F854, 0x580D}, {0x2F855, 0x578B}, {0x2F856, 0x5832}, {0x2F857, 0x5831}, {0x2F858, 0x58AC},
+    {0x2F859, 0x214E4}, {0x2F85A, 0x58F2}, {0x2F85B, 0x58F7}, {0x2F85C, 0x5906}, {0x2F85D, 0x591A}, {0x2F85E, 0x5922},
+    {0x2F85F, 0x5962}, {0x2F860, 0x216A8}, {0x2F861, 0x216EA}, {0x2F862, 0x59EC}, {0x2F863, 0x5A1B}, {0x2F864, 0x5A27},
+    {0x2F865, 0x59D8}, {0x2F866, 0x5A66}, {0x2F867, 0x36EE}, {0x2F868, 0x36FC}, {0x2F869, 0x5B08}, {0x2F86A, 0x5B3E},
+    {0x2F86B, 0x5B3E}, {0x2F86C, 0x219C8}, {0x2F86D, 0x5BC3}, {0x2F86E, 0x5BD8}, {0x2F86F, 0x5BE7}, {0x2F870, 0x5BF3},
+    {0x2F871, 0x21B18}, {0x2F872, 0x5BFF}, {0x2F873, 0x5C06}, {0x2F874, 0x5F53}, {0x2F875, 0x5C22}, {0x2F876, 0x3781},
+    {0x2F877, 0x5C60}, {0x2F878, 0x5C6E}, {0x2F879, 0x5CC0}, {0x2F87A, 0x5C8D}, {0x2F87B, 0x21DE4}, {0x2F87C, 0x5D43},
+    {0x2F87D, 0x21DE6}, {0x2F87E, 0x5D6E}, {0x2F87F, 0x5D6B}, {0x2F880, 0x5D7C}, {0x2F881, 0x5DE1}, {0x2F882, 0x5DE2},
+    {0x2F883, 0x382F}, {0x2F884, 0x5DFD}, {0x2F885, 0x5E28}, {0x2F886, 0x5E3D}, {0x2F887, 0x5E69}, {0x2F888, 0x3862},
+    {0x2F889, 0x22183}, {0x2F88A, 0x387C}, {0x2F88B, 0x5EB0}, {0x2F88C, 0x5EB3}, {0x2F88D, 0x5EB6}, {0x2F88E, 0x5ECA},
+    {0x2F88F, 0x2A392}, {0x2F890, 0x5EFE}, {0x2F891, 0x22331}, {0x2F892, 0x22331}, {0x2F893, 0x8201}, {0x2F894, 0x5F22},
+    {0x2F895, 0x5F22}, {0x2F896, 0x38C7}, {0x2F897, 0x232B8}, {0x2F898, 0x261DA}, {0x2F899, 0x5F62}, {0x2F89A, 0x5F6B},
+    {0x2F89B, 0x38E3}, {0x2F89C, 0x5F9A}, {0x2F89D, 0x5FCD}, {0x2F89E, 0x5FD7}, {0x2F89F, 0x5FF9}, {0x2F8A0, 0x6081},
+    {0x2F8A1, 0x393A}, {0x2F8A2, 0x391C}, {0x2F8A3, 0x6094}, {0x2F8A4, 0x226D4}, {0x2F8A5, 0x60C7}, {0x2F8A6, 0x6148},
+    {0x2F8A7, 0x614C}, {0x2F8A8, 0x614E}, {0x2F8A9, 0x614C}, {0x2F8AA, 0x617A}, {0x2F8AB, 0x618E}, {0x2F8AC, 0x61B2},
+    {0x2F8AD, 0x61A4}, {0x2F8AE, 0x61AF}, {0x2F8AF, 0x61DE}, {0x2F8B0, 0x61F2}, {0x2F8B1, 0x61F6}, {0x2F8B2, 0x6210},
+    {0x2F8B3, 0x621B}, {0x2F8B4, 0x625D}, {0x2F8B5, 0x62B1}, {0x2F8B6, 0x62D4}, {0x2F8B7, 0x6350}, {0x2F8B8, 0x22B0C},
+    {0x2F8B9, 0x633D}, {0x2F8BA, 0x62FC}, {0x2F8BB, 0x6368}, {0x2F8BC, 0x6383}, {0x2F8BD, 0x63E4}, {0x2F8BE, 0x22BF1},
+    {0x2F8BF, 0x6422}, {0x2F8C0, 0x63C5}, {0x2F8C1, 0x63A9}, {0x2F8C2, 0x3A2E}, {0x2F8C3, 0x6469}, {0x2F8C4, 0x647E},
+    {0x2F8C5, 0x649D}, {0x2F8C6, 0x6477}, {0x2F8C7, 0x3A6C}, {0x2F8C8, 0x654F}, {0x2F8C9, 0x656C}, {0x2F8CA, 0x2300A},
+    {0x2F8CB, 0x65E3}, {0x2F8CC, 0x66F8}, {0x2F8CD, 0x6649}, {0x2F8CE, 0x3B19}, {0x2F8CF, 0x6691}, {0x2F8D0, 0x3B08},
+    {0x2F8D1, 0x3AE4}, {0x2F8D2, 0x5192}, {0x2F8D3, 0x5195}, {0x2F8D4, 0x6700}, {0x2F8D5, 0x669C}, {0x2F8D6, 0x80AD},
+    {0x2F8D7, 0x43D9}, {0x2F8D8, 0x6717}, {0x2F8D9, 0x671B}, {0x2F8DA, 0x6721}, {0x2F8DB, 0x675E}, {0x2F8DC, 0x6753},
+    {0x2F8DD, 0x233C3}, {0x2F8DE, 0x3B49}, {0x2F8DF, 0x67FA}, {0x2F8E0, 0x6785}, {0x2F8E1, 0x6852}, {0x2F8E2, 0x6885},
+    {0x2F8E3, 0x2346D}, {0x2F8E4, 0x688E}, {0x2F8E5, 0x681F}, {0x2F8E6, 0x6914}, {0x2F8E7, 0x3B9D}, {0x2F8E8, 0x6942},
+    {0x2F8E9, 0x69A3}, {0x2F8EA, 0x69EA}, {0x2F8EB, 0x6AA8}, {0x2F8EC, 0x236A3}, {0x2F8ED, 0x6ADB}, {0x2F8EE, 0x3C18},
+    {0x2F8EF, 0x6B21}, {0x2F8F0, 0x238A7}, {0x2F8F1, 0x6B54}, {0x2F8F2, 0x3C4E}, {0x2F8F3, 0x6B72}, {0x2F8F4, 0x6B9F},
+    {0x2F8F5, 0x6BBA}, {0x2F8F6, 0x6BBB}, {0x2F8F7, 0x23A8D}, {0x2F8F8, 0x21D0B}, {0x2F8F9, 0x23AFA}, {0x2F8FA, 0x6C4E},
+    {0x2F8FB, 0x23CBC}, {0x2F8FC, 0x6CBF}, {0x2F8FD, 0x6CCD}, {0x2F8FE, 0x6C67}, {0x2F8FF, 0x6D16}, {0x2F900, 0x6D3E},
+    {0x2F901, 0x6D77}, {0x2F902, 0x6D41}, {0x2F903, 0x6D69}, {0x2F904, 0x6D78}, {0x2F905, 0x6D85}, {0x2F906, 0x23D1E},
+    {0x2F907, 0x6D34}, {0x2F908, 0x6E2F}, {0x2F909, 0x6E6E}, {0x2F90A, 0x3D33}, {0x2F90B, 0x6ECB}, {0x2F90C, 0x6EC7},
+    {0x2F90D, 0x23ED1}, {0x2F90E, 0x6DF9}, {0x2F90F, 0x6F6E}, {0x2F910, 0x23F5E}, {0x2F911, 0x23F8E}, {0x2F912, 0x6FC6},
+    {0x2F913, 0x7039}, {0x2F914, 0x701E}, {0x2F915, 0x701B}, {0x2F916, 0x3D96}, {0x2F917, 0x704A}, {0x2F918, 0x707D},
+    {0x2F919, 0x7077}, {0x2F91A, 0x70AD}, {0x2F91B, 0x20525}, {0x2F91C, 0x7145}, {0x2F91D, 0x24263}, {0x2F91E, 0x719C},
+    {0x2F91F, 0x243AB}, {0x2F920, 0x7228}, {0x2F921, 0x7235}, {0x2F922, 0x7250}, {0x2F923, 0x24608}, {0x2F924, 0x7280},
+    {0x2F925, 0x7295}, {0x2F926, 0x24735}, {0x2F927, 0x24814}, {0x2F928, 0x737A}, {0x2F929, 0x738B}, {0x2F92A, 0x3EAC},
+    {0x2F92B, 0x73A5}, {0x2F92C, 0x3EB8}, {0x2F92D, 0x3EB8}, {0x2F92E, 0x7447}, {0x2F92F, 0x745C}, {0x2F930, 0x7471},
+    {0x2F931, 0x7485}, {0x2F932, 0x74CA}, {0x2F933, 0x3F1B}, {0x2F934, 0x7524}, {0x2F935, 0x24C36}, {0x2F936, 0x753E},
+    {0x2F937, 0x24C92}, {0x2F938, 0x7570}, {0x2F939, 0x2219F}, {0x2F93A, 0x7610}, {0x2F93B, 0x24FA1}, {0x2F93C, 0x24FB8},
+    {0x2F93D, 0x25044}, {0x2F93E, 0x3FFC}, {0x2F93F, 0x4008}, {0x2F940, 0x76F4}, {0x2F941, 0x250F3}, {0x2F942, 0x250F2},
+    {0x2F943, 0x25119}, {0x2F944, 0x25133}, {0x2F945, 0x771E}, {0x2F946, 0x771F}, {0x2F947, 0x771F}, {0x2F948, 0x774A},
+    {0x2F949, 0x4039}, {0x2F94A, 0x778B}, {0x2F94B, 0x4046}, {0x2F94C, 0x4096}, {0x2F94D, 0x2541D}, {0x2F94E, 0x784E},
+    {0x2F94F, 0x788C}, {0x2F950, 0x78CC}, {0x2F951, 0x40E3}, {0x2F952, 0x25626}, {0x2F953, 0x7956}, {0x2F954, 0x2569A},
+    {0x2F955, 0x256C5}, {0x2F956, 0x798F}, {0x2F957, 0x79EB}, {0x2F958, 0x412F}, {0x2F959, 0x7A40}, {0x2F95A, 0x7A4A},
+    {0x2F95B, 0x7A4F}, {0x2F95C, 0x2597C}, {0x2F95D, 0x25AA7}, {0x2F95E, 0x25AA7}, {0x2F95F, 0x7AEE}, {0x2F960, 0x4202},
+    {0x2F961, 0x25BAB}, {0x2F962, 0x7BC6}, {0x2F963, 0x7BC9}, {0x2F964, 0x4227}, {0x2F965, 0x25C80}, {0x2F966, 0x7CD2},
+    {0x2F967, 0x42A0}, {0x2F968, 0x7CE8}, {0x2F969, 0x7CE3}, {0x2F96A, 0x7D00}, {0x2F96B, 0x25F86}, {0x2F96C, 0x7D63},
+    {0x2F96D, 0x4301}, {0x2F96E, 0x7DC7}, {0x2F96F, 0x7E02}, {0x2F970, 0x7E45}, {0x2F971, 0x4334}, {0x2F972, 0x26228},
+    {0x2F973, 0x26247}, {0x2F974, 0x4359}, {0x2F975, 0x262D9}, {0x2F976, 0x7F7A}, {0x2F977, 0x2633E}, {0x2F978, 0x7F95},
+    {0x2F979, 0x7FFA}, {0x2F97A, 0x8005}, {0x2F97B, 0x264DA}, {0x2F97C, 0x26523}, {0x2F97D, 0x8060}, {0x2F97E, 0x265A8},
+    {0x2F97F, 0x8070}, {0x2F980, 0x2335F}, {0x2F981, 0x43D5}, {0x2F982, 0x80B2}, {0x2F983, 0x8103}, {0x2F984, 0x440B},
+    {0x2F985, 0x813E}, {0x2F986, 0x5AB5}, {0x2F987, 0x267A7}, {0x2F988, 0x267B5}, {0x2F989, 0x23393}, {0x2F98A, 0x2339C},
+    {0x2F98B, 0x8201}, {0x2F98C, 0x8204}, {0x2F98D, 0x8F9E}, {0x2F98E, 0x446B}, {0x2F98F, 0x8291}, {0x2F990, 0x828B},
+    {0x2F991, 0x829D}, {0x2F992, 0x52B3}, {0x2F993, 0x82B1}, {0x2F994, 0x82B3}, {0x2F995, 0x82BD}, {0x2F996, 0x82E6},
+    {0x2F997, 0x26B3C}, {0x2F998, 0x82E5}, {0x2F999, 0x831D}, {0x2F99A, 0x8363}, {0x2F99B, 0x83AD}, {0x2F99C, 0x8323},
+    {0x2F99D, 0x83BD}, {0x2F99E, 0x83E7}, {0x2F99F, 0x8457}, {0x2F9A0, 0x8353}, {0x2F9A1, 0x83CA}, {0x2F9A2, 0x83CC},
+    {0x2F9A3, 0x83DC}, {0x2F9A4, 0x26C36}, {0x2F9A5, 0x26D6B}, {0x2F9A6, 0x26CD5}, {0x2F9A7, 0x452B}, {0x2F9A8, 0x84F1},
+    {0x2F9A9, 0x84F3}, {0x2F9AA, 0x8516}, {0x2F9AB, 0x273CA}, {0x2F9AC, 0x8564}, {0x2F9AD, 0x26F2C}, {0x2F9AE, 0x455D},
+    {0x2F9AF, 0x4561}, {0x2F9B0, 0x26FB1}, {0x2F9B1, 0x270D2}, {0x2F9B2, 0x456B}, {0x2F9B3, 0x8650}, {0x2F9B4, 0x865C},
+    {0x2F9B5, 0x8667}, {0x2F9B6, 0x8669}, {0x2F9B7, 0x86A9}, {0x2F9B8, 0x8688}, {0x2F9B9, 0x870E}, {0x2F9BA, 0x86E2},
+    {0x2F9BB, 0x8779}, {0x2F9BC, 0x8728}, {0x2F9BD, 0x876B}, {0x2F9BE, 0x8786}, {0x2F9BF, 0x45D7}, {0x2F9C0, 0x87E1},
+    {0x2F9C1, 0x8801}, {0x2F9C2, 0x45F9}, {0x2F9C3, 0x8860}, {0x2F9C4, 0x8863}, {0x2F9C5, 0x27667}, {0x2F9C6, 0x88D7},
+    {0x2F9C7, 0x88DE}, {0x2F9C8, 0x4635}, {0x2F9C9, 0x88FA}, {0x2F9CA, 0x34BB}, {0x2F9CB, 0x278AE}, {0x2F9CC, 0x27966},
+    {0x2F9CD, 0x46BE}, {0x2F9CE, 0x46C7}, {0x2F9CF, 0x8AA0}, {0x2F9D0, 0x8AED}, {0x2F9D1, 0x8B8A}, {0x2F9D2, 0x8C55},
+    {0x2F9D3, 0x27CA8}, {0x2F9D4, 0x8CAB}, {0x2F9D5, 0x8CC1}, {0x2F9D6, 0x8D1B}, {0x2F9D7, 0x8D77}, {0x2F9D8, 0x27F2F},
+    {0x2F9D9, 0x20804}, {0x2F9DA, 0x8DCB}, {0x2F9DB, 0x8DBC}, {0x2F9DC, 0x8DF0}, {0x2F9DD, 0x208DE}, {0x2F9DE, 0x8ED4},
+    {0x2F9DF, 0x8F38}, {0x2F9E0, 0x285D2}, {0x2F9E1, 0x285ED}, {0x2F9E2, 0x9094}, {0x2F9E3, 0x90F1}, {0x2F9E4, 0x9111},
+    {0x2F9E5, 0x2872E}, {0x2F9E6, 0x911B}, {0x2F9E7, 0x9238}, {0x2F9E8, 0x92D7}, {0x2F9E9, 0x92D8}, {0x2F9EA, 0x927C},
+    {0x2F9EB, 0x93F9}, {0x2F9EC, 0x9415}, {0x2F9ED, 0x28BFA}, {0x2F9EE, 0x958B}, {0x2F9EF, 0x4995}, {0x2F9F0, 0x95B7},
+    {0x2F9F1, 0x28D77}, {0x2F9F2, 0x49E6}, {0x2F9F3, 0x96C3}, {0x2F9F4, 0x5DB2}, {0x2F9F5, 0x9723}, {0x2F9F6, 0x29145},
+    {0x2F9F7, 0x2921A}, {0x2F9F8, 0x4A6E}, {0x2F9F9, 0x4A76}, {0x2F9FA, 0x97E0}, {0x2F9FB, 0x2940A}, {0x2F9FC, 0x4AB2},
+    {0x2F9FD, 0x29496}, {0x2F9FE, 0x980B}, {0x2F9FF, 0x980B}, {0x2FA00, 0x9829}, {0x2FA01, 0x295B6}, {0x2FA02, 0x98E2},
+    {0x2FA03, 0x4B33}, {0x2FA04, 0x9929}, {0x2FA05, 0x99A7}, {0x2FA06, 0x99C2}, {0x2FA07, 0x99FE}, {0x2FA08, 0x4BCE},
+    {0x2FA09, 0x29B30}, {0x2FA0A, 0x9B12}, {0x2FA0B, 0x9C40}, {0x2FA0C, 0x9CFD}, {0x2FA0D, 0x4CCE}, {0x2FA0E, 0x4CED},
+    {0x2FA0F, 0x9D67}, {0x2FA10, 0x2A0CE}, {0x2FA11, 0x4CF8}, {0x2FA12, 0x2A105}, {0x2FA13, 0x2A20E}, {0x2FA14, 0x2A291},
+    {0x2FA15, 0x9EBB}, {0x2FA16, 0x4D56}, {0x2FA17, 0x9EF9}, {0x2FA18, 0x9EFE}, {0x2FA19, 0x9F05}, {0x2FA1A, 0x9F0F},
+    {0x2FA1B, 0x9F16}, {0x2FA1C, 0x9F3B}, {0x2FA1D, 0x2A600},
+};
+
+static bool g_nfc_fast = false;
+static std::array<uint64_t, 1024> g_nfc_not_clean{};
+static std::array<uint64_t, 1024> g_nfc_risky_first{};
+static size_t g_nfc_hi_begin = 0;
+
+static inline void bmp_set(std::array<uint64_t, 1024>& bm, uint32_t cp) {
+    bm[cp >> 6] |= uint64_t(1) << (cp & 63);
+}
+static inline bool bmp_get(const std::array<uint64_t, 1024>& bm, uint32_t cp) {
+    return (bm[cp >> 6] >> (cp & 63)) & uint64_t(1);
+}
+
+static inline bool hangul_L(uint32_t c) { return (c >= 0x1100 && c <= 0x1112) || (c >= 0xA960 && c <= 0xA97C); }
+static inline bool hangul_V(uint32_t c) { return (c >= 0x1161 && c <= 0x1175) || (c >= 0xD7B0 && c <= 0xD7C6); }
+static inline bool hangul_T(uint32_t c) { return (c >= 0x11A8 && c <= 0x11C2) || (c >= 0xD7CB && c <= 0xD7FB); }
+static inline bool hangul_syllable(uint32_t c) { return c >= 0xAC00 && c <= 0xD7A3; }
+static inline bool hangul_LV(uint32_t c) { return hangul_syllable(c) && ((c - 0xAC00) % 28) == 0; }
+
+static inline bool nfc_clean_cp(uint32_t cp) {
+    if (cp < 0x80) return true;
+    if (cp < 0x10000) return !bmp_get(g_nfc_not_clean, cp);
+    if (cp > 0x10FFFF) return false;
+    const auto* b = kNfcNotCleanRanges + g_nfc_hi_begin;
+    const auto* e = kNfcNotCleanRanges + std::size(kNfcNotCleanRanges);
+    const CpRange* it = std::lower_bound(b, e, cp, [](const CpRange& r, uint32_t c) { return r.hi < c; });
+    return it == e || cp < it->lo;
+}
+
+static inline uint32_t nfc_first_nfd(uint32_t cp) {
+    if (hangul_syllable(cp)) return 0x1100 + (cp - 0xAC00) / (21 * 28);
+    const auto* b = std::begin(kNfcFirstNfd);
+    const auto* e = std::end(kNfcFirstNfd);
+    const CpPair* it = std::lower_bound(b, e, cp, [](const CpPair& p, uint32_t c) { return p.a < c; });
+    return (it != e && it->a == cp) ? it->b : cp;
+}
+
+static inline bool nfc_ss_pair(uint32_t a, uint32_t b) {
+    if (a < kNfcSsPairs[0].a) return false;
+    const auto* lo = std::begin(kNfcSsPairs);
+    const auto* hi = std::end(kNfcSsPairs);
+    const CpPair key{a, b};
+    const CpPair* it = std::lower_bound(lo, hi, key, [](const CpPair& x, const CpPair& y) {
+        return x.a < y.a || (x.a == y.a && x.b < y.b);
+    });
+    return it != hi && it->a == a && it->b == b;
+}
+
+static inline bool nfc_risky_first(uint32_t cp) {
+    if (cp < kNfcSsPairs[0].a) return false;
+    if (cp < 0x10000) return bmp_get(g_nfc_risky_first, cp);
+    // Hangul jamo/syllables are BMP; non-BMP firsts come only from the sorted pair table.
+    for (const CpPair& p : kNfcSsPairs) {
+        if (p.a == cp) return true;
+        if (p.a > cp) break;
+    }
+    return false;
+}
+
+static inline bool nfc_composes_across(uint32_t prev, uint32_t cur) {
+    const uint32_t fn = nfc_first_nfd(cur);
+    if (hangul_L(prev) ? hangul_V(fn) : (hangul_LV(prev) && hangul_T(fn))) return true;
+    return nfc_ss_pair(prev, fn);
+}
+
+// Requires the GIL and the imported unicodedata module; leaves the fast path disabled otherwise.
+static void init_nfc_fast(PyObject* unicodedata) {
+    PyRef ver(PyObject_GetAttrString(unicodedata, "unidata_version"));
+    if (!ver) { PyErr_Clear(); return; }
+    if (!PyUnicode_Check(ver.p)) return;
+    const int cmp = PyUnicode_CompareWithASCIIString(ver.p, "15.0.0");
+    if (cmp < 0 && PyErr_Occurred()) { PyErr_Clear(); return; }
+    if (cmp != 0) return;
+    g_nfc_not_clean.fill(0);
+    g_nfc_risky_first.fill(0);
+    g_nfc_hi_begin = std::size(kNfcNotCleanRanges);
+    for (size_t i = 0; i < std::size(kNfcNotCleanRanges); ++i) {
+        const CpRange& r = kNfcNotCleanRanges[i];
+        if (r.lo >= 0x10000) { g_nfc_hi_begin = i; break; }
+        for (uint32_t c = std::max<uint32_t>(r.lo, 0x80); c <= std::min<uint32_t>(r.hi, 0xFFFF); ++c)
+            bmp_set(g_nfc_not_clean, c);
+    }
+    for (const CpPair& p : kNfcSsPairs)
+        if (p.a < 0x10000) bmp_set(g_nfc_risky_first, p.a);
+    for (uint32_t c = 0x1100; c <= 0x1112; ++c) bmp_set(g_nfc_risky_first, c);
+    for (uint32_t c = 0xA960; c <= 0xA97C; ++c) bmp_set(g_nfc_risky_first, c);
+    for (uint32_t c = 0xAC00; c <= 0xD7A3; c += 28) bmp_set(g_nfc_risky_first, c);
+    g_nfc_fast = true;
+}
+
+static inline uint8_t* put_utf8(uint8_t* dst, uint32_t cp) {
+    if (cp < 0x80) {
+        *dst++ = uint8_t(cp);
+    } else if (cp < 0x800) {
+        *dst++ = uint8_t(0xC0 | (cp >> 6));
+        *dst++ = uint8_t(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        *dst++ = uint8_t(0xE0 | (cp >> 12));
+        *dst++ = uint8_t(0x80 | ((cp >> 6) & 0x3F));
+        *dst++ = uint8_t(0x80 | (cp & 0x3F));
+    } else {
+        *dst++ = uint8_t(0xF0 | (cp >> 18));
+        *dst++ = uint8_t(0x80 | ((cp >> 12) & 0x3F));
+        *dst++ = uint8_t(0x80 | ((cp >> 6) & 0x3F));
+        *dst++ = uint8_t(0x80 | (cp & 0x3F));
+    }
+    return dst;
+}
+
+// One-pass conservative NFC check + UTF-8 encode on a compact PEP-393 buffer (no GIL needed:
+// compact str objects store immutable code units inline). Rewinds `out` and returns false when
+// the check is inconclusive (caller falls back to Python NFC under the GIL).
+template <typename Unit>
+static bool encode_utf8_nfc_checked(const Unit* src, size_t n, OwnedBytes& out) {
+    const size_t start = out.size();
+    constexpr size_t kMax = sizeof(Unit) == 1 ? 2 : (sizeof(Unit) == 2 ? 3 : 4);
+    uint8_t* dst = out.ensure(n * kMax);
+    uint32_t prev = 0;
+    bool prev_risky = false;
+    if constexpr (sizeof(Unit) == 1) {
+        size_t i = 0;
+        while (i < n) {
+            if (src[i] < 0x80) {
+                if (prev_risky) {
+                    if (nfc_composes_across(prev, src[i])) { out.len = start; return false; }
+                    prev_risky = false;
+                }
+                prev = src[i];
+                *dst++ = src[i++];
+                continue;
+            }
+            const uint32_t cp = src[i++];
+            if (!nfc_clean_cp(cp) || (prev_risky && nfc_composes_across(prev, cp))) {
+                out.len = start;
+                return false;
+            }
+            prev = cp;
+            prev_risky = nfc_risky_first(cp);
+            dst = put_utf8(dst, cp);
+        }
+    } else {
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t cp = src[i];
+            if (cp < 0x80) {
+                if (prev_risky && nfc_composes_across(prev, cp)) { out.len = start; return false; }
+                prev = cp;
+                prev_risky = false;
+                *dst++ = uint8_t(cp);
+                continue;
+            }
+            if (!nfc_clean_cp(cp) || (prev_risky && nfc_composes_across(prev, cp))) {
+                out.len = start;
+                return false;
+            }
+            prev = cp;
+            prev_risky = nfc_risky_first(cp);
+            dst = put_utf8(dst, cp);
+        }
+    }
+    out.len = size_t(dst - out.data());
+    return true;
+}
+
+// Unconditional UTF-8 encode of an already-normalized compact buffer; returns false on lone
+// surrogates (which Python's UTF-8 codec rejects) or out-of-range code points.
+template <typename Unit>
+static bool encode_utf8_raw(const Unit* src, size_t n, OwnedBytes& out) {
+    const size_t start = out.size();
+    constexpr size_t kMax = sizeof(Unit) == 1 ? 2 : (sizeof(Unit) == 2 ? 3 : 4);
+    uint8_t* dst = out.ensure(n * kMax);
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t cp = src[i];
+        if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) { out.len = start; return false; }
+        dst = put_utf8(dst, cp);
+    }
+    out.len = size_t(dst - out.data());
+    return true;
+}
+
+static inline bool append_compact_utf8_raw(PyObject* s, OwnedBytes& out) {
+    const auto n = size_t(PyUnicode_GET_LENGTH(s));
+    const void* p = PyUnicode_DATA(s);
+    switch (PyUnicode_KIND(s)) {
+        case PyUnicode_1BYTE_KIND: return encode_utf8_raw(static_cast<const uint8_t*>(p), n, out);
+        case PyUnicode_2BYTE_KIND: return encode_utf8_raw(static_cast<const uint16_t*>(p), n, out);
+        case PyUnicode_4BYTE_KIND: return encode_utf8_raw(static_cast<const uint32_t*>(p), n, out);
+        default: return false;
     }
 }
+
+static inline bool append_compact_utf8_checked(PyObject* s, OwnedBytes& out) {
+    const auto n = size_t(PyUnicode_GET_LENGTH(s));
+    const void* p = PyUnicode_DATA(s);
+    switch (PyUnicode_KIND(s)) {
+        case PyUnicode_1BYTE_KIND: return encode_utf8_nfc_checked(static_cast<const uint8_t*>(p), n, out);
+        case PyUnicode_2BYTE_KIND: return encode_utf8_nfc_checked(static_cast<const uint16_t*>(p), n, out);
+        case PyUnicode_4BYTE_KIND: return encode_utf8_nfc_checked(static_cast<const uint32_t*>(p), n, out);
+        default: return false;
+    }
+}
+
+struct GilGuard {
+    PyGILState_STATE state;
+    GilGuard() : state(PyGILState_Ensure()) {}
+    ~GilGuard() { PyGILState_Release(state); }
+    GilGuard(const GilGuard&) = delete;
+    GilGuard& operator=(const GilGuard&) = delete;
+};
+
+// Holds a fetched Python exception; refs are owned until restored or discarded (both under GIL).
+struct PyErrorCapture {
+    PyObject *type = nullptr, *value = nullptr, *tb = nullptr;
+    bool has() const { return type != nullptr; }
+    void fetch() {
+        PyErr_Fetch(&type, &value, &tb);
+        PyErr_NormalizeException(&type, &value, &tb);
+    }
+    void restore() {
+        if (type) PyErr_Restore(type, value, tb);
+        type = value = tb = nullptr;
+    }
+    void discard() {
+        Py_XDECREF(type);
+        Py_XDECREF(value);
+        Py_XDECREF(tb);
+        type = value = tb = nullptr;
+    }
+};
+
+// Appends a document's training bytes (NFC-normalized for non-ASCII str, verbatim for bytes)
+// to `out`. Calls Python NFC under the GIL only when the fast check does not apply.
+// Returns false with `err` filled when a Python call fails.
+static bool append_training_doc(PyObject* obj, OwnedBytes& out, PyErrorCapture& err) {
+    if (PyBytes_Check(obj)) {
+        out.append(PyBytes_AS_STRING(obj), size_t(PyBytes_GET_SIZE(obj)));
+        return true;
+    }
+    const bool ascii = PyUnicode_IS_ASCII(obj) != 0;
+    const bool compact = PyUnicode_IS_COMPACT(obj) != 0;
+    if (compact) {
+        if (ascii) {
+            out.append(PyUnicode_DATA(obj), size_t(PyUnicode_GET_LENGTH(obj)));
+            return true;
+        }
+        if (g_nfc_fast && append_compact_utf8_checked(obj, out)) return true;
+    }
+    GilGuard gil;
+    PyRef norm;
+    PyObject* text = obj;
+    if (!ascii) {
+#if PY_VERSION_HEX >= 0x03090000
+        PyObject* argv[2] = {g_nfc_name, obj};
+        norm = PyRef(PyObject_Vectorcall(g_nfc_func, argv, 2, nullptr));
+#else
+        norm = PyRef(PyObject_CallFunctionObjArgs(g_nfc_func, g_nfc_name, obj, nullptr));
+#endif
+        if (!norm) { err.fetch(); return false; }
+        text = norm.p;
+    }
+    if (PyUnicode_IS_COMPACT(text) && append_compact_utf8_raw(text, out)) return true;
+    Py_ssize_t n = 0;
+    const char* p = PyUnicode_AsUTF8AndSize(text, &n);
+    if (!p) { err.fetch(); return false; }
+    out.append(p, size_t(n));
+    return true;
+}
+
+// Conservative batch-size estimate (UTF-8 bytes) computed under the GIL.
+static inline size_t estimate_doc_bytes(PyObject* obj) {
+    if (PyBytes_Check(obj)) return size_t(PyBytes_GET_SIZE(obj));
+    if (!PyUnicode_IS_COMPACT(obj)) return size_t(4) << 20;
+    const size_t n = size_t(PyUnicode_GET_LENGTH(obj));
+    if (PyUnicode_IS_ASCII(obj)) return n;
+    switch (PyUnicode_KIND(obj)) {
+        case PyUnicode_1BYTE_KIND: return n * 2;
+        case PyUnicode_2BYTE_KIND: return n * 3;
+        default: return n * 4;
+    }
+}
+
+struct ChunkSpan { uint32_t slab, off, len; };
+
+// Output of one feeder batch after worker-side NFC/UTF-8 preparation (slabs indexed by batch-local id).
+struct PreppedBatch {
+    static constexpr size_t kMaxSlab = size_t(16) << 20;
+    std::vector<OwnedBytes> slabs;
+    std::vector<ChunkSpan> chunks;
+    size_t docs = 0, utf8_bytes = 0;
+
+    void open_slab(size_t next_bytes) {
+        const size_t cur = slabs.empty() ? 0 : slabs.back().size();
+        if (!slabs.empty() && (cur == 0 || cur + next_bytes <= kMaxSlab)) return;
+        slabs.emplace_back();
+        if (next_bytes > kMaxSlab) slabs.back().reserve(next_bytes);
+    }
+
+    void add_doc(PyObject* obj, uint64_t isolate_digits, PyErrorCapture& err, bool& ok) {
+        open_slab(estimate_doc_bytes(obj));
+        const uint32_t slab_id = uint32_t(slabs.size() - 1);
+        OwnedBytes& sl = slabs.back();
+        const size_t start = sl.size();
+        ok = append_training_doc(obj, sl, err);
+        if (!ok) { sl.len = start; return; }
+        const size_t n = sl.size() - start;
+        utf8_bytes += n;
+        if (!n) return;
+        const char* p = reinterpret_cast<const char*>(sl.data() + start);
+        if (start + n > UINT32_MAX) throw std::overflow_error("training document exceeds 4 GiB");
+        if (!isolate_digits) {
+            chunks.push_back({slab_id, uint32_t(start), uint32_t(n)});
+            return;
+        }
+        for (size_t pos = 0; pos < n;) {
+            size_t end = pos + 1;
+            if (is_ascii_digit(uint8_t(p[pos]))) {
+                while (isolate_digits > 1 && end < n && is_ascii_digit(uint8_t(p[end]))) ++end;
+            } else {
+                while (end < n && !is_ascii_digit(uint8_t(p[end]))) ++end;
+            }
+            chunks.push_back({slab_id, uint32_t(start + pos), uint32_t(end - pos)});
+            pos = end;
+        }
+    }
+};
 
 static uint8_t utf8_piece_kind(const std::string& s) {
     // 0=COMPLETE (valid UTF-8), 1=CONT (single 0x80..0xBF),
@@ -1339,22 +2199,29 @@ static inline bool utf8_merge_ok(uint8_t ku, uint8_t kv) {
 }
 
 // [4.2] Read Python iterables in bounded batches
-struct BatchQueue {
-    struct Item { size_t idx; std::vector<std::string> docs; };
-    std::queue<Item> q;
+struct RefItem {
+    size_t idx = 0;
+    std::vector<PyObject*> objs;  // owned references
+};
+
+template <class ItemT>
+struct BoundedQueue {
+    std::queue<ItemT> q;
     std::mutex m;
     std::condition_variable not_empty, not_full;
     size_t max_batches;
     bool done = false;
 
-    explicit BatchQueue(size_t cap) : max_batches(cap) {}
+    explicit BoundedQueue(size_t cap) : max_batches(cap) {}
 
-    void push(size_t idx, std::vector<std::string>&& batch) {
+    // Returns false (without queueing) once closed; the caller keeps ownership.
+    bool push(ItemT&& item) {
         std::unique_lock<std::mutex> lk(m);
         not_full.wait(lk, [&] { return done || q.size() < max_batches; });
-        if (done) return;
-        q.push({idx, std::move(batch)});
+        if (done) return false;
+        q.push(std::move(item));
         not_empty.notify_one();
+        return true;
     }
 
     void close() {
@@ -1364,7 +2231,7 @@ struct BatchQueue {
         not_full.notify_all();
     }
 
-    bool pop(Item& item) {
+    bool pop(ItemT& item) {
         std::unique_lock<std::mutex> lk(m);
         not_empty.wait(lk, [&] { return !q.empty() || done; });
         if (q.empty()) return false;
@@ -1373,7 +2240,26 @@ struct BatchQueue {
         not_full.notify_one();
         return true;
     }
+
+    std::queue<ItemT> drain() {
+        std::lock_guard<std::mutex> lk(m);
+        std::queue<ItemT> rest;
+        rest.swap(q);
+        return rest;
+    }
 };
+
+// DECREF a list of owned references (the GIL is acquired when the caller does not hold it).
+static void release_refs(std::vector<PyObject*>& objs, bool caller_holds_gil) {
+    if (objs.empty()) return;
+    if (!caller_holds_gil) {
+        GilGuard gil;
+        for (PyObject* o : objs) Py_XDECREF(o);
+    } else {
+        for (PyObject* o : objs) Py_XDECREF(o);
+    }
+    objs.clear();
+}
 
 struct Progress {
     std::string label;
@@ -1428,38 +2314,93 @@ struct Progress {
 
 constexpr size_t kBatchDocs = 1000;
 constexpr size_t kBatchBytes = 4 << 20;
+// Feeder batches are bounded by docs and estimated UTF-8 bytes (~220 batches for 900 MB).
+constexpr size_t kFeedBatchDocs = 2 * kBatchDocs;
+constexpr size_t kFeedBatchBytes = 2 * kBatchBytes;
 
-template <typename WorkerFn, typename OnBatchFn = std::nullptr_t>
+// The feeder holds the GIL only to pull items and hand over references; workers perform NFC/UTF-8
+// preparation, chunk splitting and consumption without the GIL (except rare NFC fallbacks).
+// Batch index order matches iterator order.
+template <typename WorkerFn>
 static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int workers,
-                               WorkerFn&& worker_fn, Progress* prog = nullptr,
-                               OnBatchFn&& on_batch = nullptr) {
+                               WorkerFn&& worker_fn, Progress* prog = nullptr) {
     PyRef it(PyObject_GetIter(texts));
     if (!it) return -1;
-    BatchQueue queue(size_t(workers) * 2 + 2);
+    BoundedQueue<RefItem> queue(size_t(workers) * 2 + 2);
     std::atomic<bool> failed{false};
+    std::mutex err_m, prog_m;
+    PyErrorCapture first_err;
+    bool have_err = false;
+    auto record_error = [&](PyErrorCapture& err) {
+        failed.store(true);
+        queue.close();
+        bool kept = false;
+        {
+            std::lock_guard<std::mutex> lk(err_m);
+            if (!have_err) {
+                have_err = true;
+                first_err = err;
+                err = {};
+                kept = true;
+            }
+        }
+        if (!kept && err.has()) {
+            GilGuard gil;
+            err.discard();
+        }
+    };
     ThreadGroup group(workers, [&] {
         failed.store(true);
         queue.close();
     });
     for (int t = 0; t < workers; ++t) {
         group.start([&, t]() {
-            BatchQueue::Item item;
-            while (!failed.load(std::memory_order_relaxed) && queue.pop(item))
-                worker_fn(item.docs, t, item.idx);
+            RefItem item;
+            while (!failed.load(std::memory_order_relaxed) && queue.pop(item)) {
+                PreppedBatch batch;
+                batch.docs = item.objs.size();
+                batch.chunks.reserve(item.objs.size());
+                PyErrorCapture err;
+                bool ok = true;
+                try {
+                    for (PyObject* obj : item.objs) {
+                        batch.add_doc(obj, isolate_digits, err, ok);
+                        if (!ok) break;
+                    }
+                } catch (...) {
+                    release_refs(item.objs, false);
+                    throw;
+                }
+                release_refs(item.objs, false);
+                if (!ok) {
+                    record_error(err);
+                    break;
+                }
+                if (prog) {
+                    std::lock_guard<std::mutex> lk(prog_m);
+                    prog->tick(batch.docs, batch.utf8_bytes);
+                }
+                worker_fn(batch, t, item.idx);
+            }
         });
     }
 
-    std::vector<std::string> batch;
-    batch.reserve(kBatchDocs);
-    size_t batch_idx = 0, batch_docs = 0, batch_bytes = 0;
+    RefItem cur;
+    cur.objs.reserve(kFeedBatchDocs);
+    size_t next_idx = 0, est_bytes = 0;
+    bool stop = false;
     auto flush = [&]() {
-        if (prog) prog->tick(batch_docs, batch_bytes);
-        if constexpr (!std::is_same_v<std::decay_t<OnBatchFn>, std::nullptr_t>) on_batch(batch);
-        AllowThreads gil;
-        queue.push(batch_idx++, std::move(batch));
-        batch.clear();
-        batch.reserve(kBatchDocs);
-        batch_docs = batch_bytes = 0;
+        cur.idx = next_idx++;
+        RefItem pending;
+        {
+            AllowThreads gil;
+            stop = !queue.push(std::move(cur)) || failed.load(std::memory_order_relaxed);
+            if (stop) pending = std::move(cur);
+        }
+        cur = {};
+        cur.objs.reserve(kFeedBatchDocs);
+        est_bytes = 0;
+        if (!pending.objs.empty()) release_refs(pending.objs, true);
     };
     int rc = 0;
     while (!failed.load(std::memory_order_relaxed)) {
@@ -1468,22 +2409,52 @@ static int feed_texts_pipeline(PyObject* texts, uint64_t isolate_digits, int wor
             if (PyErr_Occurred()) rc = -1;
             break;
         }
-        Utf8Text text;
-        if (!text.init(item.p)) {
+        if (!PyBytes_Check(item.p) && !PyUnicode_Check(item.p)) {
+            fail("text must be str or bytes", PyExc_TypeError);
             rc = -1;
             break;
         }
-        split_training_chunks(text.data, text.len, isolate_digits, batch);
-        ++batch_docs;
-        batch_bytes += text.len;
-        if (batch.size() >= kBatchDocs || batch_bytes >= kBatchBytes) flush();
+        cur.objs.push_back(item.release());
+        est_bytes += estimate_doc_bytes(cur.objs.back());
+        if (cur.objs.size() >= kFeedBatchDocs || est_bytes >= kFeedBatchBytes) {
+            flush();
+            if (stop) break;
+        }
     }
-    if (!batch.empty() && rc == 0 && !failed.load()) flush();
+    if (!cur.objs.empty() && rc == 0 && !stop && !failed.load()) flush();
+    release_refs(cur.objs, true);
     if (rc != 0) failed.store(true);
+    std::queue<RefItem> leftovers;
+    std::exception_ptr cpp_err;
     {
         AllowThreads gil;
         queue.close();
-        group.join();
+        try {
+            group.join();
+        } catch (...) {
+            cpp_err = std::current_exception();
+        }
+        leftovers = queue.drain();
+    }
+    while (!leftovers.empty()) {
+        release_refs(leftovers.front().objs, true);
+        leftovers.pop();
+    }
+    PyErrorCapture err;
+    {
+        std::lock_guard<std::mutex> lk(err_m);
+        err = first_err;
+        first_err = {};
+    }
+    if (cpp_err) {
+        if (err.has()) err.discard();
+        std::rethrow_exception(cpp_err);
+    }
+    if (err.has() && rc == 0) {
+        err.restore();
+        rc = -1;
+    } else {
+        err.discard();
     }
     return rc;
 }
@@ -1558,19 +2529,17 @@ struct SpillFile {
 // Dual-tier corpus cache: 16 MiB fixed RAM slabs up to `limit` bytes, then an anonymous
 // unlinked POSIX spill file read via ~1 MiB `pread` batches (falls back to streaming if disabled/unavailable).
 struct CorpusCache {
-    static constexpr size_t kSlabBytes = 16u << 20;
     struct SlabChunk { uint32_t slab, off, len; };
 
     size_t limit;
     bool in_ram, in_spill = false;
     uint64_t total_stored = 0;
-    std::vector<BigVec<uint8_t>> slabs;
+    std::vector<OwnedBytes> slabs;
     std::vector<SlabChunk> ram_chunks;
     std::vector<size_t> chunk_order;
     SpillFile spill;
     std::vector<uint64_t> spill_offs{0};
     std::vector<std::pair<size_t, size_t>> spill_batches;
-    std::vector<uint8_t> io_buf;
 
     explicit CorpusCache(size_t cache_limit) : limit(cache_limit), in_ram(cache_limit > 0) {}
 
@@ -1579,16 +2548,16 @@ struct CorpusCache {
         return in_ram ? ram_chunks.size() : (in_spill ? spill_offs.size() - 1 : 0);
     }
 
-    void append_batch(const std::vector<std::string>& batch) {
-        if (!cached()) return;
-        size_t add_bytes = 0;
-        for (const auto& s : batch) add_bytes += s.size();
+    // Must be called in input order (chunks and slab bytes partition the normalized corpus).
+    void append_prepped(PreppedBatch&& batch) {
+        if (!cached() || batch.chunks.empty()) return;
+        const uint64_t add_bytes = batch.utf8_bytes;
         if (in_ram && total_stored + add_bytes > limit) {
             in_ram = false;
             bool ok = spill.open_temp();
             for (size_t si = 0; ok && si < slabs.size(); ++si) {
                 if (!slabs[si].empty()) ok = spill.write_all(slabs[si].data(), slabs[si].size());
-                BigVec<uint8_t>().swap(slabs[si]);
+                OwnedBytes().swap(slabs[si]);
             }
             if (ok) {
                 spill_offs.clear();
@@ -1604,38 +2573,29 @@ struct CorpusCache {
                 spill.close_all();
                 std::vector<uint64_t>().swap(spill_offs);
             }
-            std::vector<BigVec<uint8_t>>().swap(slabs);
+            std::vector<OwnedBytes>().swap(slabs);
             std::vector<SlabChunk>().swap(ram_chunks);
         }
         if (in_ram) {
-            for (const auto& s : batch) {
-                const size_t n = s.size();
-                if (n == 0) continue;
-                if (slabs.empty() || slabs.back().size() + n > kSlabBytes) {
-                    slabs.emplace_back();
-                    slabs.back().reserve(std::max(kSlabBytes, n));
-                }
-                auto& sl = slabs.back();
-                uint32_t off = uint32_t(sl.size());
-                sl.resize(off + n);
-                std::memcpy(sl.data() + off, s.data(), n);
-                ram_chunks.push_back({uint32_t(slabs.size() - 1), off, uint32_t(n)});
-                total_stored += n;
+            const uint32_t base_slab = uint32_t(slabs.size());
+            for (auto& sl : batch.slabs) slabs.push_back(std::move(sl));
+            for (const auto& c : batch.chunks) {
+                ram_chunks.push_back({base_slab + c.slab, c.off, c.len});
+                total_stored += c.len;
             }
         } else if (in_spill) {
-            io_buf.resize(add_bytes);
-            uint8_t* dst = io_buf.data();
-            for (const auto& s : batch) {
-                if (s.empty()) continue;
-                std::memcpy(dst, s.data(), s.size());
-                dst += s.size();
-                total_stored += s.size();
+            bool ok = true;
+            for (const auto& sl : batch.slabs)
+                if (ok && !sl.empty()) ok = spill.write_all(sl.data(), sl.size());
+            for (const auto& c : batch.chunks) {
+                total_stored += c.len;
                 spill_offs.push_back(total_stored);
             }
-            if (!spill.write_all(io_buf.data(), add_bytes)) {
+            if (!ok) {
                 in_spill = false;
                 spill.close_all();
                 std::vector<uint64_t>().swap(spill_offs);
+                spill_offs.push_back(0);
             }
         }
     }
@@ -1699,12 +2659,13 @@ struct alignas(64) TrainingDecoder {
     Ids ids;
 
     // Training tries are XOR-padded. Counters consume the backward path directly.
+    static constexpr int32_t kCompactBytes = 65536;
     int32_t window(const DoubleArrayTrie& trie, const uint8_t* text, int32_t n, bool last) {
         ids.clear();
         if (trie.max_len <= 255) {
             if (trie.xor_padded && !trie.node_id.empty()) {
-                const bool ok = n > 65536 ? forward_scores_train<true>(trie, text, n, seg)
-                                          : forward_scores_train<false>(trie, text, n, seg);
+                const bool ok = n > kCompactBytes ? forward_scores_train<true>(trie, text, n, seg)
+                                                  : forward_scores_train_adaptive(trie, text, n, seg);
                 if (!ok) return -1;
                 if (!seg.compact) return traceback_packed(trie, n, last);
                 return traceback<PathOrder::Backward>(trie, text, n, seg, ids, nullptr, 0, last);
@@ -1719,6 +2680,7 @@ struct alignas(64) TrainingDecoder {
 
     // Backward traceback over packed (node, len) records using the compact node->id table.
     int32_t traceback_packed(const DoubleArrayTrie& trie, int32_t n, bool last) {
+        if (seg.packed) return traceback_packed_u32(trie, n, last);
         const BestBack* __restrict best = seg.best_back.data();
         const int32_t* __restrict node_id = trie.node_id.data();
         int32_t end_pos = n;
@@ -1734,6 +2696,26 @@ struct alignas(64) TrainingDecoder {
             const BestBack bb = best[e];
             ids.push_back(node_id[bb.node]);
             e -= bb.len;
+        }
+        return end_pos;
+    }
+
+    int32_t traceback_packed_u32(const DoubleArrayTrie& trie, int32_t n, bool last) {
+        const uint32_t* __restrict pack = seg.best_pack.data();
+        const int32_t* __restrict node_id = trie.node_id.data();
+        int32_t end_pos = n;
+        if (!last) {
+            const int32_t stop = std::max<int32_t>(1, n - trie.max_len);
+            while (end_pos > stop) {
+                const int32_t step = int32_t(pack[end_pos] & 0xFFu);
+                if (end_pos - step <= 0) break;
+                end_pos -= step;
+            }
+        }
+        for (int32_t e = end_pos; e > 0;) {
+            const uint32_t rec = pack[e];
+            ids.push_back(node_id[rec >> 8]);
+            e -= int32_t(rec & 0xFFu);
         }
         return end_pos;
     }
@@ -1862,10 +2844,10 @@ struct CorpusReader {
         };
 
         if (!cache.cached()) {
-            auto read = [&](const std::vector<std::string>& batch, int tid, size_t bi) {
-                consume(tid, bi, batch.size(), [&](size_t i) {
-                    const auto& s = batch[i];
-                    return ByteSpan{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+            auto read = [&](const PreppedBatch& batch, int tid, size_t bi) {
+                consume(tid, bi, batch.chunks.size(), [&](size_t i) {
+                    const auto& c = batch.chunks[i];
+                    return ByteSpan{batch.slabs[c.slab].data() + c.off, c.len};
                 });
             };
             if (feed_texts_pipeline(texts, isolate_digits, workers, read, progress)) return false;
@@ -2064,10 +3046,22 @@ struct ShardedPackedPairs {
     struct FlushScratch {
         std::vector<uint64_t> packed[kNumShards];
         std::vector<std::pair<uint64_t, uint64_t>> big[kNumShards];
+
+        void clear_all() {
+            for (int s = 0; s < kNumShards; ++s) {
+                std::vector<uint64_t>().swap(packed[s]);
+                big[s].clear();
+                std::vector<std::pair<uint64_t, uint64_t>>().swap(big[s]);
+            }
+        }
+        void release_shard(size_t s) {
+            std::vector<uint64_t>().swap(packed[s]);
+            std::vector<std::pair<uint64_t, uint64_t>>().swap(big[s]);
+        }
     };
 
     template <bool ShardByHigh20 = false>
-    void flush_local(PackedPairMap& local, FlushScratch& scratch, int tid) {
+    static void bucket_local(PackedPairMap& local, FlushScratch& scratch) {
         if (local.count == 0) return;
         for (uint64_t e : local.table) {
             if (!e) continue;
@@ -2079,6 +3073,20 @@ struct ShardedPackedPairs {
             else
                 scratch.big[s].emplace_back(key40, local.overflow.at(key40));
         }
+        local.clear();
+    }
+
+    // Lock-free staging: entries stay in this worker's per-shard buffers until a shard-exclusive
+    // merge (integer addition is commutative/associative, so counts are identical).
+    template <bool ShardByHigh20 = false>
+    static void stage_local(PackedPairMap& local, FlushScratch& scratch) {
+        bucket_local<ShardByHigh20>(local, scratch);
+    }
+
+    template <bool ShardByHigh20 = false>
+    void flush_local(PackedPairMap& local, FlushScratch& scratch, int tid) {
+        if (local.count == 0) return;
+        bucket_local<ShardByHigh20>(local, scratch);
         const int start_s = (tid * 17) & (kNumShards - 1);
         for (int i = 0; i < kNumShards; ++i) {
             const int s = (start_s + i) & (kNumShards - 1);
@@ -2095,7 +3103,6 @@ struct ShardedPackedPairs {
             pv.clear();
             bv.clear();
         }
-        local.clear();
     }
 };
 
@@ -2134,6 +3141,122 @@ struct ByteCounts {
     void merge(const ByteCounts& other) {
         for (size_t i = 0; i < bytes.size(); ++i) bytes[i] += other.bytes[i];
         for (size_t i = 0; i < pairs.size(); ++i) pairs[i] += other.pairs[i];
+    }
+};
+
+// Exact std::log-backed tables for small integer merge counts (bit-identical to computing inline).
+static constexpr size_t kSmallCountMax = 4096;
+struct SmallCountTables {
+    std::array<double, kSmallCountMax + 1> phi{};
+    std::array<double, kSmallCountMax + 1> log{};
+    SmallCountTables() {
+        for (size_t f = 1; f <= kSmallCountMax; ++f) {
+            log[f] = std::log(double(f));
+            phi[f] = double(f) * log[f];
+        }
+    }
+};
+static const SmallCountTables& small_count_tables() {
+    static const SmallCountTables tables;
+    return tables;
+}
+
+// Certified upper bound on std::log(x) for finite x >= 1 (tail after t^13/13 is <= 4.5e-13 on |t| <= 0.1716).
+static inline double log_upper(double x) {
+    uint64_t bits;
+    std::memcpy(&bits, &x, sizeof(bits));
+    int e = int((bits >> 52) & 0x7FF) - 1023;
+    bits = (bits & 0x000FFFFFFFFFFFFFULL) | 0x3FF0000000000000ULL;
+    double m;
+    std::memcpy(&m, &bits, sizeof(bits));
+    if (m >= 1.4142135623730951) { m *= 0.5; ++e; }
+    const double t = (m - 1.0) / (m + 1.0), t2 = t * t;
+    const double poly = 1.0 + t2 * (1.0 / 3 + t2 * (1.0 / 5 + t2 * (1.0 / 7 + t2 * (1.0 / 9 +
+                        t2 * (1.0 / 11 + t2 * (1.0 / 13))))));
+    return 2.0 * t * poly + double(e) * 0.69314718055994530942 + 2e-11;
+}
+
+struct WordStats {
+    double cnt = 0.0, phi = 0.0, log = 0.0, inv = 0.0;
+};
+
+struct ScoreTables {
+    double phi_T = 0.0, log_T = 0.0;
+    std::vector<WordStats> w;
+};
+
+// Running floor (the kg-th largest exact positive gain seen among finished shards) shared across
+// shard workers for rigorous upper-bound pruning.
+struct GlobalGainFloor {
+    std::mutex m;
+    const size_t kg;
+    std::vector<double> heap;  // min-heap of the largest gains observed (capped at kg)
+    std::atomic<uint64_t> bits{0};
+    bool active = false;
+    std::atomic<size_t> pruned{0};
+
+    explicit GlobalGainFloor(size_t kg_) : kg(kg_) { heap.reserve(kg_ + 1); }
+
+    double value() const {
+        const uint64_t b = bits.load(std::memory_order_relaxed);
+        double d;
+        std::memcpy(&d, &b, sizeof(d));
+        return d;
+    }
+
+    void publish_locked() {
+        double d = heap.size() == kg ? heap.front() : 0.0;
+        uint64_t b;
+        std::memcpy(&b, &d, sizeof(b));
+        bits.store(b, std::memory_order_relaxed);
+    }
+
+    void absorb(const std::vector<double>& gains) {
+        if (gains.empty()) return;
+        std::lock_guard<std::mutex> lk(m);
+        active = true;
+        for (double g : gains) {
+            if (heap.size() < kg) {
+                heap.push_back(g);
+                std::push_heap(heap.begin(), heap.end(), std::greater<double>());
+            } else if (g > heap.front()) {
+                std::pop_heap(heap.begin(), heap.end(), std::greater<double>());
+                heap.back() = g;
+                std::push_heap(heap.begin(), heap.end(), std::greater<double>());
+            }
+        }
+        publish_locked();
+    }
+};
+
+struct ShardPairsStore {
+    std::vector<uint64_t> packed;
+    std::vector<std::pair<uint64_t, uint64_t>> big;
+
+    static ShardPairsStore capture(const PackedPairMap& map) {
+        ShardPairsStore s;
+        s.packed.reserve(map.count);
+        for (uint64_t e : map.table) {
+            if (!e) continue;
+            if ((e & PackedPairMap::kCntMask) < PackedPairMap::kCntMask) {
+                s.packed.push_back(e);
+            } else {
+                const uint64_t key = e >> 24;
+                s.big.emplace_back(key, map.overflow.at(key));
+            }
+        }
+        return s;
+    }
+
+    template <class F>
+    void for_each(F&& fn) const {
+        for (uint64_t e : packed) fn(e >> 24, e & PackedPairMap::kCntMask);
+        for (const auto& kv : big) fn(kv.first, kv.second);
+    }
+
+    void clear() {
+        std::vector<uint64_t>().swap(packed);
+        std::vector<std::pair<uint64_t, uint64_t>>().swap(big);
     }
 };
 
@@ -2201,47 +3324,225 @@ struct MergeRanking {
         append(pairs, kNumBytes, dst);
     }
 
-    void score_map(const PackedPairMap& map, Pairs& part) const {
-        map.for_each([&](uint64_t key, uint64_t count) {
-            score(part, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), count);
-        });
-    }
-
-    void cap_shard(Pairs& part, size_t cap) const {
-        if (part.size() > cap) {
-            std::nth_element(part.begin(), part.begin() + cap, part.end(), *this);
-            part.resize(cap);
-        }
-    }
-
-    PieceCounts finish_parts(std::vector<Pairs>& parts, size_t need) const {
-        size_t size = 0;
-        for (const auto& part : parts) size += part.size();
+    PieceCounts finish_parts(std::vector<Pairs>& parts, size_t need, int workers = 1) const {
+        std::vector<size_t> off(parts.size() + 1, 0);
+        for (size_t i = 0; i < parts.size(); ++i) off[i + 1] = off[i] + parts[i].size();
         Pairs pairs;
-        pairs.reserve(size);
-        for (auto& part : parts) {
-            pairs.insert(pairs.end(), part.begin(), part.end());
-            Pairs().swap(part);
-        }
+        pairs.resize(off.back());
+        parallel_for(parts.size(), workers, [&](size_t i, int) {
+            if (!parts[i].empty()) std::copy(parts[i].begin(), parts[i].end(), pairs.begin() + off[i]);
+            Pairs().swap(parts[i]);
+        });
         PieceCounts result;
         append(pairs, need, result);
         return result;
     }
 
+    // The global top k pairs are contained in the union of the top k of each shard.
     PieceCounts select(ShardedPackedPairs& table, size_t need, int workers) const {
-        // The global top k pairs are contained in the union of the top k of each shard.
         const size_t cap = std::max(need * 3 + 512, size_t(4096));
+        const ScoreTables st = build_tables(workers);
         std::vector<Pairs> parts(kNumShards);
         parallel_for(kNumShards, workers, [&](size_t s, int) {
             auto& shard = table.shards[s].map;
             if (shard.empty()) return;
-            auto& part = parts[s];
-            part.reserve(std::min(shard.count, cap));
-            score_map(shard, part);
+            PackedPairMap map = std::move(shard);
             shard = {};
-            cap_shard(part, cap);
+            score_map_pruned(map, st, cap, nullptr, parts[s]);
         });
-        return finish_parts(parts, need);
+        return finish_parts(parts, need, workers);
+    }
+
+    ScoreTables build_tables(int workers) const {
+        ScoreTables st;
+        const size_t V = vocab.size();
+        st.phi_T = phi(total);
+        st.log_T = std::log(total);
+        st.w.resize(V);
+        parallel_for(V, workers, [&](size_t i, int) {
+            const double c = double(vocab[i].second);
+            st.w[i] = {c, phi(c), c > 0.0 ? std::log(c) : 0.0, c > 0.0 ? 1.0 / c : 0.0};
+        });
+        return st;
+    }
+
+    // Rigorous upper bound on the exact gain from score() (used only to skip pairs that cannot win).
+    double gain_upper(const ScoreTables& st, uint32_t u, uint32_t v, const WordStats& a,
+                      const WordStats& b, double f) const {
+        const auto& small = small_count_tables();
+        const size_t fi = size_t(f);
+        const double lf = fi <= kSmallCountMax ? small.log[fi] : log_upper(f);
+        if (u != v) {
+            return f * ((st.log_T - a.log - b.log) + lf - 1.0) + (f * f) * (a.inv + b.inv);
+        }
+        return f * ((st.log_T - 2.0 * a.log) + lf - 1.0) + (4.0 * f * f) * a.inv;
+    }
+
+    // Bit-identical to the arithmetic of score(); precomputed phi(T) and phi(c_w) replace repeated logs.
+    double score_value(const ScoreTables& st, uint32_t u, uint32_t v, const WordStats& a,
+                       const WordStats& b, double f) const {
+        const auto& small = small_count_tables();
+        const size_t fi = size_t(f);
+        const double phif = fi <= kSmallCountMax ? small.phi[fi] : phi(f);
+        double gain = (st.phi_T - phi(total - f)) + phif;
+        gain -= a.phi - phi(a.cnt - (u == v ? 2 * f : f));
+        if (u != v) gain -= b.phi - phi(b.cnt - f);
+        return gain;
+    }
+
+    // Exact per-shard positive ranking (lazy cap: identical set to scoring all positives and taking
+    // the top `cap` by *this) with rigorous gain upper bounds skipping exact logs for provably
+    // non-positive pairs, provably sub-top-cap shard pairs (once trimmed), and (when `floor` is
+    // given) pairs below the global kg-th gain floor.
+    template <class EmitKey>
+    void score_pruned(const ScoreTables& st, size_t cap, GlobalGainFloor* floor, Pairs& out,
+                      EmitKey&& emit, size_t* floor_pruned = nullptr) const {
+        double shard_thr = -1.0;
+        bool trimmed = false;
+        double gfloor = 0.0;
+        size_t seen = 0, pruned_g = 0;
+        auto consider = [&](uint32_t u, uint32_t v, uint64_t count) {
+            if (count < 2) return;
+            const WordStats& a = st.w[u];
+            const WordStats& b = st.w[v];
+            const double limit = u == v ? std::floor(a.cnt / 2) : std::min(a.cnt, b.cnt);
+            const double f = std::min(double(count), limit);
+            if (f < 1) return;
+            if (floor && (++seen & 4095) == 1) gfloor = floor->value();
+            const double eps = 1e-9 * f + 1e-9;
+            const double ub = gain_upper(st, u, v, a, b, f);
+            if (ub <= -eps) return;
+            if (gfloor > 0.0 && ub < gfloor - eps) { ++pruned_g; return; }
+            if (trimmed && ub < shard_thr - eps) return;
+            const double gain = score_value(st, u, v, a, b, f);
+            if (!(gain > 0)) return;
+            out.push_back({gain, count, u, v});
+            if (out.size() > 2 * cap) {
+                std::nth_element(out.begin(), out.begin() + cap, out.end(), *this);
+                // Every retained item ranks before out[cap], hence has gain >= out[cap].gain.
+                shard_thr = out[cap].gain;
+                trimmed = true;
+                out.resize(cap);
+            }
+        };
+        emit(consider);
+        if (out.size() > cap) {
+            std::nth_element(out.begin(), out.begin() + cap, out.end(), *this);
+            out.resize(cap);
+        }
+        if (floor_pruned) *floor_pruned = pruned_g;
+    }
+
+    void score_map_pruned(const PackedPairMap& map, const ScoreTables& st, size_t cap,
+                          GlobalGainFloor* floor, Pairs& out, size_t* floor_pruned = nullptr) const {
+        out.clear();
+        out.reserve(std::min(map.count, cap));
+        score_pruned(st, cap, floor, out, [&](auto&& consider) {
+            map.for_each([&](uint64_t key, uint64_t count) {
+                consider(uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), count);
+            });
+        }, floor_pruned);
+    }
+
+    static std::vector<double> above_floor(const Pairs& part, double floor) {
+        std::vector<double> out;
+        for (const auto& p : part)
+            if (p.gain > floor) out.push_back(p.gain);
+        return out;
+    }
+
+    // Shard-exclusive aggregation of lock-free worker staging, fused with pruned per-shard ranking
+    // guided by a shared gain floor over the global top-kg prefix (kg = max(3*need, need+512)).
+    PieceCounts select_staged(std::vector<ShardedPackedPairs::FlushScratch*>& stages, size_t need,
+                              int workers) const {
+        const size_t cap = std::max(need * 3 + 512, size_t(4096));
+        const size_t kg = std::max(need * 3, need + 512);
+        const ScoreTables st = build_tables(workers);
+        GlobalGainFloor floor(kg);
+        std::vector<Pairs> parts(kNumShards);
+        std::vector<ShardPairsStore> stores(kNumShards);
+        parallel_for(kNumShards, workers, [&](size_t s, int) {
+            size_t staged = 0;
+            for (const auto* ws : stages) staged += ws->packed[s].size() + ws->big[s].size();
+            if (!staged) return;
+            // Staged entries repeat across workers/flushes; seed capacity from a modest estimate and grow.
+            const size_t est = staged / 3 + 1;
+            PackedPairMap map;
+            map.init((est * 10) / 7 + 8);
+            for (auto* ws : stages) {
+                for (uint64_t e : ws->packed[s]) map.add(e >> 24, e & PackedPairMap::kCntMask, true);
+                for (const auto& kv : ws->big[s]) map.add(kv.first, kv.second, true);
+                ws->release_shard(s);
+            }
+            size_t pruned_g = 0;
+            score_map_pruned(map, st, cap, &floor, parts[s], &pruned_g);
+            if (pruned_g) floor.pruned.fetch_add(pruned_g, std::memory_order_relaxed);
+            if (need) stores[s] = ShardPairsStore::capture(map);
+            floor.absorb(above_floor(parts[s], floor.value()));
+        });
+        if (floor.pruned.load(std::memory_order_relaxed) == 0)
+            return finish_parts(parts, need, workers);
+        return finish_floor_checked(parts, stores, cap, kg, floor.value(), need, workers);
+    }
+
+    // Like append(), but verifies the dedup tail never needs items dropped below `tau_final`
+    // (every dropped item had exact gain < tau_final; all items >= tau_final match baseline).
+    // If the guard trips or pieces run short, rolls back and re-ranks the captured shard pairs
+    // without floor pruning, producing the baseline-identical result.
+    PieceCounts finish_floor_checked(std::vector<Pairs>& parts, std::vector<ShardPairsStore>& stores,
+                                     size_t cap, size_t kg, double tau_final, size_t need0,
+                                     int workers) const {
+        std::vector<size_t> off(parts.size() + 1, 0);
+        for (size_t i = 0; i < parts.size(); ++i) off[i + 1] = off[i] + parts[i].size();
+        Pairs pairs;
+        pairs.resize(off.back());
+        parallel_for(parts.size(), workers, [&](size_t i, int) {
+            if (!parts[i].empty()) std::copy(parts[i].begin(), parts[i].end(), pairs.begin() + off[i]);
+            Pairs().swap(parts[i]);
+        });
+        PieceCounts result;
+        bool ok = true;
+        std::vector<std::string> added;
+        size_t need = need0;
+        if (need && !pairs.empty()) {
+            const size_t k = std::min(pairs.size(), kg);
+            auto mid = pairs.begin() + k;
+            if (mid != pairs.end()) std::nth_element(pairs.begin(), mid, pairs.end(), *this);
+            auto walk = [&](auto begin, auto end, bool guard) {
+                std::sort(begin, end, *this);
+                for (auto it = begin; it != end && need; ++it) {
+                    if (guard && it->gain < tau_final) return false;
+                    std::string piece = vocab[it->u].first + vocab[it->v].first;
+                    if (!tried.insert(piece).second) continue;
+                    added.push_back(piece);
+                    result.emplace_back(std::move(piece), it->count);
+                    --need;
+                }
+                return true;
+            };
+            ok = walk(pairs.begin(), mid, false);
+            // Every retained item >= tau_final matches baseline exactly; dropped items all scored < tau_final.
+            if (ok && need) ok = walk(mid, pairs.end(), true);
+        }
+        ok = ok && need == 0;
+        if (ok) return result;
+        for (const auto& p : added) tried.erase(p);
+        result.clear();
+        std::vector<Pairs> exact(kNumShards);
+        parallel_for(kNumShards, workers, [&](size_t s, int) {
+            if (stores[s].packed.empty() && stores[s].big.empty()) return;
+            Pairs& out = exact[s];
+            out.reserve(std::min(stores[s].packed.size() + stores[s].big.size(), cap));
+            stores[s].for_each([&](uint64_t key, uint64_t count) {
+                score(out, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), count);
+            });
+            if (out.size() > cap) {
+                std::nth_element(out.begin(), out.begin() + cap, out.end(), *this);
+                out.resize(cap);
+            }
+            stores[s].clear();
+        });
+        return finish_parts(exact, need0, workers);
     }
 };
 
@@ -2254,6 +3555,8 @@ constexpr size_t kMaxPackedVocab = (1u << 20) - 1;
 // with corpus size while ranking scans V^2 cells, so cap V^2 modestly on small corpora.
 static constexpr size_t kDenseMinCells = size_t(16u) << 20;
 static constexpr size_t kDenseMaxCells = size_t(48u) << 20;
+// Per-worker hash maps grow (fewer re-insertions) up to this many entries before staging.
+static constexpr size_t kWorkerFlushEntries = size_t(2) << 20;
 
 struct Growth {
     struct Worker {
@@ -2273,7 +3576,7 @@ struct Growth {
 
     template <bool Dense>
     void count_pairs(ByteSpan span, int tid, TrainingDecoder& decoder, uint64_t* tcnt,
-                     const uint32_t* __restrict meta, ShardedPackedPairs& pair_table) {
+                     const uint32_t* __restrict meta) {
         auto& loc = local[tid].pairs;
         auto& scratch = local[tid].scratch;
         uint32_t* __restrict cells = nullptr;
@@ -2295,9 +3598,9 @@ struct Growth {
             if constexpr (Dense) {
                 ++cells[size_t(u) * stride + v];
             } else {
-                if ((++added_since_check & 127) == 0 && loc.count + 512 > loc.grow_limit)
-                    pair_table.flush_local(loc, scratch, tid);
-                loc.add((uint64_t(u) << 20) | uint64_t(v), 1, false);
+                if ((++added_since_check & 1023) == 0 && loc.count >= kWorkerFlushEntries)
+                    ShardedPackedPairs::stage_local(loc, scratch);
+                loc.add((uint64_t(u) << 20) | uint64_t(v), 1, true);
             }
         };
         decoder.decode(trie, span, [&](const Ids& ids) {
@@ -2321,12 +3624,11 @@ struct Growth {
             }
         });
         if constexpr (!Dense) {
-            if (loc.count + 512 > loc.grow_limit) pair_table.flush_local(loc, scratch, tid);
+            if (loc.count >= kWorkerFlushEntries) ShardedPackedPairs::stage_local(loc, scratch);
         }
     }
 
-    bool scan(const CorpusReader& corpus, PieceCounts& vocab, bool expand,
-              ShardedPackedPairs& pairs, Progress& prog) {
+    bool scan(const CorpusReader& corpus, PieceCounts& vocab, bool expand, Progress& prog) {
         constexpr size_t capacity = 1u << 18;
         const size_t V = vocab.size();
         const size_t dense_cap = std::clamp<size_t>(size_t(bytes / 16), kDenseMinCells, kDenseMaxCells);
@@ -2338,14 +3640,18 @@ struct Growth {
                 const size_t cells = V * V;
                 dense.resize(corpus.workers);
                 run_threads(corpus.workers, [&](int tid) {
-                    dense[tid].resize(cells);
-                    std::fill_n(dense[tid].data(), cells, uint32_t(0));
+                    // resize() value-initializes [prev, cells); only previously written cells need clearing.
+                    auto& slab = dense[tid];
+                    const size_t prev = slab.size();
+                    slab.resize(cells);
+                    if (prev) std::fill_n(slab.data(), std::min(prev, cells), uint32_t(0));
                 });
             } else {
                 if (!dense.empty()) { dense.clear(); dense.shrink_to_fit(); }
                 for (auto& worker : local) {
                     if (worker.pairs.empty()) worker.pairs.init(capacity);
                     else worker.pairs.clear();
+                    worker.scratch.clear_all();
                 }
             }
         } else {
@@ -2360,8 +3666,8 @@ struct Growth {
         auto visit = [&](ByteSpan span, int tid, TrainingDecoder& decoder, BigVec<uint32_t>*) {
             auto* counts = frequencies.local[tid].data();
             if (expand) {
-                if (use_dense) count_pairs<true>(span, tid, decoder, counts, meta.data(), pairs);
-                else count_pairs<false>(span, tid, decoder, counts, meta.data(), pairs);
+                if (use_dense) count_pairs<true>(span, tid, decoder, counts, meta.data());
+                else count_pairs<false>(span, tid, decoder, counts, meta.data());
             } else {
                 decoder.decode(trie, span, [&](const Ids& ids) {
                     for (int32_t w : ids) ++counts[w];
@@ -2373,7 +3679,8 @@ struct Growth {
         if (expand && !use_dense) {
             run_threads(corpus.workers, [&](int tid) {
                 auto& worker = local[tid];
-                pairs.flush_local(worker.pairs, worker.scratch, tid);
+                ShardedPackedPairs::stage_local(worker.pairs, worker.scratch);
+                worker.pairs = {};
             });
         }
         frequencies.reduce([&](size_t w, uint64_t count) { vocab[w].second = count; });
@@ -2407,27 +3714,31 @@ struct Growth {
                 mine[PackedPairMap::shard_of(key)].emplace_back(key, c);
             }
         });
+        const ScoreTables st = rk.build_tables(int(nw));
         std::vector<MergeRanking::Pairs> parts(kNumShards);
         parallel_for(kNumShards, int(nw), [&](size_t s, int) {
+            size_t entries = 0;
+            for (const auto& tb : buckets) entries += tb[s].size();
             auto& part = parts[s];
-            for (auto& tb : buckets) {
-                for (const auto& [key, c] : tb[s])
-                    rk.score(part, uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), c);
-                Bucket().swap(tb[s]);
-            }
-            rk.cap_shard(part, cap);
+            part.reserve(std::min(entries, cap));
+            rk.score_pruned(st, cap, nullptr, part, [&](auto&& consider) {
+                for (auto& tb : buckets) {
+                    for (const auto& [key, c] : tb[s])
+                        consider(uint32_t(key >> 20), uint32_t(key & 0xFFFFFu), c);
+                    Bucket().swap(tb[s]);
+                }
+            });
         });
-        return rk.finish_parts(parts, need);
+        return rk.finish_parts(parts, need, int(nw));
     }
 
     bool step(const CorpusReader& corpus, PieceCounts& vocab, int round, bool expand,
               PieceCounts& additions, double& compression) {
         const size_t size = vocab.size();
         const std::string stage = expand ? "Merge R" + std::to_string(round) : "Final Sync";
-        ShardedPackedPairs pairs;
         {
             Progress prog(stage + " (V=" + std::to_string(size) + ")", verbose);
-            if (!scan(corpus, vocab, expand, pairs, prog)) return false;
+            if (!scan(corpus, vocab, expand, prog)) return false;
         }
         AllowThreads gil;
         uint64_t tokens = 0;
@@ -2445,7 +3756,14 @@ struct Growth {
             const size_t cap = std::min(kMaxPackedVocab, size_t(size * kGrowth));
             MergeRanking rk{vocab, total, tried};
             const size_t need = cap - live;
-            additions = use_dense ? select_dense(need, rk) : rk.select(pairs, need, corpus.workers);
+            if (use_dense) {
+                additions = select_dense(need, rk);
+            } else {
+                std::vector<ShardedPackedPairs::FlushScratch*> stages;
+                stages.reserve(local.size());
+                for (auto& worker : local) stages.push_back(&worker.scratch);
+                additions = rk.select_staged(stages, need, corpus.workers);
+            }
         }
         auto unused = [](const auto& entry) { return !entry.second; };
         vocab.erase(std::remove_if(vocab.begin(), vocab.end(), unused), vocab.end());
@@ -2902,29 +4220,24 @@ static std::vector<PieceCounts> prune_counts(PieceCounts pieces, const std::vect
 struct UnigramLoo {
     struct Worker {
         BigVec<uint32_t> singles;
-        PackedPairMap repeated;
-        ShardedPackedPairs::FlushScratch scratch;
+        // Lock-free per-shard records: shard s holds words w ≡ s (mod kNumShards); each entry packs
+        // ((w >> 8) << 20) | c (w < 2^20 ⇒ w >> 8 fits in 12 bits, c < 2^20 in 20 bits).
+        std::vector<uint32_t> staged[kNumShards];
         std::vector<std::pair<uint32_t, uint64_t>> large;
         std::unordered_map<size_t, uint64_t> lengths;
     };
     std::vector<Worker> local;
-    ShardedPackedPairs histogram;
 
     UnigramLoo(int workers, size_t vocab_size) : local(workers) {
-        for (auto& row : local) {
-            row.singles.assign(vocab_size, 0);
-            row.repeated.init(1u << 16);
-        }
+        for (auto& row : local) row.singles.assign(vocab_size, 0);
     }
 
     void record(int tid, uint32_t w, uint64_t c) {
         auto& row = local[tid];
         if (c == 1) {
             ++row.singles[w];
-        } else if (c < (1u << 20)) {
-            auto& pairs = row.repeated;
-            if (pairs.count + 512 > pairs.grow_limit) histogram.flush_local<true>(pairs, row.scratch, tid);
-            pairs.add((uint64_t(w) << 20) | c, 1, false);
+        } else if (c < (1u << 20) && (w >> 8) < (1u << 12)) {
+            row.staged[w & (kNumShards - 1)].push_back(uint32_t(((w >> 8) << 20) | c));
         } else {
             row.large.emplace_back(w, c);
         }
@@ -2934,23 +4247,28 @@ struct UnigramLoo {
     // before summing so that thread assignment and hash iteration cannot affect the result.
     void finish(const std::vector<uint64_t>& counts, std::vector<double>& phi) {
         const int workers = int(local.size());
-        run_threads(workers, [&](int tid) {
-            auto& row = local[tid];
-            histogram.flush_local<true>(row.repeated, row.scratch, tid);
-            row.repeated = {};
-            row.scratch = {};
-        });
         std::vector<int64_t> repeated(counts.size(), 0);
         auto contribution = [&](uint32_t w, uint64_t c) {
             return q1e6(double(c) * std::log(double(counts[w] - c) + kLooEps));
         };
         // Sharding by word ID gives each worker exclusive access to its output cells.
         parallel_for(kNumShards, workers, [&](size_t s, int) {
-            auto& shard = histogram.shards[s].map;
-            shard.for_each([&](uint64_t key, uint64_t docs) {
+            size_t n = 0;
+            for (const auto& row : local) n += row.staged[s].size();
+            if (!n) return;
+            PackedPairMap hist;
+            hist.init((n * 10) / 7 + 8);
+            for (auto& row : local) {
+                auto& buf = row.staged[s];
+                for (uint32_t e : buf) {
+                    const uint64_t w = uint64_t(e >> 20) << 8 | s;
+                    hist.add((w << 20) | (e & 0xFFFFFu), 1, true);
+                }
+                std::vector<uint32_t>().swap(buf);
+            }
+            hist.for_each([&](uint64_t key, uint64_t docs) {
                 repeated[key >> 20] += int64_t(docs) * contribution(uint32_t(key >> 20), key & 0xFFFFFu);
             });
-            shard = {};
         });
         for (const auto& row : local)
             for (auto [w, c] : row.large) repeated[w] += contribution(w, c);
@@ -2987,11 +4305,11 @@ static bool unigram_loo(const CorpusReader& corpus, const PieceCounts& vocab,
             build_vocab_trie(vocab, trie);
         }
         TokenCounts frequencies(corpus.workers, vocab.size());
-        std::vector<Ids> documents(corpus.workers);
-        // Generation-stamped per-document counts; LOO aggregation is integer-exact, so visit order is irrelevant.
+        // Generation-stamped per-document counts (tallied inline across decode windows); LOO
+        // aggregation is integer-exact, so visit order is irrelevant.
         struct DocCounts {
-            std::vector<uint64_t> seen, cnt;
-            uint64_t gen = 0;
+            std::vector<uint32_t> seen, cnt;
+            uint32_t gen = 0;
             std::vector<uint32_t> touched;
         };
         std::vector<DocCounts> docs(corpus.workers);
@@ -3000,25 +4318,25 @@ static bool unigram_loo(const CorpusReader& corpus, const PieceCounts& vocab,
             d.cnt.assign(vocab.size(), 0);
         }
         auto observe = [&](ByteSpan span, int tid, TrainingDecoder& decoder, BigVec<uint32_t>*) {
-            auto& doc = documents[tid];
-            doc.clear();
-            decoder.decode(trie, span, [&](const Ids& ids) {
-                doc.insert(doc.end(), ids.begin(), ids.end());
-            });
-            if (nll && !doc.empty()) ++loo.local[tid].lengths[doc.size()];
             auto& d = docs[tid];
-            const uint64_t gen = ++d.gen;
+            if (++d.gen == 0) { std::fill(d.seen.begin(), d.seen.end(), 0u); d.gen = 1; }
+            const uint32_t cur_gen = d.gen;
             d.touched.clear();
-            for (int32_t id : doc) {
-                const uint32_t w = uint32_t(id);
-                if (d.seen[w] != gen) {
-                    d.seen[w] = gen;
-                    d.cnt[w] = 1;
-                    d.touched.push_back(w);
-                } else {
-                    ++d.cnt[w];
+            size_t doc_len = 0;
+            decoder.decode(trie, span, [&](const Ids& ids) {
+                doc_len += ids.size();
+                for (int32_t id : ids) {
+                    const uint32_t w = uint32_t(id);
+                    if (d.seen[w] != cur_gen) {
+                        d.seen[w] = cur_gen;
+                        d.cnt[w] = 1;
+                        d.touched.push_back(w);
+                    } else {
+                        ++d.cnt[w];
+                    }
                 }
-            }
+            });
+            if (nll && doc_len) ++loo.local[tid].lengths[doc_len];
             auto& freq = frequencies.local[tid];
             for (uint32_t w : d.touched) {
                 freq[w] += d.cnt[w];
@@ -3262,11 +4580,26 @@ struct TrainingPlan {
         std::vector<ByteCounts> initial(corpus.workers);
         {
             Progress prog("Round 0 (256 bytes)", verbose);
-            auto count = [&](const std::vector<std::string>& batch, int tid, size_t) {
-                for (const auto& text : batch) initial[tid].add(text);
+            // Ordered sink keeps corpus cache layout deterministic while workers finish out of order.
+            std::mutex sink_m;
+            std::map<size_t, PreppedBatch> waiting;
+            size_t sink_next = 0;
+            const bool keep_cache = corpus.cache.cached();
+            auto count = [&](PreppedBatch& batch, int tid, size_t idx) {
+                for (const auto& c : batch.chunks) {
+                    const auto& sl = batch.slabs[c.slab];
+                    initial[tid].add(std::string_view(reinterpret_cast<const char*>(sl.data() + c.off), c.len));
+                }
+                if (!keep_cache) return;
+                std::lock_guard<std::mutex> lk(sink_m);
+                waiting.emplace(idx, std::move(batch));
+                for (auto it = waiting.find(sink_next); it != waiting.end(); it = waiting.find(sink_next)) {
+                    corpus.cache.append_prepped(std::move(it->second));
+                    waiting.erase(it);
+                    ++sink_next;
+                }
             };
-            auto remember = [&](const std::vector<std::string>& batch) { corpus.cache.append_batch(batch); };
-            if (feed_texts_pipeline(corpus.texts, corpus.isolate_digits, corpus.workers, count, &prog, remember))
+            if (feed_texts_pipeline(corpus.texts, corpus.isolate_digits, corpus.workers, count, &prog))
                 return false;
         }
         for (int t = 1; t < corpus.workers; ++t) initial[0].merge(initial[t]);
@@ -4144,6 +5477,7 @@ PyMODINIT_FUNC PyInit__core(void) {
     bp::g_nfc_func = PyObject_GetAttrString(unicodedata.p, "normalize");
     bp::g_nfc_name = PyUnicode_FromString("NFC");
     if (!bp::g_nfc_func || !bp::g_nfc_name) return nullptr;
+    bp::init_nfc_fast(unicodedata.p);
     bp::PyRef m(PyModule_Create(&bp::core_module));
     if (!m || PyType_Ready(&bp::PyTokenizerType) < 0) return nullptr;
     Py_INCREF(&bp::PyTokenizerType);
